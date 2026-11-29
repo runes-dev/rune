@@ -42,13 +42,22 @@ class InstallChecksTest(unittest.TestCase):
         self.assertIn("winget install", self.checks)
         self.assertIn("--manifest", self.checks)
 
+    def test_winget_enables_local_manifests(self) -> None:
+        self.assertIn("winget settings --enable LocalManifestFiles", self.checks)
+
     def test_scoop_installs_the_generated_manifest(self) -> None:
         self.assertIn("scoop-install:", self.checks)
         self.assertIn("scoop install", self.checks)
 
+    def test_scoop_uses_a_local_bucket(self) -> None:
+        self.assertIn("buckets/rune-local", self.checks)
+
     def test_homebrew_installs_the_generated_formula(self) -> None:
         self.assertIn("homebrew-install:", self.checks)
         self.assertIn("brew install", self.checks)
+
+    def test_homebrew_uses_an_absolute_formula_path(self) -> None:
+        self.assertIn('brew install --formula "$PWD/dist/packaging/homebrew/rune.rb"', self.checks)
 
     def test_release_builds_the_deb(self) -> None:
         self.assertIn("scripts.release.debian", self.release)
