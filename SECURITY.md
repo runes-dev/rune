@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-rune has not shipped a stable release yet. Security fixes will target the latest published version.
+Security fixes target the latest published version. Every release archive and installer has a SHA256 checksum in the same release. Verify the checksum before running an installer. rune does not collect telemetry or send source code anywhere.
 
 ## Reporting a vulnerability
 

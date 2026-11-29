@@ -27,7 +27,7 @@ FORBIDDEN = {
     "\u00a0",
     "\u200b",
 }
-SUFFIXES = {".md", ".py", ".rs", ".sh", ".toml", ".json", ".yml", ".yaml"}
+SUFFIXES = {".md", ".py", ".rs", ".sh", ".ps1", ".toml", ".json", ".yml", ".yaml"}
 
 
 def main() -> int:
@@ -35,6 +35,7 @@ def main() -> int:
         ["cargo", "fmt", "--check"],
         ["cargo", "test"],
         ["cargo", "build", "--release"],
+        ["python3", "-m", "unittest", "discover", "-s", "tests/release", "-v"],
     ]
     for command in commands:
         run(command)
