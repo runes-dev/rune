@@ -20,4 +20,4 @@ def binary_name(operating_system: str) -> str:
 
 
 def command_hint(home: pathlib.Path) -> str:
-    return f"export PATH={bin_dir(home)}:$PATH"
+    return f"export PATH={bin_dir(home).as_posix()}:$PATH"
