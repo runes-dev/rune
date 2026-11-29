@@ -56,8 +56,9 @@ class InstallChecksTest(unittest.TestCase):
         self.assertIn("homebrew-install:", self.checks)
         self.assertIn("brew install", self.checks)
 
-    def test_homebrew_uses_an_absolute_formula_path(self) -> None:
-        self.assertIn('brew install --formula "$PWD/dist/packaging/homebrew/rune.rb"', self.checks)
+    def test_homebrew_uses_a_local_tap(self) -> None:
+        self.assertIn("brew tap-new runes-dev/rune", self.checks)
+        self.assertIn("brew install --formula runes-dev/rune/rune", self.checks)
 
     def test_homebrew_allows_a_local_formula(self) -> None:
         self.assertIn("unset HOMEBREW_FORBID_PACKAGES_FROM_PATHS", self.checks)
