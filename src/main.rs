@@ -5,6 +5,7 @@ mod codegen;
 mod interp;
 mod lexer;
 mod parser;
+mod venv;
 
 use std::process::ExitCode;
 

@@ -1,0 +1,210 @@
+use std::path::{Path, PathBuf};
+use std::process::Command as ProcessCommand;
+
+pub const ENV_NAME: &str = "@rune";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shell {
+    Bash,
+    Zsh,
+    Fish,
+    PowerShell,
+}
+
+pub fn environment_dir(root: &Path) -> PathBuf {
+    root.join(ENV_NAME)
+}
+
+pub fn find_root(start: &Path) -> Option<PathBuf> {
+    start
+        .ancestors()
+        .find(|candidate| marker(candidate).is_file())
+        .map(Path::to_path_buf)
+}
+
+pub fn venv_args(root: &Path) -> Vec<String> {
+    vec![
+        "-m".to_string(),
+        "venv".to_string(),
+        environment_dir(root).to_string_lossy().into_owned(),
+    ]
+}
+
+pub fn venv_args_without_pip(root: &Path) -> Vec<String> {
+    vec![
+        "-m".to_string(),
+        "venv".to_string(),
+        "--without-pip".to_string(),
+        environment_dir(root).to_string_lossy().into_owned(),
+    ]
+}
+
+pub fn python() -> &'static str {
+    if cfg!(windows) {
+        "python"
+    } else {
+        "python3"
+    }
+}
+
+pub fn create(root: &Path) -> Result<(), String> {
+    if run_venv(venv_args(root))?.success() {
+        return Ok(());
+    }
+    eprintln!("rune: pip bootstrap unavailable, creating the environment without pip");
+    let status = run_venv(venv_args_without_pip(root))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("venv creation failed with {status}"))
+    }
+}
+
+fn run_venv(arguments: Vec<String>) -> Result<std::process::ExitStatus, String> {
+    ProcessCommand::new(python())
+        .args(arguments)
+        .status()
+        .map_err(|error| error.to_string())
+}
+
+pub fn parse_shell(value: &str) -> Result<Shell, String> {
+    match value {
+        "bash" | "sh" => Ok(Shell::Bash),
+        "zsh" => Ok(Shell::Zsh),
+        "fish" => Ok(Shell::Fish),
+        "powershell" | "pwsh" => Ok(Shell::PowerShell),
+        other => Err(format!("unsupported shell: {other}")),
+    }
+}
+
+pub fn activation(shell: Shell, directory: &Path) -> String {
+    let path = directory.to_string_lossy();
+    match shell {
+        Shell::Bash | Shell::Zsh => activation_posix(&path),
+        Shell::Fish => activation_fish(&path),
+        Shell::PowerShell => activation_powershell(&path),
+    }
+}
+
+fn marker(candidate: &Path) -> PathBuf {
+    environment_dir(candidate).join("pyvenv.cfg")
+}
+
+fn activation_posix(path: &str) -> String {
+    let root = quote_if_needed(path);
+    format!("export VIRTUAL_ENV={root}\nexport PATH={root}/bin:$PATH\nunset PYTHONHOME\n")
+}
+
+fn activation_fish(path: &str) -> String {
+    let root = quote_fish(path);
+    format!("set -gx VIRTUAL_ENV {root}\nset -gx PATH {root}/bin $PATH\nset -e PYTHONHOME\n")
+}
+
+fn activation_powershell(path: &str) -> String {
+    format!(
+        "$env:VIRTUAL_ENV = '{path}'\n$env:PATH = '{path}/Scripts;' + $env:PATH\nRemove-Item Env:PYTHONHOME -ErrorAction SilentlyContinue\n"
+    )
+}
+
+fn quote_if_needed(value: &str) -> String {
+    if value.chars().any(char::is_whitespace) {
+        format!("'{value}'")
+    } else {
+        value.to_string()
+    }
+}
+
+fn quote_fish(value: &str) -> String {
+    if value.chars().any(char::is_whitespace) {
+        format!("\"{value}\"")
+    } else {
+        value.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_environment_dir_uses_at_rune() {
+        assert_eq!(
+            environment_dir(Path::new("/project")),
+            PathBuf::from("/project/@rune")
+        );
+    }
+
+    #[test]
+    fn test_find_root_walks_parent_directories() {
+        let base = std::env::temp_dir().join(format!("rune-root-test-{}", std::process::id()));
+        let nested = base.join("a/b");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::create_dir_all(base.join("a/@rune")).unwrap();
+        std::fs::write(base.join("a/@rune/pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+        assert_eq!(find_root(&nested), Some(base.join("a")));
+    }
+
+    #[test]
+    fn test_find_root_returns_none_without_an_environment() {
+        let directory = std::env::temp_dir().join(format!("rune-no-env-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        assert_eq!(find_root(&directory), None);
+    }
+
+    #[test]
+    fn test_venv_args_target_the_named_environment() {
+        assert_eq!(
+            venv_args(Path::new("/project")),
+            vec!["-m", "venv", "/project/@rune"]
+        );
+    }
+
+    #[test]
+    fn test_venv_args_without_pip_adds_the_flag() {
+        assert_eq!(
+            venv_args_without_pip(Path::new("/project")),
+            vec!["-m", "venv", "--without-pip", "/project/@rune"]
+        );
+    }
+
+    #[test]
+    fn test_parse_shell_accepts_fish() {
+        assert_eq!(parse_shell("fish"), Ok(Shell::Fish));
+    }
+
+    #[test]
+    fn test_parse_shell_accepts_powershell_alias() {
+        assert_eq!(parse_shell("pwsh"), Ok(Shell::PowerShell));
+    }
+
+    #[test]
+    fn test_parse_shell_rejects_unknown_shell() {
+        assert!(parse_shell("tcsh").is_err());
+    }
+
+    #[test]
+    fn test_activation_exports_virtual_env() {
+        let script = activation(Shell::Bash, Path::new("/project/@rune"));
+        assert!(script.contains("VIRTUAL_ENV=/project/@rune"));
+    }
+
+    #[test]
+    fn test_activation_uses_scripts_on_windows() {
+        let script = activation(Shell::PowerShell, Path::new("C:/project/@rune"));
+        assert!(script.contains("C:/project/@rune/Scripts"));
+    }
+
+    #[test]
+    fn test_activation_quotes_a_path_with_spaces() {
+        let script = activation(Shell::Bash, Path::new("/tmp/my project/@rune"));
+        assert!(script.contains("VIRTUAL_ENV='/tmp/my project/@rune'"));
+    }
+
+    #[test]
+    fn test_fish_activation_uses_set_gx() {
+        let script = activation(Shell::Fish, Path::new("/project/@rune"));
+        assert!(script.contains("set -gx VIRTUAL_ENV /project/@rune"));
+    }
+}
