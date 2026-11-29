@@ -16,7 +16,7 @@ type Env = HashMap<String, String>;
 impl Generator {
     fn module(&mut self, items: &[Item]) -> String {
         let mut lines = vec![
-            "@rune_fmt = private constant [5 x i8] c\"%ld\\0A\\00\"".to_string(),
+            "@rune_fmt = private constant [6 x i8] c\"%lld\\0A\\00\"".to_string(),
             "declare i32 @printf(ptr, ...)".to_string(),
         ];
         for item in items {
@@ -224,6 +224,12 @@ mod tests {
     fn test_emit_ir_calls_printf_for_print() {
         let items = parser::parse("print(1)\n").unwrap();
         assert!(emit_ir(&items).contains("call i32 (ptr, ...) @printf"));
+    }
+
+    #[test]
+    fn test_emit_ir_uses_a_wide_integer_format() {
+        let items = parser::parse("print(1)\n").unwrap();
+        assert!(emit_ir(&items).contains("c\"%lld\\0A\\00\""));
     }
 
     #[test]

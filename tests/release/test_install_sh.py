@@ -4,6 +4,7 @@ import pathlib
 import platform
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -27,6 +28,7 @@ cp "$FIXTURE_DIR/${url##*/}" "$output"
 """
 
 
+@unittest.skipIf(sys.platform == "win32", "install.sh is a POSIX installer")
 class InstallShTest(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory()

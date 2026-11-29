@@ -9,6 +9,12 @@ class ReleaseWorkflowTest(unittest.TestCase):
     def setUp(self) -> None:
         self.text = WORKFLOW.read_text(encoding="utf-8")
 
+    def test_sets_up_python(self) -> None:
+        self.assertIn("actions/setup-python", self.text)
+
+    def test_does_not_require_python3(self) -> None:
+        self.assertNotIn("python3 -m", self.text)
+
     def test_triggers_on_version_tags(self) -> None:
         self.assertIn("tags:\n      - 'v*'", self.text)
 

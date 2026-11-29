@@ -68,7 +68,7 @@ fn parse_venv_flags(args: impl Iterator<Item = String>) -> Result<VenvFlags, Str
     let mut flags = VenvFlags {
         active: false,
         desactive: false,
-        shell: venv::Shell::Bash,
+        shell: venv::default_shell(),
     };
     let mut arguments = args;
     while let Some(argument) = arguments.next() {
@@ -241,10 +241,10 @@ mod tests {
 
     #[test]
     fn test_parse_venv_accepts_active() {
-        assert!(matches!(
+        assert_eq!(
             command(&["venv", "--active"]),
-            Ok(Command::Venv(VenvAction::Active(venv::Shell::Bash)))
-        ));
+            Ok(Command::Venv(VenvAction::Active(venv::default_shell())))
+        );
     }
 
     #[test]
@@ -262,10 +262,10 @@ mod tests {
 
     #[test]
     fn test_parse_venv_accepts_desactive() {
-        assert!(matches!(
+        assert_eq!(
             command(&["venv", "--desactive"]),
-            Ok(Command::Venv(VenvAction::Desactive(venv::Shell::Bash)))
-        ));
+            Ok(Command::Venv(VenvAction::Desactive(venv::default_shell())))
+        );
     }
 
     #[test]

@@ -42,7 +42,7 @@ For PowerShell:
 rune venv --active --shell powershell | Invoke-Expression
 ```
 
-The generated commands set `VIRTUAL_ENV`, prepend the environment `bin` directory, or `Scripts` on Windows, to `PATH`, and unset `PYTHONHOME`. Paths with spaces are quoted.
+The generated commands set `VIRTUAL_ENV`, prepend the environment `bin` directory, or `Scripts` on Windows, to `PATH`, and unset `PYTHONHOME`. The directory name follows the host operating system, because that is where Python creates the environment. Paths with spaces and apostrophes are quoted for the target shell.
 
 ## Desactivate
 
