@@ -13,11 +13,13 @@ cargo build --release
 ./target/release/rune examples/fib.py
 ./target/release/rune examples/fib.py --fallback
 ./target/release/rune examples/fib.py --emit-ir
+./target/release/rune venv
+eval "$(./target/release/rune activate)"
 ```
 
 The supported source today is integer literals, one parameter functions with annotations, `if` and `else`, `return`, addition, subtraction, `<`, recursion and `print`. Rust emits LLVM IR as text, clang compiles it with `-O2`, and the cache key hashes the source and the compiler version. `--fallback` evaluates the same AST in Rust and prints the same output. `--no-cache` forces a rebuild. Timings go to stderr, program output goes to stdout.
 
-The source file stays valid Python and still runs with `python3 examples/fib.py`. The measured numbers are in [benchmarks/README.md](benchmarks/README.md).
+The source file stays valid Python and still runs with `python3 examples/fib.py`. The measured numbers are in [benchmarks/README.md](benchmarks/README.md). `rune venv` creates the project environment `@rune`, and `rune activate` prints commands for the caller to evaluate. See [docs/venv.md](docs/venv.md).
 
 ## Why
 
@@ -164,6 +166,8 @@ rune lock                     # freeze hashes and compiler version
 rune build main.py            # build an executable or a bundle
 rune serve main.py            # start a framework-neutral HTTP server
 ```
+
+The shipped commands today are `rune <file.py>`, `rune venv` and `rune activate`. The others are planned.
 
 `rune check` warns in normal mode and fails only in strict mode. Migration is advisory by default.
 
