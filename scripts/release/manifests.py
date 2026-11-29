@@ -77,7 +77,7 @@ def scoop(version: str, url: str, sha256: str) -> str:
         "url": url,
         "hash": sha256,
         "extract_dir": "rune",
-        "bin": ["rune\\bin\\rune.exe", "rune\\bin\\rx.exe"],
+        "bin": ["bin\\rune.exe", "bin\\rx.exe"],
     }
     return json.dumps(manifest, indent=2) + "\n"
 

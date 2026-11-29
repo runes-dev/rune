@@ -55,7 +55,7 @@ class ManifestsTest(unittest.TestCase):
 
     def test_scoop_has_both_executables(self) -> None:
         parsed = json.loads(manifests.scoop(self.version, self.url, self.sha256))
-        self.assertEqual(parsed["bin"], ["rune\\bin\\rune.exe", "rune\\bin\\rx.exe"])
+        self.assertEqual(parsed["bin"], ["bin\\rune.exe", "bin\\rx.exe"])
 
     def test_scoop_extracts_the_rune_directory(self) -> None:
         parsed = json.loads(manifests.scoop(self.version, self.url, self.sha256))

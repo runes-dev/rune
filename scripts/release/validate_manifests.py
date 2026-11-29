@@ -53,7 +53,7 @@ def validate_scoop(path: pathlib.Path) -> list[str]:
     errors: list[str] = []
     if manifest.get("extract_dir") != "rune":
         errors.append("scoop does not extract the rune directory")
-    expected = ["rune\\bin\\rune.exe", "rune\\bin\\rx.exe"]
+    expected = ["bin\\rune.exe", "bin\\rx.exe"]
     if manifest.get("bin") != expected:
         errors.append("scoop does not expose both executables")
     if not HASH.fullmatch(str(manifest.get("hash", ""))):
