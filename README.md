@@ -4,7 +4,20 @@ A Python compiler and runtime written in Rust. `rune main.py` checks the source,
 
 rune is not a new language. The JSX-like element syntax is an optional layer for UI, not the identity of the project.
 
-Status: this repository is in the design phase. No command below is shipped yet. Every goal is tracked as an issue with a test plan, and every number will be published with the machine that produced it.
+Status: the first vertical slice works. `rune examples/fib.py` compiles a numeric subset to a native binary, caches it, runs it and prints `9227465`. The rest of the command surface below is planned. Every number is published with the machine that produced it in [benchmarks/README.md](benchmarks/README.md).
+
+## Working slice
+
+```bash
+cargo build --release
+./target/release/rune examples/fib.py
+./target/release/rune examples/fib.py --fallback
+./target/release/rune examples/fib.py --emit-ir
+```
+
+The supported source today is integer literals, one parameter functions with annotations, `if` and `else`, `return`, addition, subtraction, `<`, recursion and `print`. Rust emits LLVM IR as text, clang compiles it with `-O2`, and the cache key hashes the source and the compiler version. `--fallback` evaluates the same AST in Rust and prints the same output. `--no-cache` forces a rebuild. Timings go to stderr, program output goes to stdout.
+
+The source file stays valid Python and still runs with `python3 examples/fib.py`. The measured numbers are in [benchmarks/README.md](benchmarks/README.md).
 
 ## Why
 
@@ -174,7 +187,7 @@ The north star is tracked in [#6](https://github.com/runes-dev/rune/issues/6).
 - benchmarks publish the machine, the command and the workload
 - every added compiler line is covered by a test
 
-Yidika reports `fib(35)` at 0.034 s with LLVM ahead of time compilation on a Ryzen 5 4500U, against 0.036 s for `rustc -O`. rune targets the same execution model and publishes compile time, cache hit time and run time on a named machine, against CPython, `rustc -O` and Yidika. The first compiler target is annotated numeric loops.
+Yidika reports `fib(35)` at 0.034 s with LLVM ahead of time compilation on a Ryzen 5 4500U, against 0.036 s for `rustc -O`. Inspired by that protocol, rune publishes compile time, cache hit time and run time on a named machine, against CPython, `rustc -O` and Yidika. The [first measurement](benchmarks/README.md) is `fib(35)` on an AMD Ryzen 5 4500U. The next compiler target is annotated numeric loops.
 
 ## Contributing
 

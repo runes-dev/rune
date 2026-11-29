@@ -55,6 +55,8 @@ No AI tool or agent is an author, co-author or committer. No `Co-authored-by` tr
 
 ## Gates
 
-The repository has no compiler code yet. Until code lands, documentation changes must update `docs/README.md` when a page is added, and every claim must point to an issue or a published measurement.
+Run `python3 scripts/verify.py` before a pull request. It runs `cargo fmt --check`, `cargo test`, `cargo build --release`, a character check and an attribution check. Documentation changes must update `docs/README.md` when a page is added. Every claim must point to an issue or a published measurement.
 
-When the Rust crate lands, `scripts/verify.py` will run formatting, lint, tests, release build, the character check, the attribution check and the parity suite. Every added line must run in a test, and every branch it opens must be taken.
+`./benchmarks/run.sh` runs the timed slice and the compiled versus fallback parity check. Run it when compiler or cache code changes, and publish its numbers with the machine in `benchmarks/README.md`.
+
+Every added line in `src/` must run in a test, and every branch it opens must be taken.

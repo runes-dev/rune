@@ -24,6 +24,7 @@ A proposal names the problem, the source form, the lowering and the tests that w
 - [Issue #16](https://github.com/runes-dev/rune/issues/16): ahead of time compiler contract.
 - [Issue #17](https://github.com/runes-dev/rune/issues/17): function level incremental rebuild.
 - [Issue #18](https://github.com/runes-dev/rune/issues/18): compile time and run time benchmarks.
+- [First measurement](benchmarks/README.md): `fib(35)` with the machine, commands and three runs.
 - [Issue #8](https://github.com/runes-dev/rune/issues/8): engine and native cache.
 - [Issue #10](https://github.com/runes-dev/rune/issues/10): annotations as checked types.
 - [Issue #13](https://github.com/runes-dev/rune/issues/13): ownership and move.
