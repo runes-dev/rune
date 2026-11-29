@@ -60,21 +60,80 @@ Inspiration is attribution, not a claim of affiliation. rune is an independent p
 4. Compiled and fallback paths return the same observable result, proved by parity tests.
 5. A speed or memory claim always names the machine, the command and the workload.
 
-## Target syntax
+## Template structure
+
+A component is a function whose name starts with an uppercase letter. Its template is the returned element. Everything before the return is ordinary Python. Inside a template, `{}` holds Python expressions or Python block statements. There is no Jinja2 and no second template language.
 
 ```python
 # rune: strict
 
-from rune import Borrowed, move
+from rune import Borrowed
 
 def total(prices: list[float]) -> float:
     return sum(prices)
 
 def Button(label: str, items: Borrowed[list[str]]):
-    return <button class="primary">{label}</button>
+    variant = "primary" if items else "empty"
+    return <button class={variant}>{label}</button>
 ```
 
-The code before the returned element is ordinary Python. Lowercase names are intrinsic elements. Uppercase names are component calls. Conditions use Python blocks, not a template language.
+### Conditions
+
+```python
+def Header(user: User):
+    return <header>
+        {
+            if user.is_admin:
+                <AdminBadge />
+            else:
+                <UserBadge />
+        }
+    </header>
+```
+
+### Loops
+
+```python
+def UserList(users: list[User]):
+    return <ul>
+        {
+            for user in users:
+                <li>{user.name}</li>
+        }
+    </ul>
+```
+
+### Nested condition and loop
+
+```python
+def Dashboard(user: User, users: list[User]):
+    return <main>
+        <h1>{user.name}</h1>
+        {
+            if not users:
+                <p>No users</p>
+            else:
+                <ul>
+                    {
+                        for index, member in enumerate(users):
+                            <li>{index + 1}: {member.name}</li>
+                    }
+                </ul>
+        }
+    </main>
+```
+
+### Fragments
+
+```python
+def Detail(name: str, value: str):
+    return <>
+        <dt>{name}</dt>
+        <dd>{value}</dd>
+    </>
+```
+
+Lowercase names are intrinsic elements. Uppercase names are component calls. Attribute values and `{}` expressions are Python. Block statements inside `{}` use Python `if`, `else` and `for`, with the same indentation rules as the rest of the file.
 
 ## Planned command surface
 
