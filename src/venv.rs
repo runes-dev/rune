@@ -197,10 +197,8 @@ mod tests {
 
     #[test]
     fn test_environment_dir_uses_at_rune() {
-        assert_eq!(
-            environment_dir(Path::new("/project")),
-            PathBuf::from("/project/@rune")
-        );
+        let root = Path::new("project");
+        assert_eq!(environment_dir(root), root.join(ENV_NAME));
     }
 
     #[test]
@@ -224,17 +222,18 @@ mod tests {
 
     #[test]
     fn test_venv_args_target_the_named_environment() {
-        assert_eq!(
-            venv_args(Path::new("/project")),
-            vec!["-m", "venv", "/project/@rune"]
-        );
+        let root = Path::new("project");
+        let directory = environment_dir(root).to_string_lossy().into_owned();
+        assert_eq!(venv_args(root), vec!["-m", "venv", directory.as_str()]);
     }
 
     #[test]
     fn test_venv_args_without_pip_adds_the_flag() {
+        let root = Path::new("project");
+        let directory = environment_dir(root).to_string_lossy().into_owned();
         assert_eq!(
-            venv_args_without_pip(Path::new("/project")),
-            vec!["-m", "venv", "--without-pip", "/project/@rune"]
+            venv_args_without_pip(root),
+            vec!["-m", "venv", "--without-pip", directory.as_str()]
         );
     }
 

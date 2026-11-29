@@ -68,7 +68,7 @@ fn parse_venv_flags(args: impl Iterator<Item = String>) -> Result<VenvFlags, Str
     let mut flags = VenvFlags {
         active: false,
         desactive: false,
-        shell: venv::Shell::Bash,
+        shell: venv::default_shell(),
     };
     let mut arguments = args;
     while let Some(argument) = arguments.next() {
