@@ -1,0 +1,46 @@
+import pathlib
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+CHECKS = ROOT / ".github" / "workflows" / "install-checks.yml"
+RELEASE = ROOT / ".github" / "workflows" / "release.yml"
+
+
+class InstallChecksTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.checks = CHECKS.read_text(encoding="utf-8")
+        self.release = RELEASE.read_text(encoding="utf-8")
+
+    def test_checks_run_after_a_release(self) -> None:
+        self.assertIn("workflow_run:", self.checks)
+
+    def test_checks_can_be_started_by_hand(self) -> None:
+        self.assertIn("workflow_dispatch:", self.checks)
+
+    def test_curl_installer_runs_on_linux_and_macos(self) -> None:
+        self.assertIn("os: [ubuntu-latest, macos-latest]", self.checks)
+        self.assertIn("scripts/install.sh", self.checks)
+
+    def test_checksum_is_verified_by_the_curl_installer(self) -> None:
+        self.assertIn("sha256", self.checks)
+
+    def test_apt_installs_the_deb(self) -> None:
+        self.assertIn("apt-get install", self.checks)
+
+    def test_windows_installer_runs_on_windows(self) -> None:
+        self.assertIn("windows-latest", self.checks)
+        self.assertIn("scripts/install.ps1", self.checks)
+
+    def test_manifests_are_validated(self) -> None:
+        self.assertIn("validate_manifests", self.checks)
+
+    def test_release_builds_the_deb(self) -> None:
+        self.assertIn("scripts.release.debian", self.release)
+
+    def test_release_publishes_the_deb_and_its_hash(self) -> None:
+        self.assertIn("dist/*.deb", self.release)
+        self.assertIn("dist/*.deb.sha256", self.release)
+
+
+if __name__ == "__main__":
+    unittest.main()

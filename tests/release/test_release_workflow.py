@@ -34,7 +34,7 @@ class ReleaseWorkflowTest(unittest.TestCase):
         self.assertIn("-m scripts.release.build", self.text)
 
     def test_calls_the_packaging_generator(self) -> None:
-        self.assertIn("scripts/generate_packaging.py", self.text)
+        self.assertIn("-m scripts.generate_packaging", self.text)
 
     def test_publishes_checksums(self) -> None:
         self.assertIn("sha256", self.text)
