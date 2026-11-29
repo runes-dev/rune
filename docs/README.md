@@ -5,6 +5,7 @@
 - [README](../README.md): what rune is, the command surface and the roadmap.
 - [AGENTS](../AGENTS.md): contract for every change in this repository.
 - [The @rune environment](venv.md): create and activate the project virtual environment.
+- [Install](install.md): how to verify and install a release on each supported platform.
 - [Issue #1](https://github.com/runes-dev/rune/issues/1): syntax and neutral element IR.
 - [Issue #6](https://github.com/runes-dev/rune/issues/6): north star and compatibility contract.
 
