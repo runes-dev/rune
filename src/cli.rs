@@ -1,4 +1,4 @@
-use crate::{cache, interp, parser, venv};
+use crate::{cache, interp, parser, prompt, venv};
 use std::path::PathBuf;
 use std::process::Command as ProcessCommand;
 use std::time::Instant;
@@ -115,7 +115,19 @@ fn create_venv() -> Result<(), String> {
     let root = std::env::current_dir().map_err(|error| error.to_string())?;
     venv::create(&root)?;
     println!("created {}", venv::ENV_NAME);
+    if ask_to_activate()? {
+        let shell = venv::shell_from_environment(std::env::var("SHELL").ok().as_deref());
+        let directory = venv::environment_dir(&root);
+        println!("{}", venv::activation(shell, &directory));
+    }
     Ok(())
+}
+
+fn ask_to_activate() -> Result<bool, String> {
+    let mut input = std::io::stdin().lock();
+    let mut output = std::io::stdout().lock();
+    prompt::ask("Activate @rune now? [y/N] ", &mut input, &mut output)
+        .map_err(|error| error.to_string())
 }
 
 fn activate(shell: venv::Shell) -> Result<(), String> {

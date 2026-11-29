@@ -77,6 +77,25 @@ pub fn parse_shell(value: &str) -> Result<Shell, String> {
     }
 }
 
+pub fn shell_from_environment(value: Option<&str>) -> Shell {
+    let Some(value) = value else {
+        return default_shell();
+    };
+    let name = Path::new(value)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(value);
+    parse_shell(name).unwrap_or_else(|_| default_shell())
+}
+
+fn default_shell() -> Shell {
+    if cfg!(windows) {
+        Shell::PowerShell
+    } else {
+        Shell::Bash
+    }
+}
+
 pub fn activation(shell: Shell, directory: &Path) -> String {
     let path = directory.to_string_lossy();
     match shell {
@@ -210,6 +229,21 @@ mod tests {
     #[test]
     fn test_parse_shell_rejects_unknown_shell() {
         assert!(parse_shell("tcsh").is_err());
+    }
+
+    #[test]
+    fn test_shell_from_environment_detects_fish() {
+        assert_eq!(shell_from_environment(Some("/usr/bin/fish")), Shell::Fish);
+    }
+
+    #[test]
+    fn test_shell_from_environment_falls_back_without_a_value() {
+        let expected = if cfg!(windows) {
+            Shell::PowerShell
+        } else {
+            Shell::Bash
+        };
+        assert_eq!(shell_from_environment(None), expected);
     }
 
     #[test]
