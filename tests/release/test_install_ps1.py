@@ -12,6 +12,13 @@ class InstallPs1Test(unittest.TestCase):
     def test_uses_a_checksum(self) -> None:
         self.assertIn("Get-FileHash -Algorithm SHA256", self.text)
 
+    def test_accepts_a_local_release_file(self) -> None:
+        self.assertIn("if ($uri.IsFile)", self.text)
+        self.assertIn("Copy-Item -Path $uri.LocalPath", self.text)
+
+    def test_downloads_through_one_helper(self) -> None:
+        self.assertEqual(self.text.count("Get-RuneAsset "), 3)
+
     def test_rejects_a_checksum_mismatch(self) -> None:
         self.assertIn("checksum mismatch", self.text)
 
