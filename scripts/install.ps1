@@ -9,11 +9,21 @@ $base = "$($repository.TrimEnd('/'))/releases/download/v$version"
 $temporary = Join-Path ([System.IO.Path]::GetTempPath()) ("rune-install-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $temporary | Out-Null
 
+function Get-RuneAsset {
+    param([string] $Url, [string] $Destination)
+    $uri = [Uri] $Url
+    if ($uri.IsFile) {
+        Copy-Item -Path $uri.LocalPath -Destination $Destination
+    } else {
+        Invoke-WebRequest -Uri $Url -OutFile $Destination
+    }
+}
+
 try {
     $archive = Join-Path $temporary $asset
     $checksum = Join-Path $temporary "$asset.sha256"
-    Invoke-WebRequest -Uri "$base/$asset" -OutFile $archive
-    Invoke-WebRequest -Uri "$base/$asset.sha256" -OutFile $checksum
+    Get-RuneAsset "$base/$asset" $archive
+    Get-RuneAsset "$base/$asset.sha256" $checksum
 
     $expected = (Get-Content $checksum).Split("  ")[0].ToLowerInvariant()
     $actual = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
