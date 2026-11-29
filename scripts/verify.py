@@ -35,7 +35,7 @@ def main() -> int:
         ["cargo", "fmt", "--check"],
         ["cargo", "test"],
         ["cargo", "build", "--release"],
-        ["python3", "-m", "unittest", "discover", "-s", "tests/release", "-v"],
+        [sys.executable, "-m", "unittest", "discover", "-s", "tests/release", "-v"],
     ]
     for command in commands:
         run(command)

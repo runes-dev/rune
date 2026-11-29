@@ -25,13 +25,16 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
       - name: Build the binary
-        run: python3 -m scripts.release.build --target ${{ matrix.target }}
+        run: python -m scripts.release.build --target ${{ matrix.target }}
       - name: Package the artifact
-        run: python3 -m scripts.release.package --version "${{ github.ref_name }}" --target ${{ matrix.target }} --out-dir dist
+        run: python -m scripts.release.package --version "${{ github.ref_name }}" --target ${{ matrix.target }} --out-dir dist
       - name: Upload the artifact
         uses: actions/upload-artifact@v4
         with:
@@ -46,17 +49,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Download the artifacts
         uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
       - name: Publish the installers
-        run: python3 -m scripts.release.installer_assets --out-dir dist
+        run: python -m scripts.release.installer_assets --out-dir dist
       - name: Collect the checksums
-        run: python3 -m scripts.release.collect --dist dist --out dist/hashes.json
+        run: python -m scripts.release.collect --dist dist --out dist/hashes.json
       - name: Generate package manager manifests
-        run: python3 scripts/generate_packaging.py --version "${{ github.ref_name }}" --repository https://github.com/runes-dev/rune --hashes dist/hashes.json --out-dir dist/packaging
+        run: python scripts/generate_packaging.py --version "${{ github.ref_name }}" --repository https://github.com/runes-dev/rune --hashes dist/hashes.json --out-dir dist/packaging
       - name: Publish the release
         uses: softprops/action-gh-release@v2
         with:
