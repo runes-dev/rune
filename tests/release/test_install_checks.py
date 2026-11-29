@@ -59,6 +59,9 @@ class InstallChecksTest(unittest.TestCase):
     def test_homebrew_uses_an_absolute_formula_path(self) -> None:
         self.assertIn('brew install --formula "$PWD/dist/packaging/homebrew/rune.rb"', self.checks)
 
+    def test_homebrew_allows_a_local_formula(self) -> None:
+        self.assertIn("unset HOMEBREW_FORBID_PACKAGES_FROM_PATHS", self.checks)
+
     def test_release_builds_the_deb(self) -> None:
         self.assertIn("scripts.release.debian", self.release)
 
