@@ -1,0 +1,67 @@
+# How do I use the @rune environment?
+
+`rune venv` creates a project local Python virtual environment named `@rune` at the project root. `rune venv --active` prints the commands that put it in the current shell, and `rune venv --desactive` prints the commands that remove it. A subprocess cannot change its parent shell, so the output must be evaluated by the caller.
+
+## Create
+
+From the project root:
+
+```bash
+rune venv
+```
+
+The command runs `python3 -m venv @rune`, or `python -m venv @rune` on Windows. If Python cannot bootstrap pip because `ensurepip` is missing, rune prints a warning and retries with `--without-pip`. The environment still works for running Python code.
+
+After creation, rune asks:
+
+```text
+Activate @rune now? [y/N]
+```
+
+Answer `y`, `yes`, `o` or `oui` to print the activation script described below. Any other answer, including an empty line or a closed input, skips it. The default is no. The script uses the shell named by `$SHELL`, or PowerShell on Windows. To activate later, run `rune venv --active`.
+
+Add `@rune/` to `.gitignore`. The environment is local state, not source.
+
+## Activate
+
+From the project root or any child directory:
+
+```bash
+eval "$(rune venv --active)"
+```
+
+For zsh the command is the same. For fish:
+
+```fish
+rune venv --active --shell fish | source
+```
+
+For PowerShell:
+
+```powershell
+rune venv --active --shell powershell | Invoke-Expression
+```
+
+The generated commands set `VIRTUAL_ENV`, prepend the environment `bin` directory, or `Scripts` on Windows, to `PATH`, and unset `PYTHONHOME`. Paths with spaces are quoted.
+
+## Desactivate
+
+Use the matching flag to leave the environment:
+
+```bash
+eval "$(rune venv --desactive)"
+```
+
+The script removes the environment entry from `PATH`, unsets `VIRTUAL_ENV` and unsets `PYTHONHOME`. On fish it removes the first `PATH` entry, which is the one activation prepended. Paths are matched from the generated script, so the environment directory is resolved before any command is printed.
+
+The command `rune activate` was removed. It now fails with a message pointing to `rune venv --active`.
+
+Supported shell names are `bash`, `sh`, `zsh`, `fish`, `powershell` and `pwsh`. The default is `bash`. The two flags are mutually exclusive.
+
+## Why activation prints commands
+
+`rune venv --active` runs as a child process. A child process cannot change the environment of the shell that started it. Printing shell commands is the portable solution, and it makes the effect visible before execution.
+
+## Checks
+
+The Rust unit suite checks target paths, parent directory lookup, shell names and each generated activation and deactivation script. Integration tests run `rune venv`, `rune venv --active` and `rune venv --desactive` in temporary projects, and assert that the removed `rune activate` command points to the new flag.

@@ -13,11 +13,14 @@ cargo build --release
 ./target/release/rune examples/fib.py
 ./target/release/rune examples/fib.py --fallback
 ./target/release/rune examples/fib.py --emit-ir
+./target/release/rune venv
+eval "$(./target/release/rune venv --active)"
+eval "$(./target/release/rune venv --desactive)"
 ```
 
 The supported source today is integer literals, one parameter functions with annotations, `if` and `else`, `return`, addition, subtraction, `<`, recursion and `print`. Rust emits LLVM IR as text, clang compiles it with `-O2`, and the cache key hashes the source and the compiler version. `--fallback` evaluates the same AST in Rust and prints the same output. `--no-cache` forces a rebuild. Timings go to stderr, program output goes to stdout.
 
-The source file stays valid Python and still runs with `python3 examples/fib.py`. The measured numbers are in [benchmarks/README.md](benchmarks/README.md).
+The source file stays valid Python and still runs with `python3 examples/fib.py`. The measured numbers are in [benchmarks/README.md](benchmarks/README.md). `rune venv` creates the project environment `@rune`. `rune venv --active` and `rune venv --desactive` print shell commands for the caller to evaluate. See [docs/venv.md](docs/venv.md).
 
 ## Install
 
@@ -158,7 +161,8 @@ Lowercase names are intrinsic elements. Uppercase names are component calls. Att
 rune main.py                  # run a source file
 rune main.py --watch          # restart on change
 rune venv                     # create the project environment named @rune
-rune activate                 # print shell commands to enter @rune
+rune venv --active            # print shell commands to enter @rune
+rune venv --desactive         # print shell commands to leave @rune
 rune test                     # run the test suite
 rune format                   # format source and templates
 rune check                    # warn about native readiness
@@ -171,9 +175,11 @@ rune build main.py            # build an executable or a bundle
 rune serve main.py            # start a framework-neutral HTTP server
 ```
 
+The shipped commands today are `rune <file.py>`, `rune venv`, `rune venv --active` and `rune venv --desactive`. The others are planned.
+
 `rune check` warns in normal mode and fails only in strict mode. Migration is advisory by default.
 
-The project environment is named `@rune` and lives at the project root. `rune venv` creates it. `rune activate` prints the commands for the caller to evaluate, for example `eval "$(rune activate)"` in bash or zsh. A subprocess cannot change the parent shell directly.
+The project environment is named `@rune` and lives at the project root. `rune venv` creates it and asks whether to activate it. `rune venv --active` and `rune venv --desactive` print the commands for the caller to evaluate, for example `eval "$(rune venv --active)"` in bash or zsh. A subprocess cannot change the parent shell directly.
 
 ## Roadmap
 
