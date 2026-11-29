@@ -80,8 +80,8 @@ class ManifestsTest(unittest.TestCase):
         formula = manifests.homebrew(
             self.version, self.intel_url, self.intel_sha256, self.arm_url, self.arm_sha256
         )
-        self.assertIn('bin.install "rune/bin/rune" => "rune"', formula)
-        self.assertIn('bin.install "rune/bin/rx" => "rx"', formula)
+        self.assertIn('bin.install "bin/rune" => "rune"', formula)
+        self.assertIn('bin.install "bin/rx" => "rx"', formula)
 
 
 if __name__ == "__main__":
