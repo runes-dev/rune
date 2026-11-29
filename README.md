@@ -178,7 +178,7 @@ Yidika reports `fib(35)` at 0.034 s with LLVM ahead of time compilation on a Ryz
 
 ## Contributing
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. Syntax proposals start as an issue with examples and the exact lowering they imply. Questions belong in [Discussions](https://github.com/runes-dev/rune/discussions).
+Read [AGENTS.md](AGENTS.md) and [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. The [documentation index](docs/README.md) holds accepted decisions and proposals. Syntax proposals start as an RFC with examples and the exact lowering they imply. Questions belong in [Discussions](https://github.com/runes-dev/rune/discussions).
 
 ## License
 

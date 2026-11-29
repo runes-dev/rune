@@ -1,5 +1,7 @@
 # Contributing to rune
 
+Read [AGENTS.md](AGENTS.md) first. It is the contract for every change in this repository.
+
 rune is in the design phase. The most useful contribution today is a precise issue with examples, not a large pull request.
 
 ## Before you write code
