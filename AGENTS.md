@@ -55,8 +55,10 @@ No AI tool or agent is an author, co-author or committer. No `Co-authored-by` tr
 
 ## Gates
 
-Run `python3 scripts/verify.py` before a pull request. It runs `cargo fmt --check`, `cargo test`, `cargo build --release`, a character check and an attribution check. Documentation changes must update `docs/README.md` when a page is added. Every claim must point to an issue or a published measurement.
+Run `python3 scripts/verify.py` before a pull request. It runs `cargo fmt --check`, `cargo test`, `cargo build --release`, the release tests with `python3 -m unittest discover -s tests/release`, a character check and an attribution check. Documentation changes must update `docs/README.md` when a page is added. Every claim must point to an issue or a published measurement.
 
 `./benchmarks/run.sh` runs the timed slice and the compiled versus fallback parity check. Run it when compiler or cache code changes, and publish its numbers with the machine in `benchmarks/README.md`.
 
-Every added line in `src/` must run in a test, and every branch it opens must be taken.
+The build system has one entry per responsibility: `python3 -m scripts.release.build` compiles one target, `python3 -m scripts.release.package` creates one archive and its checksum, `python3 -m scripts.release.collect` gathers checksums, `python3 -m scripts.generate_packaging` writes package manager manifests, `python3 -m scripts.release.validate_manifests` checks them, `python3 -m scripts.release.debian` builds the Debian package, and `python3 scripts/verify.py` runs every gate. The release workflow only calls those scripts. Do not put build logic in YAML.
+
+Every added line in `src/` and `scripts/` must run in a test, and every branch it opens must be taken. A shell installer is tested with a stub `curl` and local fixtures, never against the network.

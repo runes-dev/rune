@@ -1,0 +1,40 @@
+$ErrorActionPreference = "Stop"
+
+$version = if ($env:RUNE_VERSION) { $env:RUNE_VERSION } else { "0.1.0" }
+$repository = if ($env:RUNE_REPO) { $env:RUNE_REPO } else { "https://github.com/runes-dev/rune" }
+$root = if ($env:RUNE_INSTALL_DIR) { $env:RUNE_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "Programs\rune" }
+
+$asset = "rune-$version-windows-x86_64.zip"
+$base = "$($repository.TrimEnd('/'))/releases/download/v$version"
+$temporary = Join-Path ([System.IO.Path]::GetTempPath()) ("rune-install-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $temporary | Out-Null
+
+try {
+    $archive = Join-Path $temporary $asset
+    $checksum = Join-Path $temporary "$asset.sha256"
+    Invoke-WebRequest -Uri "$base/$asset" -OutFile $archive
+    Invoke-WebRequest -Uri "$base/$asset.sha256" -OutFile $checksum
+
+    $expected = (Get-Content $checksum).Split("  ")[0].ToLowerInvariant()
+    $actual = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
+    if ($expected -ne $actual) {
+        throw "rune: checksum mismatch"
+    }
+
+    $expanded = Join-Path $temporary "expanded"
+    Expand-Archive -Path $archive -DestinationPath $expanded
+    $versionDir = Join-Path $root "versions\$version"
+    $binDir = Join-Path $root "bin"
+    New-Item -ItemType Directory -Path $versionDir -Force | Out-Null
+    New-Item -ItemType Directory -Path $binDir -Force | Out-Null
+    Copy-Item -Path (Join-Path $expanded "rune\*") -Destination $versionDir -Recurse -Force
+    Copy-Item -Path (Join-Path $versionDir "bin\rune.exe") -Destination (Join-Path $binDir "rune.exe") -Force
+    Copy-Item -Path (Join-Path $versionDir "bin\rx.exe") -Destination (Join-Path $binDir "rx.exe") -Force
+
+    Write-Output "rune $version installed to $binDir\rune.exe"
+    Write-Output "rx $version installed to $binDir\rx.exe"
+    Write-Output "Add $binDir to PATH"
+}
+finally {
+    Remove-Item -Path $temporary -Recurse -Force
+}

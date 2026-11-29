@@ -1,0 +1,130 @@
+name: Install checks
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run-id:
+        description: Release run id
+        required: false
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  shell-install:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rune-*
+          path: artifacts
+          merge-multiple: true
+          run-id: ${{ github.event.workflow_run.id || inputs.run-id || github.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install with curl and verify the SHA256
+        run: |
+          set -eu
+          version=9.9.9
+          base="$PWD/fake-release/releases/download/v$version"
+          mkdir -p "$base"
+          case "$(uname -s)" in
+            Linux) asset="rune-$version-linux-x86_64.tar.gz" ;;
+            Darwin)
+              if [ "$(uname -m)" = arm64 ]; then
+                asset="rune-$version-macos-arm64.tar.gz"
+              else
+                asset="rune-$version-macos-x86_64.tar.gz"
+              fi
+              ;;
+            *) echo "unsupported system"; exit 1 ;;
+          esac
+          cp "artifacts/$asset" "$base/"
+          cp "artifacts/$asset.sha256" "$base/"
+          RUNE_VERSION=$version RUNE_REPO="file://$PWD/fake-release" RUNE_INSTALL_DIR="$PWD/install" sh scripts/install.sh
+          export PATH="$PWD/install/bin:$PATH"
+          printf 'print(1)\n' > hello.py
+          rune hello.py --fallback
+          rx hello.py --fallback
+
+  apt-install:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rune-*
+          path: artifacts
+          merge-multiple: true
+          run-id: ${{ github.event.workflow_run.id || inputs.run-id || github.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install the Debian package with apt
+        run: sudo apt-get install -y ./artifacts/rune-*-linux-x86_64.deb
+      - name: Run the installed binaries
+        run: |
+          printf 'print(7)\n' > hello.py
+          rune hello.py --fallback
+          rx hello.py --fallback
+
+  powershell-install:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rune-*
+          path: artifacts
+          merge-multiple: true
+          run-id: ${{ github.event.workflow_run.id || inputs.run-id || github.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install with PowerShell and verify the SHA256
+        shell: pwsh
+        run: |
+          $version = "9.9.9"
+          $base = Join-Path $pwd "fake-release/releases/download/v$version"
+          New-Item -ItemType Directory -Path $base -Force | Out-Null
+          $asset = "rune-$version-windows-x86_64.zip"
+          Copy-Item "artifacts/$asset" $base
+          Copy-Item "artifacts/$asset.sha256" $base
+          $env:RUNE_VERSION = $version
+          $env:RUNE_REPO = "file:///$($PWD.Path.ToString().Replace('\','/'))/fake-release"
+          $env:RUNE_INSTALL_DIR = Join-Path $pwd "install"
+          ./scripts/install.ps1
+          $env:PATH = "$env:RUNE_INSTALL_DIR/bin;$env:PATH"
+          "print(1)" | Set-Content hello.py
+          rune hello.py --fallback
+          rx hello.py --fallback
+
+  manifests:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rune-*
+          path: dist
+          merge-multiple: true
+          run-id: ${{ github.event.workflow_run.id || inputs.run-id || github.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Validate winget Scoop and Homebrew manifests
+        run: |
+          version=0.1.0
+          python -m scripts.release.installer_assets --out-dir dist
+          python -m scripts.release.collect --dist dist --out dist/hashes.json
+          python -m scripts.generate_packaging --version $version --repository https://github.com/runes-dev/rune --hashes dist/hashes.json --out-dir dist/packaging
+          python -m scripts.release.validate_manifests --packaging dist/packaging --version $version
