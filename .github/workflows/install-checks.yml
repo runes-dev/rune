@@ -153,6 +153,9 @@ jobs:
           python -m scripts.release.collect --dist dist --out dist/hashes.json
           python -m scripts.generate_packaging --version $version --repository https://github.com/runes-dev/rune --hashes dist/hashes.json --out-dir dist/packaging
           "version=$version" >> $env:GITHUB_OUTPUT
+      - name: Enable local manifests
+        shell: pwsh
+        run: winget settings --enable LocalManifestFiles
       - name: Install with winget
         shell: pwsh
         run: |
@@ -192,10 +195,9 @@ jobs:
       - name: Install with Scoop
         shell: pwsh
         run: |
-          $bucket = Join-Path $pwd "scoop-bucket"
+          $bucket = Join-Path $env:USERPROFILE "scoop/buckets/rune-local"
           New-Item -ItemType Directory -Path $bucket -Force | Out-Null
           Copy-Item "dist/packaging/scoop/rune.json" (Join-Path $bucket "rune.json")
-          scoop bucket add rune-local $bucket
           scoop install rune-local/rune
           "print(5)" | Set-Content hello.py
           rune hello.py --fallback
@@ -227,7 +229,7 @@ jobs:
           python -m scripts.generate_packaging --version $version --repository https://github.com/runes-dev/rune --hashes dist/hashes.json --out-dir dist/packaging
       - name: Install with Homebrew
         run: |
-          brew install --formula dist/packaging/homebrew/rune.rb
+          brew install --formula "$PWD/dist/packaging/homebrew/rune.rb"
           printf 'print(11)\n' > hello.py
           rune hello.py --fallback
           rx hello.py --fallback
