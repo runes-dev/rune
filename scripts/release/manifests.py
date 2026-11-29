@@ -32,12 +32,16 @@ InstallModes:
 UpgradeBehavior: install
 Commands:
 - rune
+- rx
 Installers:
 - Architecture: x64
   InstallerUrl: {url}
   InstallerSha256: {sha256}
   NestedInstallerFiles:
-  - RelativeFilePath: bin\\rune.exe
+  - RelativeFilePath: rune\\bin\\rune.exe
+    PortableCommandAlias: rune
+  - RelativeFilePath: rune\\bin\\rx.exe
+    PortableCommandAlias: rx
 ManifestType: installer
 ManifestVersion: 1.10.0
 """
@@ -73,21 +77,35 @@ def scoop(version: str, url: str, sha256: str) -> str:
         "url": url,
         "hash": sha256,
         "extract_dir": "rune",
-        "bin": "rune/bin/rune.exe",
+        "bin": ["rune/bin/rune.exe", "rune/bin/rx.exe"],
     }
     return json.dumps(manifest, indent=2) + "\n"
 
 
-def homebrew(version: str, url: str, sha256: str) -> str:
+def homebrew(
+    version: str,
+    intel_url: str,
+    intel_sha256: str,
+    arm_url: str,
+    arm_sha256: str,
+) -> str:
     return f"""class Rune < Formula
   desc "Ahead of time Python compiler and runtime"
   homepage "{REPOSITORY}"
-  url "{url}"
-  sha256 "{sha256}"
+  version "{version}"
   license "MIT"
+
+  if Hardware::CPU.intel?
+    url "{intel_url}"
+    sha256 "{intel_sha256}"
+  else
+    url "{arm_url}"
+    sha256 "{arm_sha256}"
+  end
 
   def install
     bin.install "rune/bin/rune" => "rune"
+    bin.install "rune/bin/rx" => "rx"
   end
 end
 """
