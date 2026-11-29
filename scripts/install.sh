@@ -46,6 +46,8 @@ bin_dir="$install_root/bin"
 mkdir -p "$version_dir" "$bin_dir"
 tar -xzf "$temporary/$asset" -C "$version_dir" --strip-components=1
 ln -sf "$version_dir/bin/rune" "$bin_dir/rune"
+ln -sf "$version_dir/bin/rx" "$bin_dir/rx"
 
 echo "rune $version installed to $bin_dir/rune"
+echo "rx $version installed to $bin_dir/rx"
 echo "Add $bin_dir to PATH"

@@ -19,5 +19,11 @@ def binary_name(operating_system: str) -> str:
     return "rune"
 
 
+def alias_name(operating_system: str) -> str:
+    if operating_system == "windows":
+        return "rx.exe"
+    return "rx"
+
+
 def command_hint(home: pathlib.Path) -> str:
     return f"export PATH={bin_dir(home).as_posix()}:$PATH"

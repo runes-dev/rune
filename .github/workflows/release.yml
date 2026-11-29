@@ -35,6 +35,9 @@ jobs:
         run: python -m scripts.release.build --target ${{ matrix.target }}
       - name: Package the artifact
         run: python -m scripts.release.package --version "${{ github.ref_name }}" --target ${{ matrix.target }} --out-dir dist
+      - name: Build the Debian package
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: python -m scripts.release.debian --version "${{ github.ref_name }}" --dist dist --out-dir dist
       - name: Upload the artifact
         uses: actions/upload-artifact@v4
         with:
@@ -42,7 +45,9 @@ jobs:
           path: |
             dist/*.tar.gz
             dist/*.zip
+            dist/*.deb
             dist/*.sha256
+            dist/*.deb.sha256
 
   publish:
     needs: build
@@ -62,14 +67,16 @@ jobs:
       - name: Collect the checksums
         run: python -m scripts.release.collect --dist dist --out dist/hashes.json
       - name: Generate package manager manifests
-        run: python scripts/generate_packaging.py --version "${{ github.ref_name }}" --repository https://github.com/runes-dev/rune --hashes dist/hashes.json --out-dir dist/packaging
+        run: python -m scripts.generate_packaging --version "${{ github.ref_name }}" --repository https://github.com/runes-dev/rune --hashes dist/hashes.json --out-dir dist/packaging
       - name: Publish the release
         uses: softprops/action-gh-release@v2
         with:
           files: |
             dist/*.tar.gz
             dist/*.zip
+            dist/*.deb
             dist/*.sha256
+            dist/*.deb.sha256
             dist/install.sh
             dist/install.ps1
             dist/packaging/**

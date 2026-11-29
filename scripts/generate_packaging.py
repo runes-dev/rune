@@ -15,9 +15,11 @@ def generate(
 ) -> list[pathlib.Path]:
     destination = pathlib.Path(out_dir)
     windows_asset = assets.name(version, targets.WINDOWS)
-    macos_asset = assets.name(version, targets.MACOS_ARM)
+    intel_asset = assets.name(version, targets.MACOS_X86)
+    arm_asset = assets.name(version, targets.MACOS_ARM)
     windows_url = assets.release_url(repository, version, windows_asset)
-    macos_url = assets.release_url(repository, version, macos_asset)
+    intel_url = assets.release_url(repository, version, intel_asset)
+    arm_url = assets.release_url(repository, version, arm_asset)
     written: list[pathlib.Path] = []
     written.extend(write_winget(destination, version, windows_url, hashes[windows_asset]))
     written.append(
@@ -29,7 +31,13 @@ def generate(
     written.append(
         write(
             destination / "homebrew" / "rune.rb",
-            manifests.homebrew(version, macos_url, hashes[macos_asset]),
+            manifests.homebrew(
+                version,
+                intel_url,
+                hashes[intel_asset],
+                arm_url,
+                hashes[arm_asset],
+            ),
         )
     )
     return written
