@@ -1,0 +1,12 @@
+[package]
+name = "rune"
+version = "0.1.0"
+edition = "2021"
+description = "Ahead of time Python compiler and runtime"
+license = "MIT"
+
+[[bin]]
+name = "rune"
+path = "src/main.rs"
+
+[dependencies]

@@ -1,0 +1,239 @@
+use crate::ast::{self, BinaryOp, Expr, Function, Item, Stmt};
+use crate::lexer::{self, Token};
+
+pub fn parse(source: &str) -> Result<Vec<Item>, String> {
+    let tokens = lexer::tokenize(source)?;
+    let mut parser = Parser::new(tokens);
+    parser.program()
+}
+
+struct Parser {
+    tokens: Vec<Token>,
+    position: usize,
+}
+
+impl Parser {
+    fn new(tokens: Vec<Token>) -> Self {
+        Self {
+            tokens,
+            position: 0,
+        }
+    }
+
+    fn program(&mut self) -> Result<Vec<Item>, String> {
+        let mut items = Vec::new();
+        loop {
+            self.skip_newlines();
+            match self.peek() {
+                Token::Eof => return Ok(items),
+                Token::Def => items.push(Item::Function(self.function()?)),
+                _ => items.push(Item::Stmt(self.statement()?)),
+            }
+        }
+    }
+
+    fn function(&mut self) -> Result<Function, String> {
+        self.expect(&Token::Def)?;
+        let name = self.take_name()?;
+        self.expect(&Token::LParen)?;
+        let parameter = self.take_name()?;
+        if self.peek() == &Token::Colon {
+            self.advance();
+            self.take_name()?;
+        }
+        self.expect(&Token::RParen)?;
+        if self.peek() == &Token::Arrow {
+            self.advance();
+            self.take_name()?;
+        }
+        self.header()?;
+        let body = self.body()?;
+        Ok(Function {
+            name,
+            parameter,
+            body,
+        })
+    }
+
+    fn statement(&mut self) -> Result<Stmt, String> {
+        match self.peek() {
+            Token::If => self.conditional(),
+            Token::Return => {
+                self.advance();
+                let value = self.expression()?;
+                self.end_statement()?;
+                Ok(Stmt::Return(value))
+            }
+            _ => {
+                let value = self.expression()?;
+                self.end_statement()?;
+                Ok(Stmt::Expr(value))
+            }
+        }
+    }
+
+    fn conditional(&mut self) -> Result<Stmt, String> {
+        self.expect(&Token::If)?;
+        let condition = self.expression()?;
+        self.header()?;
+        let then_body = self.body()?;
+        let else_body = if self.peek() == &Token::Else {
+            self.advance();
+            self.header()?;
+            self.body()?
+        } else {
+            Vec::new()
+        };
+        Ok(Stmt::If {
+            condition,
+            then_body,
+            else_body,
+        })
+    }
+
+    fn header(&mut self) -> Result<(), String> {
+        self.expect(&Token::Colon)?;
+        self.expect(&Token::Newline)?;
+        self.expect(&Token::Indent)
+    }
+
+    fn body(&mut self) -> Result<Vec<Stmt>, String> {
+        let mut statements = Vec::new();
+        loop {
+            self.skip_newlines();
+            if self.peek() == &Token::Dedent || self.peek() == &Token::Eof {
+                break;
+            }
+            statements.push(self.statement()?);
+        }
+        if self.peek() == &Token::Dedent {
+            self.advance();
+        }
+        Ok(statements)
+    }
+
+    fn expression(&mut self) -> Result<Expr, String> {
+        self.comparison()
+    }
+
+    fn comparison(&mut self) -> Result<Expr, String> {
+        let left = self.additive()?;
+        if self.peek() == &Token::Lt {
+            self.advance();
+            let right = self.additive()?;
+            return Ok(ast::binary(BinaryOp::Lt, left, right));
+        }
+        Ok(left)
+    }
+
+    fn additive(&mut self) -> Result<Expr, String> {
+        let mut left = self.primary()?;
+        while matches!(self.peek(), Token::Plus | Token::Minus) {
+            let op = if self.peek() == &Token::Plus {
+                BinaryOp::Add
+            } else {
+                BinaryOp::Sub
+            };
+            self.advance();
+            left = ast::binary(op, left, self.primary()?);
+        }
+        Ok(left)
+    }
+
+    fn primary(&mut self) -> Result<Expr, String> {
+        match self.peek().clone() {
+            Token::Int(value) => {
+                self.advance();
+                Ok(ast::int(value))
+            }
+            Token::Name(value) => {
+                self.advance();
+                if self.peek() == &Token::LParen {
+                    self.advance();
+                    let arg = self.expression()?;
+                    self.expect(&Token::RParen)?;
+                    return Ok(ast::call(&value, arg));
+                }
+                Ok(ast::name(&value))
+            }
+            Token::LParen => {
+                self.advance();
+                let value = self.expression()?;
+                self.expect(&Token::RParen)?;
+                Ok(value)
+            }
+            other => Err(format!("expected expression, found {other:?}")),
+        }
+    }
+
+    fn end_statement(&mut self) -> Result<(), String> {
+        self.expect(&Token::Newline)
+    }
+
+    fn skip_newlines(&mut self) {
+        while self.peek() == &Token::Newline {
+            self.advance();
+        }
+    }
+
+    fn take_name(&mut self) -> Result<String, String> {
+        match self.peek().clone() {
+            Token::Name(value) => {
+                self.advance();
+                Ok(value)
+            }
+            other => Err(format!("expected name, found {other:?}")),
+        }
+    }
+
+    fn expect(&mut self, token: &Token) -> Result<(), String> {
+        if self.peek() != token {
+            return Err(format!("expected {token:?}, found {:?}", self.peek()));
+        }
+        self.advance();
+        Ok(())
+    }
+
+    fn peek(&self) -> &Token {
+        self.tokens.get(self.position).unwrap_or(&Token::Eof)
+    }
+
+    fn advance(&mut self) {
+        if self.position < self.tokens.len() {
+            self.position += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FIB: &str = "def fib(n: int) -> int:\n    if n < 2:\n        return n\n    return fib(n - 1) + fib(n - 2)\n\nprint(fib(35))\n";
+
+    #[test]
+    fn test_parse_reads_a_function_and_a_call() {
+        let items = parse(FIB).unwrap();
+        assert_eq!(items.len(), 2);
+        assert!(matches!(items[0], Item::Function(_)));
+        assert!(matches!(items[1], Item::Stmt(Stmt::Expr(_))));
+    }
+
+    #[test]
+    fn test_parse_fills_else_body_when_present() {
+        let source = "def f(n):\n    if n:\n        return 1\n    else:\n        return 2\n";
+        let items = parse(source).unwrap();
+        let Item::Function(function) = &items[0] else {
+            panic!("expected a function");
+        };
+        let Stmt::If { else_body, .. } = &function.body[0] else {
+            panic!("expected a condition");
+        };
+        assert_eq!(else_body.len(), 1);
+    }
+
+    #[test]
+    fn test_parse_rejects_missing_colon() {
+        assert!(parse("def f()\n    return 1\n").is_err());
+    }
+}
