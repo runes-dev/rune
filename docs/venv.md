@@ -12,6 +12,14 @@ rune venv
 
 The command runs `python3 -m venv @rune`, or `python -m venv @rune` on Windows. If Python cannot bootstrap pip because `ensurepip` is missing, rune prints a warning and retries with `--without-pip`. The environment still works for running Python code.
 
+After creation, rune asks:
+
+```text
+Activate @rune now? [y/N]
+```
+
+Answer `y`, `yes`, `o` or `oui` to print the activation script described below. Any other answer, including an empty line or a closed input, skips it. The default is no. The script uses the shell named by `$SHELL`, or PowerShell on Windows. To activate later, run `rune venv --active`.
+
 Add `@rune/` to `.gitignore`. The environment is local state, not source.
 
 ## Activate
