@@ -60,6 +60,9 @@ class InstallChecksTest(unittest.TestCase):
         self.assertIn("brew tap-new runes-dev/rune", self.checks)
         self.assertIn("brew install --formula runes-dev/rune/rune", self.checks)
 
+    def test_homebrew_copies_the_formula_into_the_tap(self) -> None:
+        self.assertIn('tap="$(brew --prefix)/Library/Taps/runes-dev/homebrew-rune/Formula"', self.checks)
+
     def test_homebrew_allows_a_local_formula(self) -> None:
         self.assertIn("unset HOMEBREW_FORBID_PACKAGES_FROM_PATHS", self.checks)
 

@@ -231,7 +231,7 @@ jobs:
         run: |
           unset HOMEBREW_FORBID_PACKAGES_FROM_PATHS
           brew tap-new runes-dev/rune
-          tap="$(brew --prefix)/Homebrew/Library/Taps/runes-dev/homebrew-rune/Formula"
+          tap="$(brew --prefix)/Library/Taps/runes-dev/homebrew-rune/Formula"
           cp "$PWD/dist/packaging/homebrew/rune.rb" "$tap/rune.rb"
           brew install --formula runes-dev/rune/rune
           printf 'print(11)\n' > hello.py
