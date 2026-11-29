@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Ask a question
+    url: https://github.com/runes-dev/rune/discussions
+    about: Ask about the syntax, the roadmap or a design decision.
+  - name: Report a security issue
+    url: https://github.com/runes-dev/rune/security/advisories/new
+    about: Report vulnerabilities privately.

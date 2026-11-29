@@ -1,0 +1,36 @@
+name: Feature request
+description: Propose a behavior, a command or a syntax change
+title: "[feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: For a syntax change, include the source, the tree it lowers to and the diagnostics you expect.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What cannot be done today, and who needs it.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: The exact command or source form you want.
+    validations:
+      required: true
+  - type: textarea
+    id: compatibility
+    attributes:
+      label: Compatibility impact
+      description: Does a plain `.py` file still run under CPython?
+    validations:
+      required: true
+  - type: textarea
+    id: checks
+    attributes:
+      label: Checks
+      description: The tests or benchmarks that would prove this works.
+    validations:
+      required: true
