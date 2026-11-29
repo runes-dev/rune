@@ -1,6 +1,6 @@
 # rune
 
-A Python runtime and compiler written in Rust. rune keeps ordinary `.py` source, runs it on a CPython compatible engine and compiles hot or annotated code just in time. It is to Python what Node and Deno are to JavaScript: one runtime, one toolchain, one command surface.
+A Python compiler and runtime written in Rust. `rune main.py` checks the source, compiles the supported subset ahead of time to a native binary through LLVM, caches the binary and runs it. It follows the model of `yidi main.yk`: compile on demand, cache the result, execute. rune is to Python what Node and Deno are to JavaScript in terms of one runtime and one toolchain, but its engine is ahead of time compilation, not a JIT.
 
 rune is not a new language. The JSX-like element syntax is an optional layer for UI, not the identity of the project.
 
@@ -8,45 +8,46 @@ Status: this repository is in the design phase. No command below is shipped yet.
 
 ## Why
 
-Python has the widest package ecosystem. Rust has native speed and memory safety. rune keeps Python source and Python packages, then adds four things:
+Python has the widest package ecosystem. Rust has native speed and memory safety. rune keeps Python source and Python packages, then adds five things:
 
-- a Rust tiered JIT that compiles hot functions with guards and falls back to CPython when a guard fails
-- function level incremental compilation: edit one function and only that function and its dependents recompile
-- annotations as speculative hints at runtime and as checked contracts in strict mode
-- one command surface for running, testing, formatting, checking, packaging and serving
+- ahead of time native compilation through Rust and LLVM, with no JIT at any tier
+- compile on demand with a content addressed binary cache in the user cache directory
+- function level incremental compilation: edit one function and recompile and relink only what changed
+- annotations checked before compilation in strict mode, used as contracts by the compiler
+- an interpreter fallback for code that cannot be compiled yet, with the same output
 
-The framework-neutral element syntax stays optional. It lowers to a tree with no HTML or DOM semantics.
+One command surface covers running, testing, formatting, checking, packaging and serving. The framework-neutral element syntax stays optional and lowers to a tree with no HTML or DOM semantics.
 
 ## What makes this runtime different
 
-| Project | Engine | Per edit rebuild | Types from source | Toolchain | Plain Python source |
+| Project | Engine | Per edit rebuild | Types from source | One toolchain | Plain Python source |
 | --- | --- | --- | --- | --- | --- |
-| CPython | C interpreter, limited JIT | none | advisory | separate tools | yes |
-| PyPy | tracing JIT in RPython | none | inferred at runtime | separate tools | yes |
-| Cython | ahead of time C | per file | required in practice | separate tools | extended dialect |
-| Nuitka | whole program ahead of time C | none | advisory | separate tools | yes |
-| RustPython | Rust interpreter | none | advisory | separate tools | yes |
+| CPython | C interpreter | none | advisory | no | yes |
+| PyPy | tracing JIT in RPython | none | inferred at runtime | no | yes |
+| Cython | ahead of time C | per file | required in practice | no | extended dialect |
+| Nuitka | whole program ahead of time C | none | advisory | no | yes |
+| RustPython | Rust interpreter | none | advisory | no | yes |
 | Yidika | LLVM ahead of time plus interpreter | none | static, new language | registry | no |
-| rune | CPython compatible engine plus Rust JIT tiers | function level | hints or contracts | one command | yes |
+| rune | Rust and LLVM ahead of time plus interpreter fallback | function level | optional, strict contracts | yes | yes |
 
-The distinction is the combination: full CPython compatibility, Rust JIT tiers, function level incremental rebuilds and a single toolchain. No other runtime offers all four with unchanged `.py` source.
+Yidika is the model for the execution path. rune applies that path to Python source instead of a new language, and adds incremental rebuilds and a single toolchain.
 
-## Tiered execution
+## Compilation pipeline
 
-- Tier 0 runs on a CPython compatible engine, including native wheels.
-- Tier 1 compiles annotated or hot functions to machine code with guards.
-- Tier 2 adds inline caches and specialization from observed types.
-- A failed guard deoptimizes to Tier 0 with no change in observable behavior.
-- `rune build` freezes the compiled tiers into an executable or a bundle.
+1. Parse `.py` into an AST and check annotations in strict mode.
+2. Lower the supported subset to LLVM IR in Rust.
+3. Compile to a native object and link a cached binary.
+4. Run the binary. A cache hit skips the first three steps.
+5. Code that cannot be compiled runs on the CPython compatible fallback with the same output.
 
-The incremental cache is content addressed and lives in the user cache directory. It keys on source, annotation shapes and compiler version, so a watch restart recompiles only what changed.
+`rune build` copies the cached binary into `dist/`. A watch restart recompiles the changed functions and relinks from cached objects. There is no JIT tier and no deoptimization loop.
 
 ## Rules that do not move
 
 1. A plain `.py` file stays valid Python and still runs under CPython.
 2. Enhanced syntax is opt-in. An element expression is the only new surface.
 3. The intermediate tree has no DOM, HTML or framework semantics.
-4. The Rust JIT preserves CPython observable behavior. A failed guard deoptimizes instead of changing semantics.
+4. Compiled and fallback paths return the same observable result, proved by parity tests.
 5. A speed or memory claim always names the machine, the command and the workload.
 
 ## Target syntax
@@ -90,7 +91,7 @@ rune serve main.py            # start a framework-neutral HTTP server
 | --- | --- | --- |
 | Syntax and IR | [#1](https://github.com/runes-dev/rune/issues/1), [#3](https://github.com/runes-dev/rune/issues/3), [#4](https://github.com/runes-dev/rune/issues/4), [#5](https://github.com/runes-dev/rune/issues/5) | One written grammar and a neutral element tree |
 | CLI and toolchain | [#2](https://github.com/runes-dev/rune/issues/2), [#7](https://github.com/runes-dev/rune/issues/7), [#14](https://github.com/runes-dev/rune/issues/14), [#15](https://github.com/runes-dev/rune/issues/15) | Run, watch, test, format, check, packages, serve |
-| Runtime and JIT | [#16](https://github.com/runes-dev/rune/issues/16), [#17](https://github.com/runes-dev/rune/issues/17), [#18](https://github.com/runes-dev/rune/issues/18) | Rust tiered JIT, function level incremental rebuild, published benchmarks |
+| Compiler and cache | [#16](https://github.com/runes-dev/rune/issues/16), [#17](https://github.com/runes-dev/rune/issues/17), [#18](https://github.com/runes-dev/rune/issues/18) | Ahead of time Rust compiler, function level incremental rebuild, published benchmarks |
 | Types and engine | [#8](https://github.com/runes-dev/rune/issues/8), [#10](https://github.com/runes-dev/rune/issues/10), [#13](https://github.com/runes-dev/rune/issues/13) | Checked annotations, native cache, ownership and move |
 | Targets and shipping | [#9](https://github.com/runes-dev/rune/issues/9), [#11](https://github.com/runes-dev/rune/issues/11), [#12](https://github.com/runes-dev/rune/issues/12) | Executable, WASM, mobile and desktop |
 
@@ -99,12 +100,12 @@ The north star is tracked in [#6](https://github.com/runes-dev/rune/issues/6).
 ## How we measure
 
 - a CPython compatibility suite runs every supported construct
-- interpreter and JIT tiers run the same examples and compare output
-- cold start and warm steady state are reported as separate numbers
+- compiled and fallback paths run the same examples and compare output
+- compile time and run time are reported as separate numbers, with cache hit and cache miss cases
 - benchmarks publish the machine, the command and the workload
 - every added compiler line is covered by a test
 
-Yidika reports `fib(35)` at 0.034 s with LLVM ahead of time compilation on a Ryzen 5 4500U, against 0.036 s for `rustc -O`. That is an ahead of time number, not a JIT number. rune will publish both cold and warm numbers on a named machine, against CPython, PyPy, `rustc -O` and Yidika. The first JIT target is annotated numeric loops.
+Yidika reports `fib(35)` at 0.034 s with LLVM ahead of time compilation on a Ryzen 5 4500U, against 0.036 s for `rustc -O`. rune targets the same execution model and publishes compile time, cache hit time and run time on a named machine, against CPython, `rustc -O` and Yidika. The first compiler target is annotated numeric loops.
 
 ## Contributing
 
