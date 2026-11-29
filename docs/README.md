@@ -1,0 +1,37 @@
+# Documentation index
+
+## Start here
+
+- [README](../README.md): what rune is, the command surface and the roadmap.
+- [AGENTS](../AGENTS.md): contract for every change in this repository.
+- [Issue #1](https://github.com/runes-dev/rune/issues/1): syntax and neutral element IR.
+- [Issue #6](https://github.com/runes-dev/rune/issues/6): north star and compatibility contract.
+
+## Accepted decisions
+
+Decisions are recorded once and never rewritten in place. A replacement decision records the old one, the date and the new evidence.
+
+- [ADR-0001: Ahead of time compilation, not a JIT](adr/0001-ahead-of-time-compilation.md)
+
+## Proposals
+
+A proposal names the problem, the source form, the lowering and the tests that would prove it.
+
+- [RFC-0001: Template syntax with Python blocks](rfc/0001-template-syntax.md)
+
+## Design work in progress
+
+- [Issue #16](https://github.com/runes-dev/rune/issues/16): ahead of time compiler contract.
+- [Issue #17](https://github.com/runes-dev/rune/issues/17): function level incremental rebuild.
+- [Issue #18](https://github.com/runes-dev/rune/issues/18): compile time and run time benchmarks.
+- [Issue #8](https://github.com/runes-dev/rune/issues/8): engine and native cache.
+- [Issue #10](https://github.com/runes-dev/rune/issues/10): annotations as checked types.
+- [Issue #13](https://github.com/runes-dev/rune/issues/13): ownership and move.
+
+## Writing rules
+
+- One question per page. The title is the question a person types.
+- The first paragraph answers the question in one sentence.
+- Headings and file names reuse the words of the question.
+- A claim with a number names the machine, the command, the workload and the date.
+- A page that is added here is linked from this index in the same change.
