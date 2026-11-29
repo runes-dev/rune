@@ -128,3 +128,106 @@ jobs:
           python -m scripts.release.collect --dist dist --out dist/hashes.json
           python -m scripts.generate_packaging --version $version --repository https://github.com/runes-dev/rune --hashes dist/hashes.json --out-dir dist/packaging
           python -m scripts.release.validate_manifests --packaging dist/packaging --version $version
+
+  winget-install:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rune-*
+          path: dist
+          merge-multiple: true
+          run-id: ${{ github.event.workflow_run.id || inputs.run-id || github.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Generate the winget manifest
+        id: packaging
+        shell: pwsh
+        run: |
+          $asset = (Get-ChildItem "dist/rune-*-windows-x86_64.zip" | Select-Object -First 1).Name
+          $version = $asset -replace '^rune-(.*)-windows-x86_64\.zip$', '$1'
+          python -m scripts.release.collect --dist dist --out dist/hashes.json
+          python -m scripts.generate_packaging --version $version --repository https://github.com/runes-dev/rune --hashes dist/hashes.json --out-dir dist/packaging
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - name: Install with winget
+        shell: pwsh
+        run: |
+          winget install --manifest "dist/packaging/winget/${{ steps.packaging.outputs.version }}" --accept-source-agreements --accept-package-agreements --silent --disable-interactivity
+          "print(3)" | Set-Content hello.py
+          rune hello.py --fallback
+          rx hello.py --fallback
+
+  scoop-install:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rune-*
+          path: dist
+          merge-multiple: true
+          run-id: ${{ github.event.workflow_run.id || inputs.run-id || github.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Generate the Scoop manifest
+        shell: pwsh
+        run: |
+          $asset = (Get-ChildItem "dist/rune-*-windows-x86_64.zip" | Select-Object -First 1).Name
+          $version = $asset -replace '^rune-(.*)-windows-x86_64\.zip$', '$1'
+          python -m scripts.release.collect --dist dist --out dist/hashes.json
+          python -m scripts.generate_packaging --version $version --repository https://github.com/runes-dev/rune --hashes dist/hashes.json --out-dir dist/packaging
+      - name: Install Scoop
+        shell: pwsh
+        run: |
+          iwr -useb get.scoop.sh | iex
+          "$env:USERPROFILE\scoop\shims" >> $env:GITHUB_PATH
+          scoop --version
+      - name: Install with Scoop
+        shell: pwsh
+        run: |
+          $bucket = Join-Path $pwd "scoop-bucket"
+          New-Item -ItemType Directory -Path $bucket -Force | Out-Null
+          Copy-Item "dist/packaging/scoop/rune.json" (Join-Path $bucket "rune.json")
+          scoop bucket add rune-local $bucket
+          scoop install rune-local/rune
+          "print(5)" | Set-Content hello.py
+          rune hello.py --fallback
+          rx hello.py --fallback
+
+  homebrew-install:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rune-*
+          path: dist
+          merge-multiple: true
+          run-id: ${{ github.event.workflow_run.id || inputs.run-id || github.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Generate the Homebrew formula
+        run: |
+          set -eu
+          if [ "$(uname -m)" = arm64 ]; then suffix=macos-arm64; else suffix=macos-x86_64; fi
+          asset=$(basename "$(ls dist/rune-*-$suffix.tar.gz | head -1)")
+          version=${asset#rune-}
+          version=${version%-$suffix.tar.gz}
+          python -m scripts.release.collect --dist dist --out dist/hashes.json
+          python -m scripts.generate_packaging --version $version --repository https://github.com/runes-dev/rune --hashes dist/hashes.json --out-dir dist/packaging
+      - name: Install with Homebrew
+        run: |
+          brew install --formula dist/packaging/homebrew/rune.rb
+          printf 'print(11)\n' > hello.py
+          rune hello.py --fallback
+          rx hello.py --fallback

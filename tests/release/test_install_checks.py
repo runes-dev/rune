@@ -37,6 +37,19 @@ class InstallChecksTest(unittest.TestCase):
     def test_manifests_are_validated(self) -> None:
         self.assertIn("validate_manifests", self.checks)
 
+    def test_winget_installs_the_generated_manifest(self) -> None:
+        self.assertIn("winget-install:", self.checks)
+        self.assertIn("winget install", self.checks)
+        self.assertIn("--manifest", self.checks)
+
+    def test_scoop_installs_the_generated_manifest(self) -> None:
+        self.assertIn("scoop-install:", self.checks)
+        self.assertIn("scoop install", self.checks)
+
+    def test_homebrew_installs_the_generated_formula(self) -> None:
+        self.assertIn("homebrew-install:", self.checks)
+        self.assertIn("brew install", self.checks)
+
     def test_release_builds_the_deb(self) -> None:
         self.assertIn("scripts.release.debian", self.release)
 
