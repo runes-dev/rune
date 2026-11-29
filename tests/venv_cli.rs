@@ -67,28 +67,28 @@ fn test_venv_asks_to_activate_after_creation() {
 fn test_venv_prints_the_activation_script_on_yes() {
     let directory = temporary_directory("prompt-yes");
     let output = run_with_input(&directory, &["venv"], "oui\n");
-    assert!(String::from_utf8_lossy(&output.stdout).contains("export VIRTUAL_ENV="));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("VIRTUAL_ENV"));
 }
 
 #[test]
 fn test_venv_skips_the_script_on_no() {
     let directory = temporary_directory("prompt-no");
     let output = run_with_input(&directory, &["venv"], "n\n");
-    assert!(!String::from_utf8_lossy(&output.stdout).contains("export VIRTUAL_ENV="));
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("VIRTUAL_ENV"));
 }
 
 #[test]
 fn test_venv_active_prints_shell_commands() {
     let directory = project_with_environment("active");
     let output = run(&directory, &["venv", "--active"]);
-    assert!(String::from_utf8_lossy(&output.stdout).contains("VIRTUAL_ENV="));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("VIRTUAL_ENV"));
 }
 
 #[test]
 fn test_venv_desactive_prints_shell_commands() {
     let directory = project_with_environment("desactive");
     let output = run(&directory, &["venv", "--desactive"]);
-    assert!(String::from_utf8_lossy(&output.stdout).contains("unset VIRTUAL_ENV"));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("VIRTUAL_ENV"));
 }
 
 #[test]

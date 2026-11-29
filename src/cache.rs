@@ -12,16 +12,43 @@ pub struct Build {
 }
 
 pub fn user_cache_dir() -> PathBuf {
-    if let Ok(base) = std::env::var("XDG_CACHE_HOME") {
+    if cfg!(windows) {
+        return windows_cache_dir(
+            std::env::var("LOCALAPPDATA").ok(),
+            std::env::var("USERPROFILE").ok(),
+        );
+    }
+    unix_cache_dir(
+        std::env::var("XDG_CACHE_HOME").ok(),
+        std::env::var("HOME").ok(),
+    )
+}
+
+fn unix_cache_dir(xdg: Option<String>, home: Option<String>) -> PathBuf {
+    if let Some(base) = xdg {
         return PathBuf::from(base).join("rune");
     }
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(home).join(".cache").join("rune")
+    PathBuf::from(home.unwrap_or_else(|| ".".to_string()))
+        .join(".cache")
+        .join("rune")
+}
+
+fn windows_cache_dir(local: Option<String>, profile: Option<String>) -> PathBuf {
+    let base = local.or(profile).unwrap_or_else(|| ".".to_string());
+    PathBuf::from(base).join("rune").join("cache")
+}
+
+fn program_name() -> &'static str {
+    if cfg!(windows) {
+        "program.exe"
+    } else {
+        "program"
+    }
 }
 
 pub fn build(source: &str, cache_dir: &Path, no_cache: bool) -> Result<Build, String> {
     let directory = cache_dir.join(key(source));
-    let binary = directory.join("program");
+    let binary = directory.join(program_name());
     if !no_cache && binary.is_file() {
         return Ok(Build {
             binary,
@@ -64,6 +91,40 @@ mod tests {
         let path = std::env::temp_dir().join(format!("rune-cache-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
         path
+    }
+
+    #[test]
+    fn test_unix_cache_dir_prefers_xdg() {
+        let directory = unix_cache_dir(Some("/xdg".to_string()), Some("/home".to_string()));
+        assert_eq!(directory, PathBuf::from("/xdg/rune"));
+    }
+
+    #[test]
+    fn test_unix_cache_dir_uses_home_without_xdg() {
+        let directory = unix_cache_dir(None, Some("/home".to_string()));
+        assert_eq!(directory, PathBuf::from("/home/.cache/rune"));
+    }
+
+    #[test]
+    fn test_windows_cache_dir_uses_local_app_data() {
+        let directory = windows_cache_dir(Some("C:/AppData".to_string()), None);
+        assert_eq!(directory, PathBuf::from("C:/AppData/rune/cache"));
+    }
+
+    #[test]
+    fn test_windows_cache_dir_falls_back_to_the_profile() {
+        let directory = windows_cache_dir(None, Some("C:/Users/me".to_string()));
+        assert_eq!(directory, PathBuf::from("C:/Users/me/rune/cache"));
+    }
+
+    #[test]
+    fn test_program_name_uses_exe_on_windows() {
+        let expected = if cfg!(windows) {
+            "program.exe"
+        } else {
+            "program"
+        };
+        assert_eq!(program_name(), expected);
     }
 
     #[test]

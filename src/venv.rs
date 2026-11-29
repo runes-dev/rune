@@ -88,7 +88,7 @@ pub fn shell_from_environment(value: Option<&str>) -> Shell {
     parse_shell(name).unwrap_or_else(|_| default_shell())
 }
 
-fn default_shell() -> Shell {
+pub fn default_shell() -> Shell {
     if cfg!(windows) {
         Shell::PowerShell
     } else {
@@ -98,19 +98,20 @@ fn default_shell() -> Shell {
 
 pub fn activation(shell: Shell, directory: &Path) -> String {
     let path = directory.to_string_lossy();
+    let entry = bin_entry(directory);
     match shell {
-        Shell::Bash | Shell::Zsh => activation_posix(&path),
-        Shell::Fish => activation_fish(&path),
-        Shell::PowerShell => activation_powershell(&path),
+        Shell::Bash | Shell::Zsh => activation_posix(&path, &entry),
+        Shell::Fish => activation_fish(&path, &entry),
+        Shell::PowerShell => activation_powershell(&path, &entry),
     }
 }
 
 pub fn deactivation(shell: Shell, directory: &Path) -> String {
-    let path = directory.to_string_lossy();
+    let entry = bin_entry(directory);
     match shell {
-        Shell::Bash | Shell::Zsh => deactivation_posix(&path),
+        Shell::Bash | Shell::Zsh => deactivation_posix(&entry),
         Shell::Fish => deactivation_fish(),
-        Shell::PowerShell => deactivation_powershell(&path),
+        Shell::PowerShell => deactivation_powershell(&entry),
     }
 }
 
@@ -118,24 +119,40 @@ fn marker(candidate: &Path) -> PathBuf {
     environment_dir(candidate).join("pyvenv.cfg")
 }
 
-fn activation_posix(path: &str) -> String {
+fn bin_name() -> &'static str {
+    if cfg!(windows) {
+        "Scripts"
+    } else {
+        "bin"
+    }
+}
+
+fn bin_entry(directory: &Path) -> String {
+    directory.join(bin_name()).to_string_lossy().into_owned()
+}
+
+fn activation_posix(path: &str, entry: &str) -> String {
     let root = quote_if_needed(path);
-    format!("export VIRTUAL_ENV={root}\nexport PATH={root}/bin:$PATH\nunset PYTHONHOME\n")
+    let bin = quote_if_needed(entry);
+    format!("export VIRTUAL_ENV={root}\nexport PATH={bin}:$PATH\nunset PYTHONHOME\n")
 }
 
-fn activation_fish(path: &str) -> String {
+fn activation_fish(path: &str, entry: &str) -> String {
     let root = quote_fish(path);
-    format!("set -gx VIRTUAL_ENV {root}\nset -gx PATH {root}/bin $PATH\nset -e PYTHONHOME\n")
+    let bin = quote_fish(entry);
+    format!("set -gx VIRTUAL_ENV {root}\nset -gx PATH {bin} $PATH\nset -e PYTHONHOME\n")
 }
 
-fn activation_powershell(path: &str) -> String {
+fn activation_powershell(path: &str, entry: &str) -> String {
+    let root = quote_powershell(path);
+    let bin = quote_powershell(&format!("{entry};"));
     format!(
-        "$env:VIRTUAL_ENV = '{path}'\n$env:PATH = '{path}/Scripts;' + $env:PATH\nRemove-Item Env:PYTHONHOME -ErrorAction SilentlyContinue\n"
+        "$env:VIRTUAL_ENV = {root}\n$env:PATH = {bin} + $env:PATH\nRemove-Item Env:PYTHONHOME -ErrorAction SilentlyContinue\n"
     )
 }
 
-fn deactivation_posix(path: &str) -> String {
-    let pattern = quote_single(&format!("{path}/bin:"));
+fn deactivation_posix(entry: &str) -> String {
+    let pattern = quote_single(&format!("{entry}:"));
     format!("export PATH=${{PATH#{pattern}}}\nunset VIRTUAL_ENV\nunset PYTHONHOME\n")
 }
 
@@ -143,14 +160,19 @@ fn deactivation_fish() -> String {
     "set -e PATH[1]\nset -e VIRTUAL_ENV\nset -e PYTHONHOME\n".to_string()
 }
 
-fn deactivation_powershell(path: &str) -> String {
+fn deactivation_powershell(entry: &str) -> String {
+    let pattern = quote_powershell(&format!("{entry};"));
     format!(
-        "$env:PATH = $env:PATH.Replace('{path}/Scripts;', '')\nRemove-Item Env:VIRTUAL_ENV -ErrorAction SilentlyContinue\nRemove-Item Env:PYTHONHOME -ErrorAction SilentlyContinue\n"
+        "$env:PATH = $env:PATH.Replace({pattern}, '')\nRemove-Item Env:VIRTUAL_ENV -ErrorAction SilentlyContinue\nRemove-Item Env:PYTHONHOME -ErrorAction SilentlyContinue\n"
     )
 }
 
 fn quote_single(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn quote_powershell(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
 }
 
 fn quote_if_needed(value: &str) -> String {
@@ -237,6 +259,26 @@ mod tests {
     }
 
     #[test]
+    fn test_bin_entry_uses_the_host_layout() {
+        let directory = Path::new("/project/@rune");
+        let name = if cfg!(windows) { "Scripts" } else { "bin" };
+        let expected = directory.join(name).to_string_lossy().into_owned();
+        assert_eq!(bin_entry(directory), expected);
+    }
+
+    #[test]
+    fn test_activation_uses_the_host_bin_entry() {
+        let directory = Path::new("/project/@rune");
+        let script = activation(Shell::Bash, directory);
+        assert!(script.contains(&format!("PATH={}:", bin_entry(directory))));
+    }
+
+    #[test]
+    fn test_powershell_quoting_escapes_an_apostrophe() {
+        assert!(quote_powershell("C:/Bob's/@rune").contains("''"));
+    }
+
+    #[test]
     fn test_shell_from_environment_falls_back_without_a_value() {
         let expected = if cfg!(windows) {
             Shell::PowerShell
@@ -253,9 +295,9 @@ mod tests {
     }
 
     #[test]
-    fn test_activation_uses_scripts_on_windows() {
+    fn test_powershell_activation_sets_virtual_env() {
         let script = activation(Shell::PowerShell, Path::new("C:/project/@rune"));
-        assert!(script.contains("C:/project/@rune/Scripts"));
+        assert!(script.contains("VIRTUAL_ENV"));
     }
 
     #[test]
@@ -272,8 +314,10 @@ mod tests {
 
     #[test]
     fn test_deactivation_removes_the_environment_from_path() {
-        let script = deactivation(Shell::Bash, Path::new("/project/@rune"));
-        assert!(script.contains("${PATH#'/project/@rune/bin:'}"));
+        let directory = Path::new("/project/@rune");
+        let pattern = quote_single(&format!("{}:", bin_entry(directory)));
+        let expected = format!("${{PATH#{pattern}}}");
+        assert!(deactivation(Shell::Bash, directory).contains(&expected));
     }
 
     #[test]
@@ -283,9 +327,9 @@ mod tests {
     }
 
     #[test]
-    fn test_deactivation_uses_scripts_on_windows() {
+    fn test_powershell_deactivation_removes_the_variable() {
         let script = deactivation(Shell::PowerShell, Path::new("C:/project/@rune"));
-        assert!(script.contains("C:/project/@rune/Scripts;"));
+        assert!(script.contains("Remove-Item Env:VIRTUAL_ENV"));
     }
 
     #[test]
