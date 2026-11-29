@@ -86,6 +86,15 @@ pub fn activation(shell: Shell, directory: &Path) -> String {
     }
 }
 
+pub fn deactivation(shell: Shell, directory: &Path) -> String {
+    let path = directory.to_string_lossy();
+    match shell {
+        Shell::Bash | Shell::Zsh => deactivation_posix(&path),
+        Shell::Fish => deactivation_fish(),
+        Shell::PowerShell => deactivation_powershell(&path),
+    }
+}
+
 fn marker(candidate: &Path) -> PathBuf {
     environment_dir(candidate).join("pyvenv.cfg")
 }
@@ -104,6 +113,25 @@ fn activation_powershell(path: &str) -> String {
     format!(
         "$env:VIRTUAL_ENV = '{path}'\n$env:PATH = '{path}/Scripts;' + $env:PATH\nRemove-Item Env:PYTHONHOME -ErrorAction SilentlyContinue\n"
     )
+}
+
+fn deactivation_posix(path: &str) -> String {
+    let pattern = quote_single(&format!("{path}/bin:"));
+    format!("export PATH=${{PATH#{pattern}}}\nunset VIRTUAL_ENV\nunset PYTHONHOME\n")
+}
+
+fn deactivation_fish() -> String {
+    "set -e PATH[1]\nset -e VIRTUAL_ENV\nset -e PYTHONHOME\n".to_string()
+}
+
+fn deactivation_powershell(path: &str) -> String {
+    format!(
+        "$env:PATH = $env:PATH.Replace('{path}/Scripts;', '')\nRemove-Item Env:VIRTUAL_ENV -ErrorAction SilentlyContinue\nRemove-Item Env:PYTHONHOME -ErrorAction SilentlyContinue\n"
+    )
+}
+
+fn quote_single(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 fn quote_if_needed(value: &str) -> String {
@@ -206,5 +234,29 @@ mod tests {
     fn test_fish_activation_uses_set_gx() {
         let script = activation(Shell::Fish, Path::new("/project/@rune"));
         assert!(script.contains("set -gx VIRTUAL_ENV /project/@rune"));
+    }
+
+    #[test]
+    fn test_deactivation_removes_the_environment_from_path() {
+        let script = deactivation(Shell::Bash, Path::new("/project/@rune"));
+        assert!(script.contains("${PATH#'/project/@rune/bin:'}"));
+    }
+
+    #[test]
+    fn test_deactivation_unsets_the_environment_variable() {
+        let script = deactivation(Shell::Bash, Path::new("/project/@rune"));
+        assert!(script.contains("unset VIRTUAL_ENV"));
+    }
+
+    #[test]
+    fn test_deactivation_uses_scripts_on_windows() {
+        let script = deactivation(Shell::PowerShell, Path::new("C:/project/@rune"));
+        assert!(script.contains("C:/project/@rune/Scripts;"));
+    }
+
+    #[test]
+    fn test_fish_deactivation_removes_the_first_path_entry() {
+        let script = deactivation(Shell::Fish, Path::new("/project/@rune"));
+        assert!(script.contains("set -e PATH[1]"));
     }
 }

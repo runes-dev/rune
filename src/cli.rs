@@ -3,12 +3,26 @@ use std::path::PathBuf;
 use std::process::Command as ProcessCommand;
 use std::time::Instant;
 
+#[derive(Debug, PartialEq)]
 enum Command {
     Run(RunOptions),
-    Venv,
-    Activate(venv::Shell),
+    Venv(VenvAction),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum VenvAction {
+    Create,
+    Active(venv::Shell),
+    Desactive(venv::Shell),
+}
+
+struct VenvFlags {
+    active: bool,
+    desactive: bool,
+    shell: venv::Shell,
+}
+
+#[derive(Debug, PartialEq)]
 struct RunOptions {
     path: PathBuf,
     fallback: bool,
@@ -19,8 +33,9 @@ struct RunOptions {
 pub fn run(args: impl Iterator<Item = String>) -> Result<(), String> {
     match parse(args)? {
         Command::Run(options) => run_file(&options),
-        Command::Venv => create_venv(),
-        Command::Activate(shell) => activate(shell),
+        Command::Venv(VenvAction::Create) => create_venv(),
+        Command::Venv(VenvAction::Active(shell)) => activate(shell),
+        Command::Venv(VenvAction::Desactive(shell)) => desactivate(shell),
     }
 }
 
@@ -28,27 +43,46 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let mut arguments = args;
     let first = arguments.next().ok_or(usage())?;
     match first.as_str() {
-        "venv" => Ok(Command::Venv),
-        "activate" => parse_activate(arguments),
+        "venv" => parse_venv(arguments),
+        "activate" => Err("rune activate was removed, use rune venv --active".to_string()),
         value => parse_run(value, arguments),
     }
 }
 
-fn parse_activate(args: impl Iterator<Item = String>) -> Result<Command, String> {
-    let mut shell = venv::Shell::Bash;
+fn parse_venv(args: impl Iterator<Item = String>) -> Result<Command, String> {
+    let flags = parse_venv_flags(args)?;
+    if flags.active && flags.desactive {
+        return Err("rune venv: choose --active or --desactive".to_string());
+    }
+    let action = if flags.active {
+        VenvAction::Active(flags.shell)
+    } else if flags.desactive {
+        VenvAction::Desactive(flags.shell)
+    } else {
+        VenvAction::Create
+    };
+    Ok(Command::Venv(action))
+}
+
+fn parse_venv_flags(args: impl Iterator<Item = String>) -> Result<VenvFlags, String> {
+    let mut flags = VenvFlags {
+        active: false,
+        desactive: false,
+        shell: venv::Shell::Bash,
+    };
     let mut arguments = args;
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
+            "--active" => flags.active = true,
+            "--desactive" => flags.desactive = true,
             "--shell" => {
-                let value = arguments
-                    .next()
-                    .ok_or("rune activate: --shell needs a value")?;
-                shell = venv::parse_shell(&value)?;
+                let value = arguments.next().ok_or("rune venv: --shell needs a value")?;
+                flags.shell = venv::parse_shell(&value)?;
             }
             value => return Err(format!("unknown flag: {value}")),
         }
     }
-    Ok(Command::Activate(shell))
+    Ok(flags)
 }
 
 fn parse_run(first: &str, args: impl Iterator<Item = String>) -> Result<Command, String> {
@@ -74,7 +108,7 @@ fn parse_run(first: &str, args: impl Iterator<Item = String>) -> Result<Command,
 }
 
 fn usage() -> String {
-    "usage: rune <file.py> [flags] | rune venv | rune activate [--shell name]".to_string()
+    "usage: rune <file.py> [flags] | rune venv [--active|--desactive] [--shell name]".to_string()
 }
 
 fn create_venv() -> Result<(), String> {
@@ -85,14 +119,25 @@ fn create_venv() -> Result<(), String> {
 }
 
 fn activate(shell: venv::Shell) -> Result<(), String> {
+    let directory = venv_directory()?;
+    println!("{}", venv::activation(shell, &directory));
+    Ok(())
+}
+
+fn desactivate(shell: venv::Shell) -> Result<(), String> {
+    let directory = venv_directory()?;
+    println!("{}", venv::deactivation(shell, &directory));
+    Ok(())
+}
+
+fn venv_directory() -> Result<PathBuf, String> {
     let start = std::env::current_dir().map_err(|error| error.to_string())?;
     let root = venv::find_root(&start).ok_or("no @rune environment found")?;
     let directory = venv::environment_dir(&root);
     if !directory.join("pyvenv.cfg").is_file() {
         return Err("@rune environment is incomplete".to_string());
     }
-    println!("{}", venv::activation(shell, &directory));
-    Ok(())
+    Ok(directory)
 }
 
 fn run_file(options: &RunOptions) -> Result<(), String> {
@@ -176,27 +221,49 @@ mod tests {
 
     #[test]
     fn test_parse_accepts_venv() {
-        assert!(matches!(command(&["venv"]), Ok(Command::Venv)));
-    }
-
-    #[test]
-    fn test_parse_accepts_activate() {
         assert!(matches!(
-            command(&["activate"]),
-            Ok(Command::Activate(crate::venv::Shell::Bash))
+            command(&["venv"]),
+            Ok(Command::Venv(VenvAction::Create))
         ));
     }
 
     #[test]
-    fn test_parse_activate_accepts_a_shell() {
+    fn test_parse_venv_accepts_active() {
         assert!(matches!(
-            command(&["activate", "--shell", "fish"]),
-            Ok(Command::Activate(crate::venv::Shell::Fish))
+            command(&["venv", "--active"]),
+            Ok(Command::Venv(VenvAction::Active(venv::Shell::Bash)))
         ));
     }
 
     #[test]
-    fn test_parse_activate_rejects_an_unknown_shell() {
-        assert!(command(&["activate", "--shell", "tcsh"]).is_err());
+    fn test_parse_venv_active_accepts_a_shell_before_the_flag() {
+        assert!(matches!(
+            command(&["venv", "--shell", "fish", "--active"]),
+            Ok(Command::Venv(VenvAction::Active(venv::Shell::Fish)))
+        ));
+    }
+
+    #[test]
+    fn test_parse_venv_active_rejects_an_unknown_shell() {
+        assert!(command(&["venv", "--active", "--shell", "tcsh"]).is_err());
+    }
+
+    #[test]
+    fn test_parse_venv_accepts_desactive() {
+        assert!(matches!(
+            command(&["venv", "--desactive"]),
+            Ok(Command::Venv(VenvAction::Desactive(venv::Shell::Bash)))
+        ));
+    }
+
+    #[test]
+    fn test_parse_venv_rejects_both_script_flags() {
+        assert!(command(&["venv", "--active", "--desactive"]).is_err());
+    }
+
+    #[test]
+    fn test_parse_rejects_the_removed_activate_command() {
+        let error = command(&["activate"]).unwrap_err();
+        assert!(error.contains("rune venv --active"));
     }
 }
