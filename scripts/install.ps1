@@ -29,8 +29,10 @@ try {
     New-Item -ItemType Directory -Path $binDir -Force | Out-Null
     Copy-Item -Path (Join-Path $expanded "rune\*") -Destination $versionDir -Recurse -Force
     Copy-Item -Path (Join-Path $versionDir "bin\rune.exe") -Destination (Join-Path $binDir "rune.exe") -Force
+    Copy-Item -Path (Join-Path $versionDir "bin\rx.exe") -Destination (Join-Path $binDir "rx.exe") -Force
 
     Write-Output "rune $version installed to $binDir\rune.exe"
+    Write-Output "rx $version installed to $binDir\rx.exe"
     Write-Output "Add $binDir to PATH"
 }
 finally {

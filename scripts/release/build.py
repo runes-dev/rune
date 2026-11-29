@@ -16,8 +16,16 @@ def binary_path(root: pathlib.Path, target: targets.Target) -> pathlib.Path:
     return pathlib.Path(root) / "target" / target.triple / "release" / name
 
 
+def alias_path(root: pathlib.Path, target: targets.Target) -> pathlib.Path:
+    return binary_path(root, target).with_name(installer.alias_name(target.os))
+
+
 def stage_binary_name(target: targets.Target) -> str:
     return f"bin/{installer.binary_name(target.os)}"
+
+
+def stage_alias_name(target: targets.Target) -> str:
+    return f"bin/{installer.alias_name(target.os)}"
 
 
 def main() -> None:

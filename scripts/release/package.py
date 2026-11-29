@@ -35,6 +35,7 @@ def stage_tree(root: pathlib.Path, target: targets.Target, out_dir: pathlib.Path
     binary = stage / build.stage_binary_name(target)
     binary.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(build.binary_path(root, target), binary)
+    shutil.copy2(build.alias_path(root, target), stage / build.stage_alias_name(target))
     for document in ("README.md", "LICENSE"):
         shutil.copy2(root / document, stage / document)
     return stage
@@ -49,7 +50,7 @@ def write_zip(stage: pathlib.Path, archive: pathlib.Path) -> None:
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as contents:
         for path in sorted(stage.rglob("*")):
             if path.is_file():
-                contents.write(path, f"rune/{path.relative_to(stage)}")
+                contents.write(path, f"rune/{path.relative_to(stage).as_posix()}")
 
 
 def write_checksum(archive: pathlib.Path) -> pathlib.Path:
