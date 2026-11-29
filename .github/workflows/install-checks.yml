@@ -229,6 +229,7 @@ jobs:
           python -m scripts.generate_packaging --version $version --repository https://github.com/runes-dev/rune --hashes dist/hashes.json --out-dir dist/packaging
       - name: Install with Homebrew
         run: |
+          unset HOMEBREW_FORBID_PACKAGES_FROM_PATHS
           brew install --formula "$PWD/dist/packaging/homebrew/rune.rb"
           printf 'print(11)\n' > hello.py
           rune hello.py --fallback
