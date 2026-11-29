@@ -34,20 +34,18 @@ jobs:
       - name: Install with curl and verify the SHA256
         run: |
           set -eu
-          version=9.9.9
-          base="$PWD/fake-release/releases/download/v$version"
-          mkdir -p "$base"
           case "$(uname -s)" in
-            Linux) asset="rune-$version-linux-x86_64.tar.gz" ;;
+            Linux) suffix=linux-x86_64 ;;
             Darwin)
-              if [ "$(uname -m)" = arm64 ]; then
-                asset="rune-$version-macos-arm64.tar.gz"
-              else
-                asset="rune-$version-macos-x86_64.tar.gz"
-              fi
+              if [ "$(uname -m)" = arm64 ]; then suffix=macos-arm64; else suffix=macos-x86_64; fi
               ;;
             *) echo "unsupported system"; exit 1 ;;
           esac
+          asset=$(basename "$(ls artifacts/rune-*-$suffix.tar.gz | head -1)")
+          version=${asset#rune-}
+          version=${version%-$suffix.tar.gz}
+          base="$PWD/fake-release/releases/download/v$version"
+          mkdir -p "$base"
           cp "artifacts/$asset" "$base/"
           cp "artifacts/$asset.sha256" "$base/"
           RUNE_VERSION=$version RUNE_REPO="file://$PWD/fake-release" RUNE_INSTALL_DIR="$PWD/install" sh scripts/install.sh
@@ -91,10 +89,10 @@ jobs:
       - name: Install with PowerShell and verify the SHA256
         shell: pwsh
         run: |
-          $version = "9.9.9"
+          $asset = (Get-ChildItem "artifacts/rune-*-windows-x86_64.zip" | Select-Object -First 1).Name
+          $version = $asset -replace '^rune-(.*)-windows-x86_64\.zip$', '$1'
           $base = Join-Path $pwd "fake-release/releases/download/v$version"
           New-Item -ItemType Directory -Path $base -Force | Out-Null
-          $asset = "rune-$version-windows-x86_64.zip"
           Copy-Item "artifacts/$asset" $base
           Copy-Item "artifacts/$asset.sha256" $base
           $env:RUNE_VERSION = $version
@@ -123,7 +121,9 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Validate winget Scoop and Homebrew manifests
         run: |
-          version=0.1.0
+          asset=$(basename "$(ls dist/rune-*-linux-x86_64.tar.gz | head -1)")
+          version=${asset#rune-}
+          version=${version%-linux-x86_64.tar.gz}
           python -m scripts.release.installer_assets --out-dir dist
           python -m scripts.release.collect --dist dist --out dist/hashes.json
           python -m scripts.generate_packaging --version $version --repository https://github.com/runes-dev/rune --hashes dist/hashes.json --out-dir dist/packaging
