@@ -175,7 +175,7 @@ rune build main.py            # build an executable or a bundle
 rune serve main.py            # start a framework-neutral HTTP server
 ```
 
-The shipped commands today are `rune <file.py>`, `rune venv`, `rune venv --active` and `rune venv --desactive`. The others are planned.
+The shipped commands today are `rune <file.py>`, `rx <file.py>`, `rune venv`, `rune venv --active` and `rune venv --desactive`. The others are planned. `rx` runs a Python file exactly like `rune`; see [docs/rx.md](docs/rx.md).
 
 `rune check` warns in normal mode and fails only in strict mode. Migration is advisory by default.
 
