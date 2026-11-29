@@ -74,7 +74,7 @@ def validate_homebrew(path: pathlib.Path, version: str) -> list[str]:
     if len(hashes) != 2 or any(not HASH.fullmatch(value) for value in hashes):
         errors.append("homebrew must publish one SHA256 digest per architecture")
     for name in ("rune", "rx"):
-        if f'bin.install "rune/bin/{name}" => "{name}"' not in text:
+        if f'bin.install "bin/{name}" => "{name}"' not in text:
             errors.append(f"homebrew does not install {name}")
     return errors
 
