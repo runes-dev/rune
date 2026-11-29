@@ -24,6 +24,9 @@ class InstallChecksTest(unittest.TestCase):
     def test_checksum_is_verified_by_the_curl_installer(self) -> None:
         self.assertIn("sha256", self.checks)
 
+    def test_uses_the_version_of_the_downloaded_artifact(self) -> None:
+        self.assertNotIn("9.9.9", self.checks)
+
     def test_apt_installs_the_deb(self) -> None:
         self.assertIn("apt-get install", self.checks)
 
