@@ -1,6 +1,6 @@
 # rune
 
-A Python compiler and runtime written in Rust. `rune main.py` checks the source, compiles the supported subset ahead of time to a native binary through LLVM, caches the binary and runs it. It follows the model of `yidi main.yk`: compile on demand, cache the result, execute. rune is to Python what Node and Deno are to JavaScript in terms of one runtime and one toolchain, but its engine is ahead of time compilation, not a JIT.
+A Python compiler and runtime written in Rust. `rune main.py` checks the source, compiles the supported subset ahead of time to a native binary through LLVM, caches the binary and runs it. rune is inspired by [Yidika](https://github.com/yidika-lab/yidika) and its `yidi main.yk` command: compile on demand, cache the result, execute. rune is to Python what Node and Deno are to JavaScript in terms of one runtime and one toolchain, but its engine is ahead of time compilation, not a JIT.
 
 rune is not a new language. The JSX-like element syntax is an optional layer for UI, not the identity of the project.
 
@@ -31,6 +31,16 @@ One command surface covers running, testing, formatting, checking, packaging and
 | rune | Rust and LLVM ahead of time plus interpreter fallback | function level | optional, strict contracts | yes | yes |
 
 Yidika is the model for the execution path. rune applies that path to Python source instead of a new language, and adds incremental rebuilds and a single toolchain.
+
+## Inspiration
+
+- [Yidika](https://github.com/yidika-lab/yidika) provides the execution model: `yidi` type checks a program, compiles it through LLVM, caches the native binary and runs it, with an interpreter fallback. rune keeps that model and changes the source language to Python.
+- [Rust](https://www.rust-lang.org/) provides the compiler and toolchain shape: one command for build, check, format, test and packages, plus ownership ideas in strict mode.
+- [Node](https://nodejs.org/) and [Deno](https://deno.com/) provide the runtime shape: a single command to run a source file and a built in server, not a separate tool per task.
+- [uv](https://github.com/astral-sh/uv) and [ruff](https://github.com/astral-sh/ruff) set the speed and simplicity target for package and format commands.
+- [CPython](https://github.com/python/cpython) is the compatibility baseline. rune does not ask projects to abandon it.
+
+Inspiration is attribution, not a claim of affiliation. rune is an independent project.
 
 ## Compilation pipeline
 
