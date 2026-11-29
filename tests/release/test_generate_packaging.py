@@ -11,7 +11,8 @@ class GeneratePackagingTest(unittest.TestCase):
         self.root = pathlib.Path(self.temporary.name)
         self.hashes = {
             "rune-0.1.0-windows-x86_64.zip": "a" * 64,
-            "rune-0.1.0-macos-arm64.tar.gz": "b" * 64,
+            "rune-0.1.0-macos-x86_64.tar.gz": "b" * 64,
+            "rune-0.1.0-macos-arm64.tar.gz": "c" * 64,
         }
 
     def tearDown(self) -> None:
@@ -40,6 +41,16 @@ class GeneratePackagingTest(unittest.TestCase):
     def test_winget_uses_the_windows_hash(self) -> None:
         installer = next(path for path in self.generate() if path.name.endswith(".installer.yaml"))
         self.assertIn("a" * 64, installer.read_text(encoding="utf-8"))
+
+    def test_homebrew_uses_both_macos_hashes(self) -> None:
+        formula = next(path for path in self.generate() if path.name == "rune.rb")
+        text = formula.read_text(encoding="utf-8")
+        self.assertIn("b" * 64, text)
+        self.assertIn("c" * 64, text)
+
+    def test_manifests_are_generated_from_published_urls(self) -> None:
+        text = "\n".join(path.read_text(encoding="utf-8") for path in self.generate())
+        self.assertIn("https://github.com/runes-dev/rune/releases/download/v0.1.0/", text)
 
 
 if __name__ == "__main__":
