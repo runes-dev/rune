@@ -19,6 +19,10 @@ The supported source today is integer literals, one parameter functions with ann
 
 The source file stays valid Python and still runs with `python3 examples/fib.py`. The measured numbers are in [benchmarks/README.md](benchmarks/README.md).
 
+## Install
+
+See [docs/install.md](docs/install.md). A release publishes archives for Linux x86_64, macOS x86_64 and arm64, and Windows x86_64, with a SHA256 file for each archive. The shell and PowerShell installers verify the checksum before extraction. Package manager manifests are generated from those checksums for winget, Scoop and Homebrew. `clang` must be on `PATH` because rune compiles generated LLVM IR at compile time.
+
 ## Why
 
 Python has the widest package ecosystem. Rust has native speed and memory safety. rune keeps Python source and Python packages, then adds five things:
@@ -153,6 +157,8 @@ Lowercase names are intrinsic elements. Uppercase names are component calls. Att
 ```bash
 rune main.py                  # run a source file
 rune main.py --watch          # restart on change
+rune venv                     # create the project environment named @rune
+rune activate                 # print shell commands to enter @rune
 rune test                     # run the test suite
 rune format                   # format source and templates
 rune check                    # warn about native readiness
@@ -166,6 +172,8 @@ rune serve main.py            # start a framework-neutral HTTP server
 ```
 
 `rune check` warns in normal mode and fails only in strict mode. Migration is advisory by default.
+
+The project environment is named `@rune` and lives at the project root. `rune venv` creates it. `rune activate` prints the commands for the caller to evaluate, for example `eval "$(rune activate)"` in bash or zsh. A subprocess cannot change the parent shell directly.
 
 ## Roadmap
 
