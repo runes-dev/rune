@@ -51,6 +51,7 @@ class InstallShTest(unittest.TestCase):
         binary = payload / "rune" / "bin"
         binary.mkdir(parents=True)
         (binary / "rune").write_bytes(b"native-binary\n")
+        (binary / "rx").write_bytes(b"alias-binary\n")
         with tarfile.open(self.archive, "w:gz") as archive:
             archive.add(payload / "rune", arcname="rune")
 
@@ -89,6 +90,13 @@ class InstallShTest(unittest.TestCase):
         self.write_checksum(digest)
         subprocess.run([str(INSTALLER)], env=self.environment(), capture_output=True, text=True, check=True)
         link = self.install / "bin" / "rune"
+        self.assertTrue(link.is_symlink())
+
+    def test_install_links_the_rx_alias(self) -> None:
+        digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        self.write_checksum(digest)
+        subprocess.run([str(INSTALLER)], env=self.environment(), capture_output=True, text=True, check=True)
+        link = self.install / "bin" / "rx"
         self.assertTrue(link.is_symlink())
 
     def test_install_rejects_a_wrong_checksum(self) -> None:

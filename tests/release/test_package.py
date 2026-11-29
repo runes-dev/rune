@@ -5,7 +5,7 @@ import tempfile
 import unittest
 import zipfile
 
-from scripts.release import package, targets
+from scripts.release import build, package, targets
 
 
 class PackageTest(unittest.TestCase):
@@ -17,6 +17,7 @@ class PackageTest(unittest.TestCase):
         self.target = targets.by_triple("x86_64-unknown-linux-gnu")
         binary = build_binary(self.root, self.target)
         binary.write_bytes(b"native-binary")
+        build.alias_path(self.root, self.target).write_bytes(b"alias-binary")
 
     def tearDown(self) -> None:
         self.temporary.cleanup()
@@ -43,11 +44,37 @@ class PackageTest(unittest.TestCase):
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         self.assertEqual(checksum_file.read_text(encoding="utf-8"), f"{digest}  {archive.name}\n")
 
+    def test_archive_contains_the_rx_alias(self) -> None:
+        archive = package.build_archive(self.root, "0.1.0", self.target, self.root / "dist")
+        with tarfile.open(archive) as contents:
+            names = contents.getnames()
+        self.assertIn("rune/bin/rx", names)
+
     def test_windows_archive_is_a_zip(self) -> None:
         target = targets.by_triple("x86_64-pc-windows-msvc")
         build_binary(self.root, target).write_bytes(b"native-binary")
+        build.alias_path(self.root, target).write_bytes(b"alias-binary")
         archive = package.build_archive(self.root, "0.1.0", target, self.root / "dist-zip")
         self.assertTrue(zipfile.is_zipfile(archive))
+
+    def test_zip_entries_use_forward_slashes(self) -> None:
+        target = targets.by_triple("x86_64-pc-windows-msvc")
+        build_binary(self.root, target).write_bytes(b"native-binary")
+        build.alias_path(self.root, target).write_bytes(b"alias-binary")
+        archive = package.build_archive(self.root, "0.1.0", target, self.root / "dist-zip")
+        with zipfile.ZipFile(archive) as contents:
+            names = contents.namelist()
+        self.assertIn("rune/bin/rune.exe", names)
+        self.assertNotIn("rune/bin\\rune.exe", names)
+
+    def test_zip_contains_the_rx_alias(self) -> None:
+        target = targets.by_triple("x86_64-pc-windows-msvc")
+        build_binary(self.root, target).write_bytes(b"native-binary")
+        build.alias_path(self.root, target).write_bytes(b"alias-binary")
+        archive = package.build_archive(self.root, "0.1.0", target, self.root / "dist-zip")
+        with zipfile.ZipFile(archive) as contents:
+            names = contents.namelist()
+        self.assertIn("rune/bin/rx.exe", names)
 
     def test_build_rejects_a_missing_binary(self) -> None:
         from scripts.release import build

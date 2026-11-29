@@ -21,6 +21,9 @@ class InstallPs1Test(unittest.TestCase):
     def test_installs_the_executable(self) -> None:
         self.assertIn('Join-Path $binDir "rune.exe"', self.text)
 
+    def test_installs_the_rx_alias(self) -> None:
+        self.assertIn('Join-Path $binDir "rx.exe"', self.text)
+
 
 if __name__ == "__main__":
     unittest.main()
