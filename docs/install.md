@@ -70,7 +70,7 @@ The release workflow generates package manager manifests into `dist/packaging`:
 - `scoop/rune.json` contains the Windows archive URL and hash
 - `homebrew/rune.rb` contains one URL and hash per macOS architecture
 
-Each manifest exposes both `rune` and `rx`. Winget paths use the archive layout `rune\bin\rune.exe` and `rune\bin\rx.exe`. Scoop uses `bin\rune.exe` and `bin\rx.exe`. Homebrew uses `rune/bin/rune` and `rune/bin/rx`.
+Each manifest exposes both `rune` and `rx`. Winget paths use the archive layout `rune\bin\rune.exe` and `rune\bin\rx.exe`. Scoop uses `bin\rune.exe` and `bin\rx.exe`. Homebrew uses `bin/rune` and `bin/rx`.
 
 These files are generated from the published checksums, not written by hand. `python -m scripts.release.validate_manifests --packaging dist/packaging --version 0.1.0` checks their identifiers, hashes, paths and architecture blocks. Winget requires the manifest to be submitted to `microsoft/winget-pkgs`; the generated files are the source for that submission. `winget install Espoir-Loem.rune` works only after that submission is merged.
 

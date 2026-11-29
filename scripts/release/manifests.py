@@ -104,8 +104,8 @@ def homebrew(
   end
 
   def install
-    bin.install "rune/bin/rune" => "rune"
-    bin.install "rune/bin/rx" => "rx"
+    bin.install "bin/rune" => "rune"
+    bin.install "bin/rx" => "rx"
   end
 end
 """
