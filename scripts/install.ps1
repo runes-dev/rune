@@ -41,9 +41,18 @@ try {
     Copy-Item -Path (Join-Path $versionDir "bin\rune.exe") -Destination (Join-Path $binDir "rune.exe") -Force
     Copy-Item -Path (Join-Path $versionDir "bin\rx.exe") -Destination (Join-Path $binDir "rx.exe") -Force
 
+    $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+    if (-not $userPath) { $userPath = "" }
+    $entries = $userPath.Split(';')
+    if (-not ($entries -contains $binDir)) {
+        $newPath = if ($userPath) { "$userPath;$binDir" } else { $binDir }
+        [Environment]::SetEnvironmentVariable("Path", $newPath, "User")
+    }
+    $env:Path = "$binDir;" + $env:Path.TrimEnd(';')
+
     Write-Output "rune $version installed to $binDir\rune.exe"
     Write-Output "rx $version installed to $binDir\rx.exe"
-    Write-Output "Add $binDir to PATH"
+    Write-Output "Added $binDir to PATH for new shells"
 }
 finally {
     Remove-Item -Path $temporary -Recurse -Force
