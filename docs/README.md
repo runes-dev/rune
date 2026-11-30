@@ -4,6 +4,7 @@
 
 - [README](../README.md): what rune is, the command surface and the roadmap.
 - [AGENTS](../AGENTS.md): contract for every change in this repository.
+- [How do I run a Python file with rune?](run.md): the run command, its shorthand and its flags.
 - [What is rx?](rx.md): the short alias that runs a Python file like rune.
 - [How do I rerun rune when a file changes?](watch.md): watch mode and one restart per change.
 - [How do I run my Python tests with rune?](test.md): the test command and interpreter selection.
