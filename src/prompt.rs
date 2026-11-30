@@ -15,7 +15,7 @@ pub fn ask(
 pub fn agree(answer: &str) -> bool {
     matches!(
         answer.trim().to_ascii_lowercase().as_str(),
-        "y" | "yes" | "o" | "oui"
+        "" | "y" | "yes" | "o" | "oui"
     )
 }
 
@@ -40,8 +40,8 @@ mod tests {
     }
 
     #[test]
-    fn test_agree_rejects_an_empty_answer() {
-        assert!(!agree(""));
+    fn test_agree_accepts_an_empty_answer() {
+        assert!(agree(""));
     }
 
     #[test]

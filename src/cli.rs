@@ -415,7 +415,7 @@ fn create_venv() -> Result<(), String> {
 fn ask_to_activate() -> Result<bool, String> {
     let mut input = std::io::stdin().lock();
     let mut output = std::io::stdout().lock();
-    prompt::ask("Activate @rune now? [y/N] ", &mut input, &mut output)
+    prompt::ask("Activate @rune now? [Y/n] ", &mut input, &mut output)
         .map_err(|error| error.to_string())
 }
 
