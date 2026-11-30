@@ -27,6 +27,12 @@ class OneCommandInstallTest(unittest.TestCase):
     def test_install_guide_documents_the_path_for_new_shells(self) -> None:
         self.assertIn("new shells", INSTALL.read_text(encoding="utf-8"))
 
+    def test_readme_tells_the_user_to_open_a_new_terminal(self) -> None:
+        self.assertIn("Open a new terminal", README.read_text(encoding="utf-8"))
+
+    def test_install_guide_tells_the_user_to_open_a_new_terminal(self) -> None:
+        self.assertIn("Open a new terminal", INSTALL.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()
