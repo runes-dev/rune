@@ -9,6 +9,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 REPOSITORY = "https://github.com/runes-dev/rune"
 HOME_SOURCE = "README.md"
 DOCS_SOURCE = "docs/README.md"
+INSTALLERS = ("install.sh", "install.ps1")
 FENCE = re.compile(r"```(\w*)\n(.*?)```", re.DOTALL)
 HEADING = re.compile(r"^(#{1,6})\s+(.*)$")
 LINK = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
@@ -531,6 +532,15 @@ def document(text: str, source: str, pages: dict[str, str], root: str, home: boo
     )
 
 
+def publish_installers(output: pathlib.Path) -> list[pathlib.Path]:
+    written: list[pathlib.Path] = []
+    for name in INSTALLERS:
+        destination = output / name
+        shutil.copy2(ROOT / "scripts" / name, destination)
+        written.append(destination)
+    return written
+
+
 def build(out_dir: pathlib.Path) -> list[pathlib.Path]:
     output = pathlib.Path(out_dir)
     shutil.rmtree(output, ignore_errors=True)
@@ -538,7 +548,7 @@ def build(out_dir: pathlib.Path) -> list[pathlib.Path]:
     (output / "assets").mkdir()
     (output / "assets" / "style.css").write_text(STYLE, encoding="utf-8")
     pages = sources()
-    written: list[pathlib.Path] = []
+    written = publish_installers(output)
     for source, destination in pages.items():
         text = (ROOT / source).read_text(encoding="utf-8")
         relative_root = "../" * destination.count("/")
