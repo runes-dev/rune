@@ -4,8 +4,8 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 README = ROOT / "README.md"
 INSTALL = ROOT / "docs" / "install.md"
-SHELL_COMMAND = "curl -fsSL https://github.com/runes-dev/rune/releases/latest/download/install.sh | sh"
-POWERSHELL_COMMAND = "irm https://github.com/runes-dev/rune/releases/latest/download/install.ps1 | iex"
+SHELL_COMMAND = "curl -fsSL https://runes-dev.github.io/rune/install.sh | sh"
+POWERSHELL_COMMAND = "irm https://runes-dev.github.io/rune/install.ps1 | iex"
 
 
 class OneCommandInstallTest(unittest.TestCase):
