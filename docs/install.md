@@ -13,7 +13,7 @@ clang --version
 Run one command:
 
 ```bash
-curl -fsSL https://github.com/runes-dev/rune/releases/latest/download/install.sh | sh
+curl -fsSL https://runes-dev.github.io/rune/install.sh | sh
 ```
 
 The installer installs into `$HOME/.rune` by default:
@@ -25,7 +25,7 @@ The installer installs into `$HOME/.rune` by default:
 To pin a version and a different root, still in one command:
 
 ```bash
-RUNE_VERSION=0.1.0 RUNE_INSTALL_DIR="$HOME/tools/rune" sh -c "$(curl -fsSL https://github.com/runes-dev/rune/releases/latest/download/install.sh)"
+RUNE_VERSION=0.1.0 RUNE_INSTALL_DIR="$HOME/tools/rune" sh -c "$(curl -fsSL https://runes-dev.github.io/rune/install.sh)"
 ```
 
 The installer verifies the archive SHA256 before extraction. It does not ask for a separate checksum command.
@@ -35,7 +35,7 @@ The installer verifies the archive SHA256 before extraction. It does not ask for
 Run one command:
 
 ```powershell
-irm https://github.com/runes-dev/rune/releases/latest/download/install.ps1 | iex
+irm https://runes-dev.github.io/rune/install.ps1 | iex
 ```
 
 The Windows installer uses `%LOCALAPPDATA%\Programs\rune` by default. It verifies the archive SHA256, copies `rune.exe` and `rx.exe` into `rune\bin`, and adds that directory to the user `PATH` for new shells.
@@ -43,7 +43,7 @@ The Windows installer uses `%LOCALAPPDATA%\Programs\rune` by default. It verifie
 To pin a version and a different root:
 
 ```powershell
-$env:RUNE_VERSION="0.1.0"; $env:RUNE_INSTALL_DIR="C:\tools\rune"; irm https://github.com/runes-dev/rune/releases/latest/download/install.ps1 | iex
+$env:RUNE_VERSION="0.1.0"; $env:RUNE_INSTALL_DIR="C:\tools\rune"; irm https://runes-dev.github.io/rune/install.ps1 | iex
 ```
 
 ## Linux with apt
