@@ -1,6 +1,6 @@
 use crate::{
     cache, check_command, format_command, init_command, interp, lock_command, package_command,
-    parser, prompt, search_command, test_command, venv, watch,
+    parser, prompt, search_command, serve_command, test_command, venv, watch,
 };
 use std::path::PathBuf;
 use std::process::Command as ProcessCommand;
@@ -17,6 +17,7 @@ enum Command {
     Package(PackageOptions),
     Lock(bool),
     Search(String),
+    Serve(ServeOptions),
     Venv(VenvAction),
 }
 
@@ -24,6 +25,15 @@ enum Command {
 struct PackageOptions {
     command: &'static str,
     arguments: Vec<String>,
+}
+
+#[derive(Debug, PartialEq)]
+struct ServeOptions {
+    path: PathBuf,
+    host: String,
+    port: u16,
+    watch: bool,
+    fallback: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -71,6 +81,10 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<(), String> {
         Command::Package(options) => package_command::run(options.command, &options.arguments),
         Command::Lock(check) => lock_command::run(check),
         Command::Search(query) => search_command::run(&query),
+        Command::Serve(options) if options.watch => watch_serve(&options),
+        Command::Serve(options) => {
+            serve_command::run(&options.path, &options.host, options.port, options.fallback)
+        }
         Command::Venv(VenvAction::Create) => create_venv(),
         Command::Venv(VenvAction::Active(shell)) => activate(shell),
         Command::Venv(VenvAction::Desactive(shell)) => desactivate(shell),
@@ -89,6 +103,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Command, String> {
         "publish" => parse_package("publish", arguments.into_iter().skip(1), false),
         "lock" => parse_lock(arguments.into_iter().skip(1)),
         "search" => parse_search(arguments.into_iter().skip(1)),
+        "serve" => parse_serve(arguments.into_iter().skip(1)),
         "test" => parse_test(arguments.into_iter().skip(1)),
         "check" => parse_check(arguments.into_iter().skip(1)),
         "format" | "fmt" => parse_format(arguments.into_iter().skip(1)),
@@ -107,6 +122,41 @@ fn parse_lock(args: impl Iterator<Item = String>) -> Result<Command, String> {
         }
     }
     Ok(Command::Lock(check))
+}
+
+fn parse_serve(args: impl Iterator<Item = String>) -> Result<Command, String> {
+    let mut path = None;
+    let mut host = "127.0.0.1".to_string();
+    let mut port = 8000u16;
+    let mut watch = false;
+    let mut fallback = false;
+    let mut arguments = args;
+    while let Some(argument) = arguments.next() {
+        match argument.as_str() {
+            "--watch" => watch = true,
+            "--fallback" => fallback = true,
+            "--host" => {
+                let value = arguments.next().ok_or("rune serve: --host needs a value")?;
+                host = value;
+            }
+            "--port" => {
+                let value = arguments.next().ok_or("rune serve: --port needs a value")?;
+                port = value
+                    .parse()
+                    .map_err(|_| "rune serve: --port must be a number".to_string())?;
+            }
+            value if value.starts_with("--") => return Err(format!("unknown flag: {value}")),
+            value if path.is_none() => path = Some(PathBuf::from(value)),
+            value => return Err(format!("unexpected argument: {value}")),
+        }
+    }
+    Ok(Command::Serve(ServeOptions {
+        path: path.ok_or("rune serve: missing source file")?,
+        host,
+        port,
+        watch,
+        fallback,
+    }))
 }
 
 fn parse_search(args: impl Iterator<Item = String>) -> Result<Command, String> {
@@ -243,7 +293,7 @@ fn parse_run(args: Vec<String>) -> Result<Command, String> {
 }
 
 fn usage() -> String {
-    "usage: rune <file.py> [--watch|--fallback|--no-cache|--emit-ir] | rune run <file.py> | rune init [name] | rune test [directory] | rune check [--strict] [path...] | rune format [--check] [path...] | rune add|remove <package> | rune lock [--check] | rune search <query> | rune sync|publish [args...] | rune venv [--active|--desactive] [--shell name]".to_string()
+    "usage: rune <file.py> [--watch|--fallback|--no-cache|--emit-ir] | rune run <file.py> | rune init [name] | rune test [directory] | rune check [--strict] [path...] | rune format [--check] [path...] | rune add|remove <package> | rune lock [--check] | rune search <query> | rune serve <file.py> [--host h] [--port p] [--watch] [--fallback] | rune sync|publish [args...] | rune venv [--active|--desactive] [--shell name]".to_string()
 }
 
 const POLL: Duration = Duration::from_millis(50);
@@ -295,6 +345,50 @@ fn child_arguments(options: &RunOptions) -> Vec<String> {
     }
     if options.emit_ir {
         arguments.push("--emit-ir".to_string());
+    }
+    arguments
+}
+
+fn watch_serve(options: &ServeOptions) -> Result<(), String> {
+    let mut watcher = watch::Watcher::new(options.path.clone())?;
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    let arguments = serve_child_arguments(options);
+    loop {
+        let mut child = ProcessCommand::new(&executable)
+            .args(&arguments)
+            .spawn()
+            .map_err(|error| error.to_string())?;
+        loop {
+            if watcher.changed()? {
+                stop(&mut child);
+                break;
+            }
+            match child.try_wait().map_err(|error| error.to_string())? {
+                Some(status) if status.success() => {
+                    wait_for_change(&mut watcher)?;
+                    break;
+                }
+                Some(status) => {
+                    let code = status.code().unwrap_or(1);
+                    return Err(format!("rune serve: process exited with status {code}"));
+                }
+                None => thread::sleep(POLL),
+            }
+        }
+    }
+}
+
+fn serve_child_arguments(options: &ServeOptions) -> Vec<String> {
+    let mut arguments = vec![
+        "serve".to_string(),
+        options.path.to_string_lossy().into_owned(),
+    ];
+    arguments.push("--host".to_string());
+    arguments.push(options.host.clone());
+    arguments.push("--port".to_string());
+    arguments.push(options.port.to_string());
+    if options.fallback {
+        arguments.push("--fallback".to_string());
     }
     arguments
 }
@@ -617,6 +711,53 @@ mod tests {
     #[test]
     fn test_parse_lock_rejects_an_unknown_flag() {
         assert!(command(&["lock", "--force"]).is_err());
+    }
+
+    #[test]
+    fn test_parse_serve_accepts_defaults() {
+        assert_eq!(
+            command(&["serve", "main.py"]),
+            Ok(Command::Serve(ServeOptions {
+                path: PathBuf::from("main.py"),
+                host: "127.0.0.1".to_string(),
+                port: 8000,
+                watch: false,
+                fallback: false,
+            }))
+        );
+    }
+
+    #[test]
+    fn test_parse_serve_accepts_host_port_watch_and_fallback() {
+        assert_eq!(
+            command(&[
+                "serve",
+                "--watch",
+                "main.py",
+                "--host",
+                "0.0.0.0",
+                "--port",
+                "9000",
+                "--fallback"
+            ]),
+            Ok(Command::Serve(ServeOptions {
+                path: PathBuf::from("main.py"),
+                host: "0.0.0.0".to_string(),
+                port: 9000,
+                watch: true,
+                fallback: true,
+            }))
+        );
+    }
+
+    #[test]
+    fn test_parse_serve_requires_a_source_file() {
+        assert!(command(&["serve"]).is_err());
+    }
+
+    #[test]
+    fn test_parse_serve_rejects_an_unknown_flag() {
+        assert!(command(&["serve", "main.py", "--jit"]).is_err());
     }
 
     #[test]
