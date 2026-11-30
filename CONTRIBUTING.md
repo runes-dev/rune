@@ -21,15 +21,13 @@ rune is in the design phase. The most useful contribution today is a precise iss
 
 ## Checks
 
-When the Python package lands, run these before opening a pull request:
+Run the full gate before opening a pull request:
 
 ```bash
-rune format --check
-rune check
-rune test
+python3 scripts/verify.py
 ```
 
-While the repository has no code, run the checks described in the issue you are addressing and state the exact command in the pull request.
+Enable the repository hooks with `git config core.hooksPath .githooks`. The pre-commit hook auto-formats Rust with `cargo fmt`, and the pre-push hook runs the full gate before sending code online.
 
 ## Pull requests
 

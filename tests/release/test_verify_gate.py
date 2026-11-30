@@ -15,6 +15,9 @@ class VerifyGateTest(unittest.TestCase):
     def test_does_not_require_python3(self) -> None:
         self.assertNotIn('"python3"', self.text)
 
+    def test_character_check_covers_the_hooks(self) -> None:
+        self.assertIn('name.startswith(".githooks/")', self.text)
+
 
 if __name__ == "__main__":
     unittest.main()
