@@ -6,6 +6,7 @@ pub mod interp;
 pub mod lexer;
 pub mod parser;
 pub mod prompt;
+pub mod test_command;
 pub mod venv;
 pub mod watch;
 

@@ -1,4 +1,4 @@
-use crate::{cache, interp, parser, prompt, venv, watch};
+use crate::{cache, interp, parser, prompt, test_command, venv, watch};
 use std::path::PathBuf;
 use std::process::Command as ProcessCommand;
 use std::thread;
@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 #[derive(Debug, PartialEq)]
 enum Command {
     Run(RunOptions),
+    Test(Option<PathBuf>),
     Venv(VenvAction),
 }
 
@@ -36,6 +37,7 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<(), String> {
     match parse(args)? {
         Command::Run(options) if options.watch => watch_mode(&options),
         Command::Run(options) => run_file(&options),
+        Command::Test(directory) => test_command::run(directory.as_deref()),
         Command::Venv(VenvAction::Create) => create_venv(),
         Command::Venv(VenvAction::Active(shell)) => activate(shell),
         Command::Venv(VenvAction::Desactive(shell)) => desactivate(shell),
@@ -46,10 +48,23 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let arguments: Vec<String> = args.collect();
     let first = arguments.first().ok_or_else(usage)?;
     match first.as_str() {
+        "test" => parse_test(arguments.into_iter().skip(1)),
         "venv" => parse_venv(arguments.into_iter().skip(1)),
         "activate" => Err("rune activate was removed, use rune venv --active".to_string()),
         _ => parse_run(arguments),
     }
+}
+
+fn parse_test(args: impl Iterator<Item = String>) -> Result<Command, String> {
+    let mut directory = None;
+    for argument in args {
+        match argument.as_str() {
+            value if value.starts_with("--") => return Err(format!("unknown flag: {value}")),
+            value if directory.is_none() => directory = Some(PathBuf::from(value)),
+            value => return Err(format!("unexpected argument: {value}")),
+        }
+    }
+    Ok(Command::Test(directory))
 }
 
 fn parse_venv(args: impl Iterator<Item = String>) -> Result<Command, String> {
@@ -115,7 +130,7 @@ fn parse_run(args: Vec<String>) -> Result<Command, String> {
 }
 
 fn usage() -> String {
-    "usage: rune <file.py> [--watch|--fallback|--no-cache|--emit-ir] | rune venv [--active|--desactive] [--shell name]".to_string()
+    "usage: rune <file.py> [--watch|--fallback|--no-cache|--emit-ir] | rune test [directory] | rune venv [--active|--desactive] [--shell name]".to_string()
 }
 
 const POLL: Duration = Duration::from_millis(50);
@@ -328,6 +343,24 @@ mod tests {
     #[test]
     fn test_parse_run_requires_a_source_path() {
         assert!(command(&[]).is_err());
+    }
+
+    #[test]
+    fn test_parse_accepts_the_test_command() {
+        assert_eq!(command(&["test"]), Ok(Command::Test(None)));
+    }
+
+    #[test]
+    fn test_parse_test_accepts_a_directory() {
+        assert_eq!(
+            command(&["test", "tests/unit"]),
+            Ok(Command::Test(Some(PathBuf::from("tests/unit"))))
+        );
+    }
+
+    #[test]
+    fn test_parse_test_rejects_an_unknown_flag() {
+        assert!(command(&["test", "--watch"]).is_err());
     }
 
     #[test]
