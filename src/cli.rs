@@ -1,4 +1,4 @@
-use crate::{cache, interp, parser, prompt, test_command, venv, watch};
+use crate::{cache, format_command, interp, parser, prompt, test_command, venv, watch};
 use std::path::PathBuf;
 use std::process::Command as ProcessCommand;
 use std::thread;
@@ -8,7 +8,14 @@ use std::time::{Duration, Instant};
 enum Command {
     Run(RunOptions),
     Test(Option<PathBuf>),
+    Format(FormatOptions),
     Venv(VenvAction),
+}
+
+#[derive(Debug, PartialEq)]
+struct FormatOptions {
+    paths: Vec<String>,
+    check: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,6 +45,7 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<(), String> {
         Command::Run(options) if options.watch => watch_mode(&options),
         Command::Run(options) => run_file(&options),
         Command::Test(directory) => test_command::run(directory.as_deref()),
+        Command::Format(options) => format_command::run(&options.paths, options.check),
         Command::Venv(VenvAction::Create) => create_venv(),
         Command::Venv(VenvAction::Active(shell)) => activate(shell),
         Command::Venv(VenvAction::Desactive(shell)) => desactivate(shell),
@@ -50,6 +58,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Command, String> {
     match first.as_str() {
         "run" => parse_run(arguments.into_iter().skip(1).collect()),
         "test" => parse_test(arguments.into_iter().skip(1)),
+        "format" | "fmt" => parse_format(arguments.into_iter().skip(1)),
         "venv" => parse_venv(arguments.into_iter().skip(1)),
         "activate" => Err("rune activate was removed, use rune venv --active".to_string()),
         _ => parse_run(arguments),
@@ -66,6 +75,19 @@ fn parse_test(args: impl Iterator<Item = String>) -> Result<Command, String> {
         }
     }
     Ok(Command::Test(directory))
+}
+
+fn parse_format(args: impl Iterator<Item = String>) -> Result<Command, String> {
+    let mut paths = Vec::new();
+    let mut check = false;
+    for argument in args {
+        match argument.as_str() {
+            "--check" => check = true,
+            value if value.starts_with("--") => return Err(format!("unknown flag: {value}")),
+            value => paths.push(value.to_string()),
+        }
+    }
+    Ok(Command::Format(FormatOptions { paths, check }))
 }
 
 fn parse_venv(args: impl Iterator<Item = String>) -> Result<Command, String> {
@@ -131,7 +153,7 @@ fn parse_run(args: Vec<String>) -> Result<Command, String> {
 }
 
 fn usage() -> String {
-    "usage: rune <file.py> [--watch|--fallback|--no-cache|--emit-ir] | rune run <file.py> | rune test [directory] | rune venv [--active|--desactive] [--shell name]".to_string()
+    "usage: rune <file.py> [--watch|--fallback|--no-cache|--emit-ir] | rune run <file.py> | rune test [directory] | rune format [--check] [path...] | rune venv [--active|--desactive] [--shell name]".to_string()
 }
 
 const POLL: Duration = Duration::from_millis(50);
@@ -385,6 +407,44 @@ mod tests {
     #[test]
     fn test_parse_test_rejects_an_unknown_flag() {
         assert!(command(&["test", "--watch"]).is_err());
+    }
+
+    #[test]
+    fn test_parse_format_accepts_the_command() {
+        assert_eq!(
+            command(&["format"]),
+            Ok(Command::Format(FormatOptions {
+                paths: vec![],
+                check: false,
+            }))
+        );
+    }
+
+    #[test]
+    fn test_parse_fmt_is_an_alias() {
+        assert_eq!(
+            command(&["fmt", "main.py"]),
+            Ok(Command::Format(FormatOptions {
+                paths: vec!["main.py".to_string()],
+                check: false,
+            }))
+        );
+    }
+
+    #[test]
+    fn test_parse_format_forwards_the_check_flag_and_paths() {
+        assert_eq!(
+            command(&["format", "--check", "main.py", "tests"]),
+            Ok(Command::Format(FormatOptions {
+                paths: vec!["main.py".to_string(), "tests".to_string()],
+                check: true,
+            }))
+        );
+    }
+
+    #[test]
+    fn test_parse_format_rejects_an_unknown_flag() {
+        assert!(command(&["format", "--jit"]).is_err());
     }
 
     #[test]
