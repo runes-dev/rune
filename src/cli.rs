@@ -1,4 +1,6 @@
-use crate::{cache, format_command, interp, parser, prompt, test_command, venv, watch};
+use crate::{
+    cache, check_command, format_command, interp, parser, prompt, test_command, venv, watch,
+};
 use std::path::PathBuf;
 use std::process::Command as ProcessCommand;
 use std::thread;
@@ -8,8 +10,15 @@ use std::time::{Duration, Instant};
 enum Command {
     Run(RunOptions),
     Test(Option<PathBuf>),
+    Check(CheckOptions),
     Format(FormatOptions),
     Venv(VenvAction),
+}
+
+#[derive(Debug, PartialEq)]
+struct CheckOptions {
+    paths: Vec<PathBuf>,
+    strict: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -45,6 +54,7 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<(), String> {
         Command::Run(options) if options.watch => watch_mode(&options),
         Command::Run(options) => run_file(&options),
         Command::Test(directory) => test_command::run(directory.as_deref()),
+        Command::Check(options) => check_command::run(options.strict, &options.paths),
         Command::Format(options) => format_command::run(&options.paths, options.check),
         Command::Venv(VenvAction::Create) => create_venv(),
         Command::Venv(VenvAction::Active(shell)) => activate(shell),
@@ -58,6 +68,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Command, String> {
     match first.as_str() {
         "run" => parse_run(arguments.into_iter().skip(1).collect()),
         "test" => parse_test(arguments.into_iter().skip(1)),
+        "check" => parse_check(arguments.into_iter().skip(1)),
         "format" | "fmt" => parse_format(arguments.into_iter().skip(1)),
         "venv" => parse_venv(arguments.into_iter().skip(1)),
         "activate" => Err("rune activate was removed, use rune venv --active".to_string()),
@@ -75,6 +86,19 @@ fn parse_test(args: impl Iterator<Item = String>) -> Result<Command, String> {
         }
     }
     Ok(Command::Test(directory))
+}
+
+fn parse_check(args: impl Iterator<Item = String>) -> Result<Command, String> {
+    let mut paths = Vec::new();
+    let mut strict = false;
+    for argument in args {
+        match argument.as_str() {
+            "--strict" => strict = true,
+            value if value.starts_with("--") => return Err(format!("unknown flag: {value}")),
+            value => paths.push(PathBuf::from(value)),
+        }
+    }
+    Ok(Command::Check(CheckOptions { paths, strict }))
 }
 
 fn parse_format(args: impl Iterator<Item = String>) -> Result<Command, String> {
@@ -153,7 +177,7 @@ fn parse_run(args: Vec<String>) -> Result<Command, String> {
 }
 
 fn usage() -> String {
-    "usage: rune <file.py> [--watch|--fallback|--no-cache|--emit-ir] | rune run <file.py> | rune test [directory] | rune format [--check] [path...] | rune venv [--active|--desactive] [--shell name]".to_string()
+    "usage: rune <file.py> [--watch|--fallback|--no-cache|--emit-ir] | rune run <file.py> | rune test [directory] | rune check [--strict] [path...] | rune format [--check] [path...] | rune venv [--active|--desactive] [--shell name]".to_string()
 }
 
 const POLL: Duration = Duration::from_millis(50);
@@ -445,6 +469,33 @@ mod tests {
     #[test]
     fn test_parse_format_rejects_an_unknown_flag() {
         assert!(command(&["format", "--jit"]).is_err());
+    }
+
+    #[test]
+    fn test_parse_check_accepts_the_command() {
+        assert_eq!(
+            command(&["check"]),
+            Ok(Command::Check(CheckOptions {
+                paths: vec![],
+                strict: false,
+            }))
+        );
+    }
+
+    #[test]
+    fn test_parse_check_accepts_a_path_and_strict() {
+        assert_eq!(
+            command(&["check", "--strict", "src"]),
+            Ok(Command::Check(CheckOptions {
+                paths: vec![PathBuf::from("src")],
+                strict: true,
+            }))
+        );
+    }
+
+    #[test]
+    fn test_parse_check_rejects_an_unknown_flag() {
+        assert!(command(&["check", "--fix"]).is_err());
     }
 
     #[test]

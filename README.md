@@ -177,9 +177,9 @@ rune build main.py            # build an executable or a bundle
 rune serve main.py            # start a framework-neutral HTTP server
 ```
 
-The shipped commands today are `rune <file.py>`, `rune run <file.py>`, `rune --watch <file.py>`, `rune test [directory]`, `rune format [path...]`, `rune fmt [path...]`, `rx <file.py>`, `rune venv`, `rune venv --active` and `rune venv --desactive`. The others are planned. The run command is described in [docs/run.md](docs/run.md) and `rx` in [docs/rx.md](docs/rx.md). Watch mode is described in [docs/watch.md](docs/watch.md), the test command in [docs/test.md](docs/test.md) and the format command in [docs/format.md](docs/format.md).
+The shipped commands today are `rune <file.py>`, `rune run <file.py>`, `rune --watch <file.py>`, `rune test [directory]`, `rune check [--strict] [path...]`, `rune format [path...]`, `rune fmt [path...]`, `rx <file.py>`, `rune venv`, `rune venv --active` and `rune venv --desactive`. The others are planned. The run command is described in [docs/run.md](docs/run.md) and `rx` in [docs/rx.md](docs/rx.md). Watch mode is described in [docs/watch.md](docs/watch.md), the test command in [docs/test.md](docs/test.md), the check command in [docs/check.md](docs/check.md) and the format command in [docs/format.md](docs/format.md).
 
-`rune check` warns in normal mode and fails only in strict mode. Migration is advisory by default.
+`rune check` warns in normal mode and fails only in strict mode, except for syntax errors, which always fail. Migration is advisory by default.
 
 The project environment is named `@rune` and lives at the project root. `rune venv` creates it and asks whether to activate it. `rune venv --active` and `rune venv --desactive` print the commands for the caller to evaluate, for example `eval "$(rune venv --active)"` in bash or zsh. A subprocess cannot change the parent shell directly.
 

@@ -1,5 +1,6 @@
 pub mod ast;
 pub mod cache;
+pub mod check_command;
 pub mod cli;
 pub mod codegen;
 pub mod format_command;
