@@ -1,0 +1,101 @@
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Command;
+use std::process::Output;
+
+fn project(label: &str) -> PathBuf {
+    let directory =
+        std::env::temp_dir().join(format!("rune-package-cli-{label}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(
+        directory.join("pyproject.toml"),
+        "[project]\nname = \"demo\"\n",
+    )
+    .unwrap();
+    directory
+}
+
+fn stub(directory: &Path, name: &str, unix: &str, windows: &str) -> PathBuf {
+    if cfg!(windows) {
+        let path = directory.join(format!("{name}.bat"));
+        std::fs::write(&path, windows).unwrap();
+        path
+    } else {
+        let path = directory.join(name);
+        std::fs::write(&path, unix).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path
+    }
+}
+
+fn passing_uv(directory: &Path) -> PathBuf {
+    stub(
+        directory,
+        "fake-uv",
+        "#!/bin/sh\necho UV \"$@\"\n",
+        "@echo UV %*\n",
+    )
+}
+
+fn run(directory: &Path, uv: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_rune"))
+        .args(args)
+        .env("RUNE_UV", uv)
+        .current_dir(directory)
+        .output()
+        .unwrap()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn test_add_delegates_to_uv() {
+    let directory = project("add");
+    let uv = passing_uv(&directory);
+    let output = run(&directory, &uv, &["add", "requests"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("UV add requests"));
+}
+
+#[test]
+fn test_remove_delegates_to_uv() {
+    let directory = project("remove");
+    let uv = passing_uv(&directory);
+    let output = run(&directory, &uv, &["remove", "requests"]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("UV remove requests"));
+}
+
+#[test]
+fn test_sync_delegates_to_uv_without_arguments() {
+    let directory = project("sync");
+    let uv = passing_uv(&directory);
+    let output = run(&directory, &uv, &["sync"]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("UV sync"));
+}
+
+#[test]
+fn test_publish_forwards_flags_to_uv() {
+    let directory = project("publish");
+    let uv = passing_uv(&directory);
+    let output = run(&directory, &uv, &["publish", "--dry-run"]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("UV publish --dry-run"));
+}
+
+#[test]
+fn test_package_reports_a_missing_uv() {
+    let directory = project("missing");
+    let uv = directory.join("no-such-uv");
+    let output = run(&directory, &uv, &["add", "requests"]);
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("install uv"));
+}
