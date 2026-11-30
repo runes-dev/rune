@@ -1,6 +1,6 @@
 use crate::{
-    cache, check_command, format_command, init_command, interp, package_command, parser, prompt,
-    search_command, test_command, venv, watch,
+    cache, check_command, format_command, init_command, interp, lock_command, package_command,
+    parser, prompt, search_command, test_command, venv, watch,
 };
 use std::path::PathBuf;
 use std::process::Command as ProcessCommand;
@@ -15,6 +15,7 @@ enum Command {
     Check(CheckOptions),
     Format(FormatOptions),
     Package(PackageOptions),
+    Lock(bool),
     Search(String),
     Venv(VenvAction),
 }
@@ -68,6 +69,7 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<(), String> {
         Command::Check(options) => check_command::run(options.strict, &options.paths),
         Command::Format(options) => format_command::run(&options.paths, options.check),
         Command::Package(options) => package_command::run(options.command, &options.arguments),
+        Command::Lock(check) => lock_command::run(check),
         Command::Search(query) => search_command::run(&query),
         Command::Venv(VenvAction::Create) => create_venv(),
         Command::Venv(VenvAction::Active(shell)) => activate(shell),
@@ -85,6 +87,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Command, String> {
         "remove" => parse_package("remove", arguments.into_iter().skip(1), true),
         "sync" => parse_package("sync", arguments.into_iter().skip(1), false),
         "publish" => parse_package("publish", arguments.into_iter().skip(1), false),
+        "lock" => parse_lock(arguments.into_iter().skip(1)),
         "search" => parse_search(arguments.into_iter().skip(1)),
         "test" => parse_test(arguments.into_iter().skip(1)),
         "check" => parse_check(arguments.into_iter().skip(1)),
@@ -93,6 +96,17 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Command, String> {
         "activate" => Err("rune activate was removed, use rune venv --active".to_string()),
         _ => parse_run(arguments),
     }
+}
+
+fn parse_lock(args: impl Iterator<Item = String>) -> Result<Command, String> {
+    let mut check = false;
+    for argument in args {
+        match argument.as_str() {
+            "--check" => check = true,
+            value => return Err(format!("unknown flag: {value}")),
+        }
+    }
+    Ok(Command::Lock(check))
 }
 
 fn parse_search(args: impl Iterator<Item = String>) -> Result<Command, String> {
@@ -229,7 +243,7 @@ fn parse_run(args: Vec<String>) -> Result<Command, String> {
 }
 
 fn usage() -> String {
-    "usage: rune <file.py> [--watch|--fallback|--no-cache|--emit-ir] | rune run <file.py> | rune init [name] | rune test [directory] | rune check [--strict] [path...] | rune format [--check] [path...] | rune add|remove <package> | rune search <query> | rune sync|publish [args...] | rune venv [--active|--desactive] [--shell name]".to_string()
+    "usage: rune <file.py> [--watch|--fallback|--no-cache|--emit-ir] | rune run <file.py> | rune init [name] | rune test [directory] | rune check [--strict] [path...] | rune format [--check] [path...] | rune add|remove <package> | rune lock [--check] | rune search <query> | rune sync|publish [args...] | rune venv [--active|--desactive] [--shell name]".to_string()
 }
 
 const POLL: Duration = Duration::from_millis(50);
@@ -588,6 +602,21 @@ mod tests {
                 arguments: vec!["requests".to_string()],
             }))
         );
+    }
+
+    #[test]
+    fn test_parse_lock_accepts_the_command() {
+        assert_eq!(command(&["lock"]), Ok(Command::Lock(false)));
+    }
+
+    #[test]
+    fn test_parse_lock_accepts_check() {
+        assert_eq!(command(&["lock", "--check"]), Ok(Command::Lock(true)));
+    }
+
+    #[test]
+    fn test_parse_lock_rejects_an_unknown_flag() {
+        assert!(command(&["lock", "--force"]).is_err());
     }
 
     #[test]

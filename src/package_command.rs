@@ -11,6 +11,9 @@ pub fn arguments(command: &str, values: &[String]) -> Vec<String> {
 }
 
 pub fn run(command: &str, values: &[String]) -> Result<(), String> {
+    if command == "sync" {
+        crate::lock_command::verify_if_present()?;
+    }
     let uv = uv(std::env::var("RUNE_UV").ok());
     let status = ProcessCommand::new(uv)
         .args(arguments(command, values))

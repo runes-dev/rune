@@ -7,6 +7,7 @@ pub mod format_command;
 pub mod init_command;
 pub mod interp;
 pub mod lexer;
+pub mod lock_command;
 pub mod package_command;
 pub mod parser;
 pub mod prompt;
