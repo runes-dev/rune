@@ -1,0 +1,17 @@
+# How do I run a Python file with rune?
+
+`rune main.py` checks the source, compiles the supported subset ahead of time, caches the native binary and runs it. `rune run main.py` is the explicit form of the same command.
+
+```bash
+rune main.py
+rune run main.py
+rune run main.py --fallback
+rune run main.py --no-cache
+rune run main.py --emit-ir
+```
+
+A file with no rune constructs is handed to the current Python interpreter unchanged. The compiled binary stays in the user cache directory, never at the project root. Timings go to stderr and program output goes to stdout. A program failure makes the command exit non-zero.
+
+`--fallback` forces the interpreter, `--no-cache` skips the cached binary and `--emit-ir` prints the generated LLVM IR. Add `--watch` to restart on each source change; see [docs/watch.md](watch.md).
+
+`rx main.py` is a second executable that runs the same CLI; see [docs/rx.md](rx.md).

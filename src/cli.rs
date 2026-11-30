@@ -48,6 +48,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let arguments: Vec<String> = args.collect();
     let first = arguments.first().ok_or_else(usage)?;
     match first.as_str() {
+        "run" => parse_run(arguments.into_iter().skip(1).collect()),
         "test" => parse_test(arguments.into_iter().skip(1)),
         "venv" => parse_venv(arguments.into_iter().skip(1)),
         "activate" => Err("rune activate was removed, use rune venv --active".to_string()),
@@ -130,7 +131,7 @@ fn parse_run(args: Vec<String>) -> Result<Command, String> {
 }
 
 fn usage() -> String {
-    "usage: rune <file.py> [--watch|--fallback|--no-cache|--emit-ir] | rune test [directory] | rune venv [--active|--desactive] [--shell name]".to_string()
+    "usage: rune <file.py> [--watch|--fallback|--no-cache|--emit-ir] | rune run <file.py> | rune test [directory] | rune venv [--active|--desactive] [--shell name]".to_string()
 }
 
 const POLL: Duration = Duration::from_millis(50);
@@ -286,6 +287,29 @@ mod tests {
             panic!("expected a run command");
         };
         assert_eq!(options.path, PathBuf::from("examples/fib.py"));
+    }
+
+    #[test]
+    fn test_parse_run_accepts_the_explicit_run_alias() {
+        let Command::Run(options) = command(&["run", "examples/fib.py"]).unwrap() else {
+            panic!("expected a run command");
+        };
+        assert_eq!(options.path, PathBuf::from("examples/fib.py"));
+    }
+
+    #[test]
+    fn test_parse_run_alias_accepts_flags() {
+        let Command::Run(options) = command(&["run", "--watch", "fib.py", "--fallback"]).unwrap()
+        else {
+            panic!("expected a run command");
+        };
+        assert!(options.watch);
+        assert!(options.fallback);
+    }
+
+    #[test]
+    fn test_parse_run_alias_requires_a_source_path() {
+        assert!(command(&["run"]).is_err());
     }
 
     #[test]
