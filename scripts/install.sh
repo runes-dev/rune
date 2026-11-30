@@ -2,7 +2,7 @@
 # Install rune from a published release. Verify the SHA256 before extracting.
 set -eu
 
-version=${RUNE_VERSION:-0.1.0}
+version=${RUNE_VERSION:-0.1.1}
 repository=${RUNE_REPO:-https://github.com/runes-dev/rune}
 install_root=${RUNE_INSTALL_DIR:-$HOME/.rune}
 
