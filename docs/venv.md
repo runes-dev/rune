@@ -15,10 +15,10 @@ The command runs `python3 -m venv @rune`, or `python -m venv @rune` on Windows. 
 After creation, rune asks:
 
 ```text
-Activate @rune now? [y/N]
+Activate @rune now? [Y/n]
 ```
 
-Answer `y`, `yes`, `o` or `oui` to print the activation script described below. Any other answer, including an empty line or a closed input, skips it. The default is no. The script uses the shell named by `$SHELL`, or PowerShell on Windows. To activate later, run `rune venv --active`.
+An empty line, a closed input, `y`, `yes`, `o` or `oui` prints the activation script described below. Answer `n` or `no` to skip it. The default is yes. Remember that printing the script is not the same as running it. To apply the commands, run `eval "$(rune venv --active)"` in the current shell. To activate later, use the same command. The script uses the shell named by `$SHELL`, or PowerShell on Windows.
 
 Add `@rune/` to `.gitignore`. The environment is local state, not source.
 
