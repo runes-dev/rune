@@ -1,12 +1,22 @@
 # rune
 
-A Python compiler and runtime written in Rust. `rune main.py` checks the source, compiles the supported subset ahead of time to a native binary through LLVM, caches the binary and runs it. rune is inspired by [Yidika](https://github.com/yidika-lab/yidika) and its `yidi main.yk` command: compile on demand, cache the result, execute. rune is to Python what Node and Deno are to JavaScript in terms of one runtime and one toolchain, but its engine is ahead of time compilation, not a JIT.
+rune is an installable Python compiler and runtime written in Rust. It runs ordinary `.py` files today: supported code is compiled ahead of time through LLVM and cached, and code outside the supported subset is handed to the current Python interpreter. Version 0.1.0 publishes verified archives and installers for Linux x86_64, macOS x86_64, macOS arm64 and Windows x86_64.
+
+```bash
+curl -fsSL -o install.sh https://github.com/runes-dev/rune/releases/latest/download/install.sh
+curl -fsSL -o install.sh.sha256 https://github.com/runes-dev/rune/releases/latest/download/install.sh.sha256
+sha256sum -c install.sh.sha256
+sh install.sh
+rune main.py
+```
+
+rune is to Python what Node and Deno are to JavaScript in terms of one runtime and one toolchain, but its engine is ahead of time compilation, not a JIT. rune is inspired by [Yidika](https://github.com/yidika-lab/yidika) and its `yidi main.yk` command: compile on demand, cache the result, execute.
 
 rune is not a new language. The JSX-like element syntax is an optional layer for UI, not the identity of the project.
 
-Status: the first vertical slice works. `rune examples/fib.py` compiles a numeric subset to a native binary, caches it, runs it and prints `9227465`. The rest of the command surface below is planned. Every number is published with the machine that produced it in [benchmarks/README.md](benchmarks/README.md).
+Status: v0.1.0 is installable. `rune main.py` runs ordinary Python source and `rx main.py` does the same. The shipped command surface covers running, watch mode, tests, formatting, checks, packages, environments and a development server. The subset listed below is compiled ahead of time; everything else runs through the current Python interpreter. Every number is published with the machine that produced it in [benchmarks/README.md](benchmarks/README.md).
 
-## Working slice
+## What runs today
 
 ```bash
 cargo build --release
