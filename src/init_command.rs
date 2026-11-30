@@ -1,0 +1,90 @@
+use std::path::{Path, PathBuf};
+
+pub fn project_name(name: Option<String>, directory_name: &str) -> String {
+    name.unwrap_or_else(|| directory_name.to_string())
+}
+
+pub fn directory_name(directory: &Path) -> String {
+    directory
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+
+pub fn main_source() -> String {
+    "def fib(n: int) -> int:\n    if n < 2:\n        return n\n    return fib(n - 1) + fib(n - 2)\n\n\nprint(fib(10))\n"
+        .to_string()
+}
+
+pub fn pyproject(name: &str) -> String {
+    format!("[project]\nname = \"{name}\"\nversion = \"0.1.0\"\nrequires-python = \">=3.12\"\n")
+}
+
+fn files(name: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("main.py", main_source()),
+        ("pyproject.toml", pyproject(name)),
+    ]
+}
+
+pub fn run(name: Option<String>) -> Result<(), String> {
+    let directory = std::env::current_dir().map_err(|error| error.to_string())?;
+    let project = project_name(name, &directory_name(&directory));
+    let paths: Vec<(PathBuf, String)> = files(&project)
+        .into_iter()
+        .map(|(file, content)| (directory.join(file), content))
+        .collect();
+    for (path, _) in &paths {
+        if path.exists() {
+            return Err(format!("rune init: {} already exists", path.display()));
+        }
+    }
+    for (path, content) in paths {
+        std::fs::write(&path, content).map_err(|error| error.to_string())?;
+        println!("created {}", path.display());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn test_project_name_prefers_the_given_name() {
+        assert_eq!(project_name(Some("demo".to_string()), "fallback"), "demo");
+    }
+
+    #[test]
+    fn test_project_name_uses_the_directory_name() {
+        assert_eq!(project_name(None, "demo"), "demo");
+    }
+
+    #[test]
+    fn test_directory_name_uses_the_last_component() {
+        assert_eq!(directory_name(Path::new("/tmp/demo")), "demo");
+    }
+
+    #[test]
+    fn test_directory_name_handles_a_root_path() {
+        assert_eq!(directory_name(Path::new("/")), "");
+    }
+
+    #[test]
+    fn test_main_source_is_the_supported_subset() {
+        assert_eq!(
+            main_source(),
+            "def fib(n: int) -> int:\n    if n < 2:\n        return n\n    return fib(n - 1) + fib(n - 2)\n\n\nprint(fib(10))\n"
+        );
+    }
+
+    #[test]
+    fn test_pyproject_declares_the_project_name() {
+        assert_eq!(
+            pyproject("demo"),
+            "[project]\nname = \"demo\"\nversion = \"0.1.0\"\nrequires-python = \">=3.12\"\n"
+        );
+    }
+}
