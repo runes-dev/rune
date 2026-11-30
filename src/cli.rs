@@ -1,7 +1,8 @@
-use crate::{cache, interp, parser, prompt, venv};
+use crate::{cache, interp, parser, prompt, venv, watch};
 use std::path::PathBuf;
 use std::process::Command as ProcessCommand;
-use std::time::Instant;
+use std::thread;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, PartialEq)]
 enum Command {
@@ -28,10 +29,12 @@ struct RunOptions {
     fallback: bool,
     no_cache: bool,
     emit_ir: bool,
+    watch: bool,
 }
 
 pub fn run(args: impl Iterator<Item = String>) -> Result<(), String> {
     match parse(args)? {
+        Command::Run(options) if options.watch => watch_mode(&options),
         Command::Run(options) => run_file(&options),
         Command::Venv(VenvAction::Create) => create_venv(),
         Command::Venv(VenvAction::Active(shell)) => activate(shell),
@@ -40,12 +43,12 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<(), String> {
 }
 
 fn parse(args: impl Iterator<Item = String>) -> Result<Command, String> {
-    let mut arguments = args;
-    let first = arguments.next().ok_or(usage())?;
+    let arguments: Vec<String> = args.collect();
+    let first = arguments.first().ok_or_else(usage)?;
     match first.as_str() {
-        "venv" => parse_venv(arguments),
+        "venv" => parse_venv(arguments.into_iter().skip(1)),
         "activate" => Err("rune activate was removed, use rune venv --active".to_string()),
-        value => parse_run(value, arguments),
+        _ => parse_run(arguments),
     }
 }
 
@@ -85,30 +88,87 @@ fn parse_venv_flags(args: impl Iterator<Item = String>) -> Result<VenvFlags, Str
     Ok(flags)
 }
 
-fn parse_run(first: &str, args: impl Iterator<Item = String>) -> Result<Command, String> {
-    let mut path = Some(PathBuf::from(first));
+fn parse_run(args: Vec<String>) -> Result<Command, String> {
+    let mut path = None;
     let mut fallback = false;
     let mut no_cache = false;
     let mut emit_ir = false;
+    let mut watch = false;
     for argument in args {
         match argument.as_str() {
             "--fallback" => fallback = true,
             "--no-cache" => no_cache = true,
             "--emit-ir" => emit_ir = true,
+            "--watch" => watch = true,
             value if value.starts_with("--") => return Err(format!("unknown flag: {value}")),
+            value if path.is_none() => path = Some(PathBuf::from(value)),
             value => return Err(format!("unexpected argument: {value}")),
         }
     }
     Ok(Command::Run(RunOptions {
-        path: path.take().ok_or(usage())?,
+        path: path.ok_or_else(usage)?,
         fallback,
         no_cache,
         emit_ir,
+        watch,
     }))
 }
 
 fn usage() -> String {
-    "usage: rune <file.py> [flags] | rune venv [--active|--desactive] [--shell name]".to_string()
+    "usage: rune <file.py> [--watch|--fallback|--no-cache|--emit-ir] | rune venv [--active|--desactive] [--shell name]".to_string()
+}
+
+const POLL: Duration = Duration::from_millis(50);
+
+fn watch_mode(options: &RunOptions) -> Result<(), String> {
+    let mut watcher = watch::Watcher::new(options.path.clone())?;
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    let arguments = child_arguments(options);
+    loop {
+        let mut child = ProcessCommand::new(&executable)
+            .args(&arguments)
+            .spawn()
+            .map_err(|error| error.to_string())?;
+        loop {
+            if watcher.changed()? {
+                stop(&mut child);
+                break;
+            }
+            match child.try_wait().map_err(|error| error.to_string())? {
+                Some(_) => {
+                    wait_for_change(&mut watcher)?;
+                    break;
+                }
+                None => thread::sleep(POLL),
+            }
+        }
+    }
+}
+
+fn stop(child: &mut std::process::Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn wait_for_change(watcher: &mut watch::Watcher) -> Result<(), String> {
+    while !watcher.changed()? {
+        thread::sleep(POLL);
+    }
+    Ok(())
+}
+
+fn child_arguments(options: &RunOptions) -> Vec<String> {
+    let mut arguments = vec![options.path.to_string_lossy().into_owned()];
+    if options.fallback {
+        arguments.push("--fallback".to_string());
+    }
+    if options.no_cache {
+        arguments.push("--no-cache".to_string());
+    }
+    if options.emit_ir {
+        arguments.push("--emit-ir".to_string());
+    }
+    arguments
 }
 
 fn create_venv() -> Result<(), String> {
@@ -224,6 +284,45 @@ mod tests {
     #[test]
     fn test_parse_run_rejects_an_unknown_flag() {
         assert!(command(&["fib.py", "--jit"]).is_err());
+    }
+
+    #[test]
+    fn test_parse_watch_accepts_the_flag_before_the_path() {
+        let Command::Run(options) = command(&["--watch", "fib.py"]).unwrap() else {
+            panic!("expected a run command");
+        };
+        assert!(options.watch);
+    }
+
+    #[test]
+    fn test_parse_watch_accepts_the_flag_after_the_path() {
+        let Command::Run(options) = command(&["fib.py", "--watch"]).unwrap() else {
+            panic!("expected a run command");
+        };
+        assert!(options.watch);
+    }
+
+    #[test]
+    fn test_parse_run_disables_watch_by_default() {
+        let Command::Run(options) = command(&["fib.py"]).unwrap() else {
+            panic!("expected a run command");
+        };
+        assert!(!options.watch);
+    }
+
+    #[test]
+    fn test_child_arguments_forward_every_run_flag() {
+        let options = RunOptions {
+            path: PathBuf::from("fib.py"),
+            fallback: true,
+            no_cache: true,
+            emit_ir: true,
+            watch: true,
+        };
+        assert_eq!(
+            child_arguments(&options),
+            vec!["fib.py", "--fallback", "--no-cache", "--emit-ir"]
+        );
     }
 
     #[test]
