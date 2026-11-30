@@ -59,3 +59,4 @@ done
 echo "rune $version installed to $bin_dir/rune"
 echo "rx $version installed to $bin_dir/rx"
 echo "Added $bin_dir to PATH for new shells"
+echo "Open a new terminal to use rune and rx"
