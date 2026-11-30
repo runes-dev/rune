@@ -4,6 +4,7 @@ pub mod check_command;
 pub mod cli;
 pub mod codegen;
 pub mod format_command;
+pub mod init_command;
 pub mod interp;
 pub mod lexer;
 pub mod parser;

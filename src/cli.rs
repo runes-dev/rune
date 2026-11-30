@@ -1,5 +1,6 @@
 use crate::{
-    cache, check_command, format_command, interp, parser, prompt, test_command, venv, watch,
+    cache, check_command, format_command, init_command, interp, parser, prompt, test_command, venv,
+    watch,
 };
 use std::path::PathBuf;
 use std::process::Command as ProcessCommand;
@@ -9,6 +10,7 @@ use std::time::{Duration, Instant};
 #[derive(Debug, PartialEq)]
 enum Command {
     Run(RunOptions),
+    Init(Option<String>),
     Test(Option<PathBuf>),
     Check(CheckOptions),
     Format(FormatOptions),
@@ -53,6 +55,7 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<(), String> {
     match parse(args)? {
         Command::Run(options) if options.watch => watch_mode(&options),
         Command::Run(options) => run_file(&options),
+        Command::Init(name) => init_command::run(name),
         Command::Test(directory) => test_command::run(directory.as_deref()),
         Command::Check(options) => check_command::run(options.strict, &options.paths),
         Command::Format(options) => format_command::run(&options.paths, options.check),
@@ -67,6 +70,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let first = arguments.first().ok_or_else(usage)?;
     match first.as_str() {
         "run" => parse_run(arguments.into_iter().skip(1).collect()),
+        "init" => parse_init(arguments.into_iter().skip(1)),
         "test" => parse_test(arguments.into_iter().skip(1)),
         "check" => parse_check(arguments.into_iter().skip(1)),
         "format" | "fmt" => parse_format(arguments.into_iter().skip(1)),
@@ -74,6 +78,18 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Command, String> {
         "activate" => Err("rune activate was removed, use rune venv --active".to_string()),
         _ => parse_run(arguments),
     }
+}
+
+fn parse_init(args: impl Iterator<Item = String>) -> Result<Command, String> {
+    let mut name = None;
+    for argument in args {
+        match argument.as_str() {
+            value if value.starts_with("--") => return Err(format!("unknown flag: {value}")),
+            value if name.is_none() => name = Some(value.to_string()),
+            value => return Err(format!("unexpected argument: {value}")),
+        }
+    }
+    Ok(Command::Init(name))
 }
 
 fn parse_test(args: impl Iterator<Item = String>) -> Result<Command, String> {
@@ -177,7 +193,7 @@ fn parse_run(args: Vec<String>) -> Result<Command, String> {
 }
 
 fn usage() -> String {
-    "usage: rune <file.py> [--watch|--fallback|--no-cache|--emit-ir] | rune run <file.py> | rune test [directory] | rune check [--strict] [path...] | rune format [--check] [path...] | rune venv [--active|--desactive] [--shell name]".to_string()
+    "usage: rune <file.py> [--watch|--fallback|--no-cache|--emit-ir] | rune run <file.py> | rune init [name] | rune test [directory] | rune check [--strict] [path...] | rune format [--check] [path...] | rune venv [--active|--desactive] [--shell name]".to_string()
 }
 
 const POLL: Duration = Duration::from_millis(50);
@@ -496,6 +512,24 @@ mod tests {
     #[test]
     fn test_parse_check_rejects_an_unknown_flag() {
         assert!(command(&["check", "--fix"]).is_err());
+    }
+
+    #[test]
+    fn test_parse_init_accepts_the_command() {
+        assert_eq!(command(&["init"]), Ok(Command::Init(None)));
+    }
+
+    #[test]
+    fn test_parse_init_accepts_a_name() {
+        assert_eq!(
+            command(&["init", "demo"]),
+            Ok(Command::Init(Some("demo".to_string())))
+        );
+    }
+
+    #[test]
+    fn test_parse_init_rejects_an_unknown_flag() {
+        assert!(command(&["init", "--force"]).is_err());
     }
 
     #[test]
