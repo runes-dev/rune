@@ -1,6 +1,6 @@
 use crate::{
     cache, check_command, format_command, init_command, interp, package_command, parser, prompt,
-    test_command, venv, watch,
+    search_command, test_command, venv, watch,
 };
 use std::path::PathBuf;
 use std::process::Command as ProcessCommand;
@@ -15,6 +15,7 @@ enum Command {
     Check(CheckOptions),
     Format(FormatOptions),
     Package(PackageOptions),
+    Search(String),
     Venv(VenvAction),
 }
 
@@ -67,6 +68,7 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<(), String> {
         Command::Check(options) => check_command::run(options.strict, &options.paths),
         Command::Format(options) => format_command::run(&options.paths, options.check),
         Command::Package(options) => package_command::run(options.command, &options.arguments),
+        Command::Search(query) => search_command::run(&query),
         Command::Venv(VenvAction::Create) => create_venv(),
         Command::Venv(VenvAction::Active(shell)) => activate(shell),
         Command::Venv(VenvAction::Desactive(shell)) => desactivate(shell),
@@ -83,12 +85,22 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Command, String> {
         "remove" => parse_package("remove", arguments.into_iter().skip(1), true),
         "sync" => parse_package("sync", arguments.into_iter().skip(1), false),
         "publish" => parse_package("publish", arguments.into_iter().skip(1), false),
+        "search" => parse_search(arguments.into_iter().skip(1)),
         "test" => parse_test(arguments.into_iter().skip(1)),
         "check" => parse_check(arguments.into_iter().skip(1)),
         "format" | "fmt" => parse_format(arguments.into_iter().skip(1)),
         "venv" => parse_venv(arguments.into_iter().skip(1)),
         "activate" => Err("rune activate was removed, use rune venv --active".to_string()),
         _ => parse_run(arguments),
+    }
+}
+
+fn parse_search(args: impl Iterator<Item = String>) -> Result<Command, String> {
+    let query = args.collect::<Vec<String>>();
+    match query.len() {
+        1 => Ok(Command::Search(query[0].clone())),
+        0 => Err("usage: rune search <query>".to_string()),
+        _ => Err("rune search: expected one query".to_string()),
     }
 }
 
@@ -217,7 +229,7 @@ fn parse_run(args: Vec<String>) -> Result<Command, String> {
 }
 
 fn usage() -> String {
-    "usage: rune <file.py> [--watch|--fallback|--no-cache|--emit-ir] | rune run <file.py> | rune init [name] | rune test [directory] | rune check [--strict] [path...] | rune format [--check] [path...] | rune add|remove <package> | rune sync|publish [args...] | rune venv [--active|--desactive] [--shell name]".to_string()
+    "usage: rune <file.py> [--watch|--fallback|--no-cache|--emit-ir] | rune run <file.py> | rune init [name] | rune test [directory] | rune check [--strict] [path...] | rune format [--check] [path...] | rune add|remove <package> | rune search <query> | rune sync|publish [args...] | rune venv [--active|--desactive] [--shell name]".to_string()
 }
 
 const POLL: Duration = Duration::from_millis(50);
@@ -576,6 +588,24 @@ mod tests {
                 arguments: vec!["requests".to_string()],
             }))
         );
+    }
+
+    #[test]
+    fn test_parse_search_accepts_a_query() {
+        assert_eq!(
+            command(&["search", "requests"]),
+            Ok(Command::Search("requests".to_string()))
+        );
+    }
+
+    #[test]
+    fn test_parse_search_requires_a_query() {
+        assert!(command(&["search"]).is_err());
+    }
+
+    #[test]
+    fn test_parse_search_rejects_extra_arguments() {
+        assert!(command(&["search", "requests", "extra"]).is_err());
     }
 
     #[test]
