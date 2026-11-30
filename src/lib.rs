@@ -7,6 +7,7 @@ pub mod lexer;
 pub mod parser;
 pub mod prompt;
 pub mod venv;
+pub mod watch;
 
 use std::process::ExitCode;
 
