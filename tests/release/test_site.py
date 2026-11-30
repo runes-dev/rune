@@ -21,8 +21,14 @@ class SiteTest(unittest.TestCase):
     def text(self, name: str) -> str:
         return (self.output / name).read_text(encoding="utf-8")
 
-    def test_index_is_generated_from_the_docs_index(self) -> None:
-        self.assertIn("Documentation index", self.text("index.html"))
+    def styles(self) -> str:
+        return (self.output / "assets" / "style.css").read_text(encoding="utf-8")
+
+    def test_index_is_generated_from_the_readme(self) -> None:
+        self.assertIn("rune is an installable Python compiler", self.text("index.html"))
+
+    def test_documentation_index_has_its_own_page(self) -> None:
+        self.assertIn("Documentation index", self.text("docs.html"))
 
     def test_install_page_is_generated(self) -> None:
         self.assertIn("How do I install rune?", self.text("install.html"))
@@ -34,19 +40,46 @@ class SiteTest(unittest.TestCase):
         self.assertIn('<h1 id="how-do-i-install-rune">', self.text("install.html"))
 
     def test_code_fences_are_escaped(self) -> None:
-        self.assertIn("&lt;file.py&gt;", self.text("README.html"))
+        self.assertIn("&lt;file.py&gt;", self.text("index.html"))
+
+    def test_code_fences_are_blocks(self) -> None:
+        self.assertNotIn("<p><pre>", self.text("index.html"))
+
+    def test_ordered_lists_are_rendered(self) -> None:
+        self.assertIn("<ol>", self.text("index.html"))
+
+    def test_tables_are_rendered(self) -> None:
+        self.assertIn("<table>", self.text("index.html"))
+
+    def test_homepage_has_a_hero(self) -> None:
+        self.assertIn('<section class="hero">', self.text("index.html"))
+
+    def test_homepage_shows_the_install_command(self) -> None:
+        self.assertIn("sh install.sh", self.text("index.html"))
+
+    def test_homepage_shows_a_plain_python_command(self) -> None:
+        self.assertIn("rune main.py", self.text("index.html"))
+
+    def test_homepage_links_to_the_install_guide(self) -> None:
+        self.assertIn('class="button primary" href="install.html"', self.text("index.html"))
 
     def test_local_markdown_links_become_site_links(self) -> None:
         self.assertIn('href="install.html"', self.text("index.html"))
 
-    def test_parent_markdown_links_stay_inside_the_site(self) -> None:
-        self.assertIn('href="README.html"', self.text("index.html"))
+    def test_documentation_link_points_to_the_docs_page(self) -> None:
+        self.assertIn('href="docs.html"', self.text("index.html"))
 
     def test_external_links_are_kept(self) -> None:
         self.assertIn("https://github.com/runes-dev/rune", self.text("index.html"))
 
     def test_pages_have_a_description(self) -> None:
         self.assertIn('<meta name="description"', self.text("install.html"))
+
+    def test_styles_have_a_gradient_hero(self) -> None:
+        self.assertIn("linear-gradient", self.styles())
+
+    def test_styles_adapt_to_small_screens(self) -> None:
+        self.assertIn("@media (max-width:", self.styles())
 
     def test_every_internal_link_has_a_target(self) -> None:
         missing: list[str] = []
