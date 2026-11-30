@@ -50,5 +50,6 @@ fn test_watch_restarts_once_per_change() {
     let output = watch.wait_with_output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(stderr.matches("compile:").count(), 2, "stderr: {stderr}");
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "5\n8\n");
+    let stdout = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
+    assert_eq!(stdout, "5\n8\n");
 }
