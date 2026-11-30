@@ -1,0 +1,8 @@
+#!/usr/bin/env sh
+set -eu
+
+staged=$(git diff --cached --name-only --diff-filter=ACMR -- '*.rs')
+if [ -n "$staged" ]; then
+  cargo fmt --all
+  echo "$staged" | xargs git add --
+fi

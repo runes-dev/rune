@@ -68,7 +68,7 @@ def check_characters() -> None:
     offenders: list[str] = []
     for name in tracked_files():
         path = ROOT / name
-        if path.suffix not in SUFFIXES or not path.is_file():
+        if (path.suffix not in SUFFIXES and not name.startswith(".githooks/")) or not path.is_file():
             continue
         text = path.read_text(encoding="utf-8")
         for number, line in enumerate(text.splitlines(), 1):
