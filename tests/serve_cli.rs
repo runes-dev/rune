@@ -3,8 +3,15 @@ use std::net::TcpListener;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
+
+static PORT_LOCK: Mutex<()> = Mutex::new(());
+
+fn port_lock() -> MutexGuard<'static, ()> {
+    PORT_LOCK.lock().unwrap_or_else(|error| error.into_inner())
+}
 
 fn project(label: &str) -> PathBuf {
     let directory =
@@ -100,6 +107,7 @@ routes = [
 
 #[test]
 fn test_serve_handles_a_get_route() {
+    let _guard = port_lock();
     let directory = project("get");
     write_app(&directory, app_source());
     let port = free_port();
@@ -113,6 +121,7 @@ fn test_serve_handles_a_get_route() {
 
 #[test]
 fn test_serve_handles_a_post_route() {
+    let _guard = port_lock();
     let directory = project("post");
     write_app(&directory, app_source());
     let port = free_port();
@@ -127,6 +136,7 @@ fn test_serve_handles_a_post_route() {
 
 #[test]
 fn test_serve_serves_a_static_file() {
+    let _guard = port_lock();
     let directory = project("static");
     write_app(&directory, app_source());
     std::fs::write(directory.join("public/hello.txt"), "from-public").unwrap();
@@ -141,6 +151,7 @@ fn test_serve_serves_a_static_file() {
 
 #[test]
 fn test_serve_restarts_on_watch() {
+    let _guard = port_lock();
     let directory = project("watch");
     write_app(
         &directory,
@@ -183,6 +194,7 @@ routes = [("GET", "/hello", hello)]
 
 #[test]
 fn test_serve_reports_a_port_conflict() {
+    let _guard = port_lock();
     let directory = project("port");
     write_app(&directory, app_source());
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -206,6 +218,7 @@ fn test_serve_reports_a_port_conflict() {
 
 #[test]
 fn test_serve_matches_native_and_fallback_responses() {
+    let _guard = port_lock();
     let directory = project("parity");
     write_app(&directory, app_source());
     let native_port = free_port();
