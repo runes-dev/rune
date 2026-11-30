@@ -10,7 +10,7 @@ rune run main.py --no-cache
 rune run main.py --emit-ir
 ```
 
-A file with no rune constructs is handed to the current Python interpreter unchanged. The compiled binary stays in the user cache directory, never at the project root. Timings go to stderr and program output goes to stdout. A program failure makes the command exit non-zero.
+A file with no rune constructs is handed to the current Python interpreter unchanged. The compiled binary stays in the user cache directory, never at the project root. Timings go to stderr and program output goes to stdout. The command exits with the executed program exit code.
 
 `--fallback` forces the interpreter, `--no-cache` skips the cached binary and `--emit-ir` prints the generated LLVM IR. Add `--watch` to restart on each source change; see [docs/watch.md](watch.md).
 
