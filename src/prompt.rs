@@ -15,7 +15,7 @@ pub fn ask(
 pub fn agree(answer: &str) -> bool {
     matches!(
         answer.trim().to_ascii_lowercase().as_str(),
-        "y" | "yes" | "o" | "oui"
+        "" | "y" | "yes" | "o" | "oui"
     )
 }
 
