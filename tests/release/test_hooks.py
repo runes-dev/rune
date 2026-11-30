@@ -1,5 +1,5 @@
 import pathlib
-import stat
+import subprocess
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -7,13 +7,23 @@ HOOKS = ROOT / ".githooks"
 WORKFLOW = ROOT / ".github" / "workflows" / "autofix.yml"
 
 
+def git_mode(name: str) -> str:
+    result = subprocess.run(
+        ["git", "ls-files", "--stage", name],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.split()[0]
+
+
 class HookTest(unittest.TestCase):
     def test_pre_commit_hook_exists(self) -> None:
         self.assertTrue((HOOKS / "pre-commit").is_file())
 
-    def test_pre_commit_hook_is_executable(self) -> None:
-        mode = (HOOKS / "pre-commit").stat().st_mode
-        self.assertTrue(mode & stat.S_IXUSR)
+    def test_pre_commit_hook_is_tracked_as_executable(self) -> None:
+        self.assertEqual(git_mode(".githooks/pre-commit"), "100755")
 
     def test_pre_commit_hook_formats_rust(self) -> None:
         text = (HOOKS / "pre-commit").read_text(encoding="utf-8")
@@ -22,9 +32,8 @@ class HookTest(unittest.TestCase):
     def test_pre_push_hook_exists(self) -> None:
         self.assertTrue((HOOKS / "pre-push").is_file())
 
-    def test_pre_push_hook_is_executable(self) -> None:
-        mode = (HOOKS / "pre-push").stat().st_mode
-        self.assertTrue(mode & stat.S_IXUSR)
+    def test_pre_push_hook_is_tracked_as_executable(self) -> None:
+        self.assertEqual(git_mode(".githooks/pre-push"), "100755")
 
     def test_pre_push_hook_runs_the_full_gate(self) -> None:
         text = (HOOKS / "pre-push").read_text(encoding="utf-8")
