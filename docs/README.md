@@ -12,6 +12,7 @@
 - [How do I format Python files with rune?](format.md): the format command, its shorthand and `--check`.
 - [How do I check Python files for native readiness?](check.md): the check command, rule ids and `--strict`.
 - [How do I manage packages with rune?](packages.md): add, remove, sync, publish, search and the rune.lock file.
+- [How do I serve a Python app with rune?](serve.md): the HTTP server, routes, static files and watch mode.
 - [The @rune environment](venv.md): create and activate the project virtual environment.
 - [Install](install.md): how to verify and install a release on each supported platform.
 - [Issue #1](https://github.com/runes-dev/rune/issues/1): syntax and neutral element IR.
