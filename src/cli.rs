@@ -1,6 +1,6 @@
 use crate::{
-    cache, check_command, format_command, init_command, interp, parser, prompt, test_command, venv,
-    watch,
+    cache, check_command, format_command, init_command, interp, package_command, parser, prompt,
+    test_command, venv, watch,
 };
 use std::path::PathBuf;
 use std::process::Command as ProcessCommand;
@@ -14,7 +14,14 @@ enum Command {
     Test(Option<PathBuf>),
     Check(CheckOptions),
     Format(FormatOptions),
+    Package(PackageOptions),
     Venv(VenvAction),
+}
+
+#[derive(Debug, PartialEq)]
+struct PackageOptions {
+    command: &'static str,
+    arguments: Vec<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -59,6 +66,7 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<(), String> {
         Command::Test(directory) => test_command::run(directory.as_deref()),
         Command::Check(options) => check_command::run(options.strict, &options.paths),
         Command::Format(options) => format_command::run(&options.paths, options.check),
+        Command::Package(options) => package_command::run(options.command, &options.arguments),
         Command::Venv(VenvAction::Create) => create_venv(),
         Command::Venv(VenvAction::Active(shell)) => activate(shell),
         Command::Venv(VenvAction::Desactive(shell)) => desactivate(shell),
@@ -71,6 +79,10 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Command, String> {
     match first.as_str() {
         "run" => parse_run(arguments.into_iter().skip(1).collect()),
         "init" => parse_init(arguments.into_iter().skip(1)),
+        "add" => parse_package("add", arguments.into_iter().skip(1), true),
+        "remove" => parse_package("remove", arguments.into_iter().skip(1), true),
+        "sync" => parse_package("sync", arguments.into_iter().skip(1), false),
+        "publish" => parse_package("publish", arguments.into_iter().skip(1), false),
         "test" => parse_test(arguments.into_iter().skip(1)),
         "check" => parse_check(arguments.into_iter().skip(1)),
         "format" | "fmt" => parse_format(arguments.into_iter().skip(1)),
@@ -78,6 +90,18 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Command, String> {
         "activate" => Err("rune activate was removed, use rune venv --active".to_string()),
         _ => parse_run(arguments),
     }
+}
+
+fn parse_package(
+    command: &'static str,
+    args: impl Iterator<Item = String>,
+    require_argument: bool,
+) -> Result<Command, String> {
+    let arguments: Vec<String> = args.collect();
+    if require_argument && arguments.is_empty() {
+        return Err(format!("usage: rune {command} <package>"));
+    }
+    Ok(Command::Package(PackageOptions { command, arguments }))
 }
 
 fn parse_init(args: impl Iterator<Item = String>) -> Result<Command, String> {
@@ -193,7 +217,7 @@ fn parse_run(args: Vec<String>) -> Result<Command, String> {
 }
 
 fn usage() -> String {
-    "usage: rune <file.py> [--watch|--fallback|--no-cache|--emit-ir] | rune run <file.py> | rune init [name] | rune test [directory] | rune check [--strict] [path...] | rune format [--check] [path...] | rune venv [--active|--desactive] [--shell name]".to_string()
+    "usage: rune <file.py> [--watch|--fallback|--no-cache|--emit-ir] | rune run <file.py> | rune init [name] | rune test [directory] | rune check [--strict] [path...] | rune format [--check] [path...] | rune add|remove <package> | rune sync|publish [args...] | rune venv [--active|--desactive] [--shell name]".to_string()
 }
 
 const POLL: Duration = Duration::from_millis(50);
@@ -530,6 +554,55 @@ mod tests {
     #[test]
     fn test_parse_init_rejects_an_unknown_flag() {
         assert!(command(&["init", "--force"]).is_err());
+    }
+
+    #[test]
+    fn test_parse_add_forwards_the_package() {
+        assert_eq!(
+            command(&["add", "requests"]),
+            Ok(Command::Package(PackageOptions {
+                command: "add",
+                arguments: vec!["requests".to_string()],
+            }))
+        );
+    }
+
+    #[test]
+    fn test_parse_remove_forwards_the_package() {
+        assert_eq!(
+            command(&["remove", "requests"]),
+            Ok(Command::Package(PackageOptions {
+                command: "remove",
+                arguments: vec!["requests".to_string()],
+            }))
+        );
+    }
+
+    #[test]
+    fn test_parse_sync_accepts_no_argument() {
+        assert_eq!(
+            command(&["sync"]),
+            Ok(Command::Package(PackageOptions {
+                command: "sync",
+                arguments: vec![],
+            }))
+        );
+    }
+
+    #[test]
+    fn test_parse_publish_forwards_flags() {
+        assert_eq!(
+            command(&["publish", "--dry-run"]),
+            Ok(Command::Package(PackageOptions {
+                command: "publish",
+                arguments: vec!["--dry-run".to_string()],
+            }))
+        );
+    }
+
+    #[test]
+    fn test_parse_add_requires_a_package() {
+        assert!(command(&["add"]).is_err());
     }
 
     #[test]
