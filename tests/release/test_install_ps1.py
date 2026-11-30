@@ -31,6 +31,12 @@ class InstallPs1Test(unittest.TestCase):
     def test_installs_the_rx_alias(self) -> None:
         self.assertIn('Join-Path $binDir "rx.exe"', self.text)
 
+    def test_updates_the_user_path(self) -> None:
+        self.assertIn('[Environment]::SetEnvironmentVariable("Path", $newPath, "User")', self.text)
+
+    def test_avoids_duplicate_path_entries(self) -> None:
+        self.assertIn("if (-not ($entries -contains $binDir))", self.text)
+
 
 if __name__ == "__main__":
     unittest.main()

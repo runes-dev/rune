@@ -54,8 +54,9 @@ class SiteTest(unittest.TestCase):
     def test_homepage_has_a_hero(self) -> None:
         self.assertIn('<section class="hero">', self.text("index.html"))
 
-    def test_homepage_shows_the_install_command(self) -> None:
-        self.assertIn("sh install.sh", self.text("index.html"))
+    def test_homepage_shows_the_one_command_install(self) -> None:
+        command = "curl -fsSL https://github.com/runes-dev/rune/releases/latest/download/install.sh | sh"
+        self.assertIn(command, self.text("index.html"))
 
     def test_homepage_shows_a_plain_python_command(self) -> None:
         self.assertIn("rune main.py", self.text("index.html"))

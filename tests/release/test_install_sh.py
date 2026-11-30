@@ -104,6 +104,24 @@ class InstallShTest(unittest.TestCase):
         result = subprocess.run([str(INSTALLER)], env=self.environment(), capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
 
+    def test_install_adds_the_bin_directory_to_shell_profiles(self) -> None:
+        digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        self.write_checksum(digest)
+        subprocess.run([str(INSTALLER)], env=self.environment(), capture_output=True, text=True, check=True)
+        line = f'export PATH="{self.install / "bin"}:$PATH"'
+        contents = [(self.home / name).read_text(encoding="utf-8") for name in (".profile", ".bashrc", ".zshrc")]
+        self.assertTrue(all(line in content for content in contents))
+
+    def test_install_does_not_duplicate_the_path_line(self) -> None:
+        digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        self.write_checksum(digest)
+        environment = self.environment()
+        subprocess.run([str(INSTALLER)], env=environment, capture_output=True, text=True, check=True)
+        subprocess.run([str(INSTALLER)], env=environment, capture_output=True, text=True, check=True)
+        line = f'export PATH="{self.install / "bin"}:$PATH"'
+        content = (self.home / ".profile").read_text(encoding="utf-8")
+        self.assertEqual(content.count(line), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
