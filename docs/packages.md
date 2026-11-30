@@ -20,7 +20,7 @@ rune lock --check
 
 ```text
 version = 1
-compiler = 0.1.0
+compiler = 0.1.1
 source = uv.lock
 sha256 = 6d3c...
 ```
