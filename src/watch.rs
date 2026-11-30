@@ -1,17 +1,18 @@
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 #[derive(Debug, PartialEq, Eq)]
 struct Fingerprint {
-    modified: Option<SystemTime>,
-    length: u64,
+    hash: u64,
 }
 
 fn fingerprint(path: &Path) -> Result<Fingerprint, String> {
-    let metadata = std::fs::metadata(path).map_err(|error| error.to_string())?;
+    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
     Ok(Fingerprint {
-        modified: metadata.modified().ok(),
-        length: metadata.len(),
+        hash: hasher.finish(),
     })
 }
 
@@ -65,6 +66,14 @@ mod tests {
         std::fs::write(&path, "bb").unwrap();
         assert!(watcher.changed().unwrap());
         assert!(!watcher.changed().unwrap());
+    }
+
+    #[test]
+    fn test_watcher_detects_a_same_length_change() {
+        let path = source("same-length", "a");
+        let mut watcher = Watcher::new(path.clone()).unwrap();
+        std::fs::write(&path, "b").unwrap();
+        assert!(watcher.changed().unwrap());
     }
 
     #[test]
