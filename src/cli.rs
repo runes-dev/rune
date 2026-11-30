@@ -3,7 +3,7 @@ use crate::{
     parser, prompt, search_command, serve_command, test_command, venv, watch,
 };
 use std::path::PathBuf;
-use std::process::Command as ProcessCommand;
+use std::process::{Command as ProcessCommand, ExitCode};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -70,25 +70,32 @@ struct RunOptions {
     watch: bool,
 }
 
-pub fn run(args: impl Iterator<Item = String>) -> Result<(), String> {
+pub fn run(args: impl Iterator<Item = String>) -> Result<ExitCode, String> {
     match parse(args)? {
         Command::Run(options) if options.watch => watch_mode(&options),
         Command::Run(options) => run_file(&options),
-        Command::Init(name) => init_command::run(name),
-        Command::Test(directory) => test_command::run(directory.as_deref()),
-        Command::Check(options) => check_command::run(options.strict, &options.paths),
-        Command::Format(options) => format_command::run(&options.paths, options.check),
-        Command::Package(options) => package_command::run(options.command, &options.arguments),
-        Command::Lock(check) => lock_command::run(check),
-        Command::Search(query) => search_command::run(&query),
+        Command::Init(name) => ok(init_command::run(name)),
+        Command::Test(directory) => ok(test_command::run(directory.as_deref())),
+        Command::Check(options) => ok(check_command::run(options.strict, &options.paths)),
+        Command::Format(options) => ok(format_command::run(&options.paths, options.check)),
+        Command::Package(options) => ok(package_command::run(options.command, &options.arguments)),
+        Command::Lock(check) => ok(lock_command::run(check)),
+        Command::Search(query) => ok(search_command::run(&query)),
         Command::Serve(options) if options.watch => watch_serve(&options),
-        Command::Serve(options) => {
-            serve_command::run(&options.path, &options.host, options.port, options.fallback)
-        }
-        Command::Venv(VenvAction::Create) => create_venv(),
-        Command::Venv(VenvAction::Active(shell)) => activate(shell),
-        Command::Venv(VenvAction::Desactive(shell)) => desactivate(shell),
+        Command::Serve(options) => ok(serve_command::run(
+            &options.path,
+            &options.host,
+            options.port,
+            options.fallback,
+        )),
+        Command::Venv(VenvAction::Create) => ok(create_venv()),
+        Command::Venv(VenvAction::Active(shell)) => ok(activate(shell)),
+        Command::Venv(VenvAction::Desactive(shell)) => ok(desactivate(shell)),
     }
+}
+
+fn ok(result: Result<(), String>) -> Result<ExitCode, String> {
+    result.map(|()| ExitCode::SUCCESS)
 }
 
 fn parse(args: impl Iterator<Item = String>) -> Result<Command, String> {
@@ -298,7 +305,7 @@ fn usage() -> String {
 
 const POLL: Duration = Duration::from_millis(50);
 
-fn watch_mode(options: &RunOptions) -> Result<(), String> {
+fn watch_mode(options: &RunOptions) -> Result<ExitCode, String> {
     let mut watcher = watch::Watcher::new(options.path.clone())?;
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     let arguments = child_arguments(options);
@@ -349,7 +356,7 @@ fn child_arguments(options: &RunOptions) -> Vec<String> {
     arguments
 }
 
-fn watch_serve(options: &ServeOptions) -> Result<(), String> {
+fn watch_serve(options: &ServeOptions) -> Result<ExitCode, String> {
     let mut watcher = watch::Watcher::new(options.path.clone())?;
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     let arguments = serve_child_arguments(options);
@@ -434,34 +441,47 @@ fn venv_directory() -> Result<PathBuf, String> {
     Ok(directory)
 }
 
-fn run_file(options: &RunOptions) -> Result<(), String> {
+fn run_file(options: &RunOptions) -> Result<ExitCode, String> {
     let source = std::fs::read_to_string(&options.path).map_err(|error| error.to_string())?;
     if options.emit_ir {
-        let items = parser::parse(&source)?;
-        println!("{}", crate::codegen::emit_ir(&items));
-        return Ok(());
+        return match parser::parse(&source) {
+            Ok(items) => {
+                println!("{}", crate::codegen::emit_ir(&items));
+                Ok(ExitCode::SUCCESS)
+            }
+            Err(_) => run_with_cpython(&options.path),
+        };
     }
     if options.fallback {
-        return fallback(&source);
+        return fallback(&options.path, &source);
     }
     compiled(options, &source)
 }
 
-fn fallback(source: &str) -> Result<(), String> {
+fn fallback(path: &PathBuf, source: &str) -> Result<ExitCode, String> {
+    let items = match parser::parse(source) {
+        Ok(items) => items,
+        Err(_) => return run_with_cpython(path),
+    };
     let start = Instant::now();
-    let items = parser::parse(source)?;
     let mut interpreter = interp::Interpreter::default();
-    let lines = interpreter.run(&items)?;
+    let lines = match interpreter.run(&items) {
+        Ok(lines) => lines,
+        Err(_) => return run_with_cpython(path),
+    };
     eprintln!("fallback: {}", elapsed(start));
     for line in lines {
         println!("{line}");
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
-fn compiled(options: &RunOptions, source: &str) -> Result<(), String> {
+fn compiled(options: &RunOptions, source: &str) -> Result<ExitCode, String> {
     let start = Instant::now();
-    let build = cache::build(source, &cache::user_cache_dir(), options.no_cache)?;
+    let build = match cache::build(source, &cache::user_cache_dir(), options.no_cache) {
+        Ok(build) => build,
+        Err(_) => return run_with_cpython(&options.path),
+    };
     eprintln!("compile: {}", elapsed(start));
     eprintln!("cache: {}", if build.from_cache { "hit" } else { "miss" });
     let start = Instant::now();
@@ -469,10 +489,25 @@ fn compiled(options: &RunOptions, source: &str) -> Result<(), String> {
         .status()
         .map_err(|error| error.to_string())?;
     eprintln!("run: {}", elapsed(start));
-    if !status.success() {
-        return Err(format!("program exited with {status}"));
+    Ok(exit_code_from_status(status))
+}
+
+fn run_with_cpython(path: &PathBuf) -> Result<ExitCode, String> {
+    let interpreter = crate::test_command::interpreter(std::env::var("RUNE_PYTHON").ok());
+    let status = ProcessCommand::new(interpreter)
+        .arg(path)
+        .status()
+        .map_err(|error| error.to_string())?;
+    Ok(exit_code_from_status(status))
+}
+
+fn exit_code_from_status(status: std::process::ExitStatus) -> ExitCode {
+    if status.success() {
+        return ExitCode::SUCCESS;
     }
-    Ok(())
+    let code = status.code().unwrap_or(1);
+    let code = u8::try_from(code).unwrap_or(1);
+    ExitCode::from(code)
 }
 
 fn elapsed(start: Instant) -> String {

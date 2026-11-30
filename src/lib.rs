@@ -19,9 +19,9 @@ pub mod watch;
 
 use std::process::ExitCode;
 
-pub fn exit(result: Result<(), String>) -> ExitCode {
+pub fn exit(result: Result<ExitCode, String>) -> ExitCode {
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(error) => {
             eprintln!("rune: {error}");
             ExitCode::FAILURE
@@ -35,6 +35,11 @@ mod tests {
 
     #[test]
     fn test_exit_success() {
-        assert_eq!(exit(Ok(())), ExitCode::SUCCESS);
+        assert_eq!(exit(Ok(ExitCode::SUCCESS)), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn test_exit_propagates_a_code() {
+        assert_eq!(exit(Ok(ExitCode::from(7))), ExitCode::from(7));
     }
 }
