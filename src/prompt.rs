@@ -40,8 +40,8 @@ mod tests {
     }
 
     #[test]
-    fn test_agree_rejects_an_empty_answer() {
-        assert!(!agree(""));
+    fn test_agree_accepts_an_empty_answer() {
+        assert!(agree(""));
     }
 
     #[test]

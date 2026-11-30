@@ -60,7 +60,7 @@ fn test_venv_asks_to_activate_after_creation() {
     let directory = temporary_directory("prompt");
     let output = run_with_input(&directory, &["venv"], "y\n");
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("Activate @rune now? [y/N]"));
+    assert!(stdout.contains("Activate @rune now? [Y/n]"));
 }
 
 #[test]
@@ -75,6 +75,13 @@ fn test_venv_skips_the_script_on_no() {
     let directory = temporary_directory("prompt-no");
     let output = run_with_input(&directory, &["venv"], "n\n");
     assert!(!String::from_utf8_lossy(&output.stdout).contains("VIRTUAL_ENV"));
+}
+
+#[test]
+fn test_venv_prints_the_activation_script_on_empty_answer() {
+    let directory = temporary_directory("prompt-empty");
+    let output = run_with_input(&directory, &["venv"], "\n");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("VIRTUAL_ENV"));
 }
 
 #[test]
