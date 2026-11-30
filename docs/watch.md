@@ -2,7 +2,7 @@
 
 `rune --watch main.py` restarts the program once each time the source file changes. The flag also works after the path, as in `rune main.py --watch`.
 
-The watcher compares the modification time and the size of the source file every 50 ms. One write produces one restart. When the program exits on its own, the watcher waits for the next change before starting it again.
+The watcher compares the content hash of the source file every 50 ms. One write produces one restart, even when the new file has the same length. When the program exits on its own, the watcher waits for the next change before starting it again.
 
 ```bash
 rune --watch main.py
