@@ -6,6 +6,7 @@
 - [AGENTS](../AGENTS.md): contract for every change in this repository.
 - [What is rx?](rx.md): the short alias that runs a Python file like rune.
 - [How do I rerun rune when a file changes?](watch.md): watch mode and one restart per change.
+- [How do I run my Python tests with rune?](test.md): the test command and interpreter selection.
 - [The @rune environment](venv.md): create and activate the project virtual environment.
 - [Install](install.md): how to verify and install a release on each supported platform.
 - [Issue #1](https://github.com/runes-dev/rune/issues/1): syntax and neutral element IR.
