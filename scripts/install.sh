@@ -48,6 +48,14 @@ tar -xzf "$temporary/$asset" -C "$version_dir" --strip-components=1
 ln -sf "$version_dir/bin/rune" "$bin_dir/rune"
 ln -sf "$version_dir/bin/rx" "$bin_dir/rx"
 
+profile_line="export PATH=\"$bin_dir:\$PATH\""
+for profile in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.zshrc"; do
+    if [ -f "$profile" ] && grep -Fq "$profile_line" "$profile"; then
+        continue
+    fi
+    printf '\n%s\n' "$profile_line" >> "$profile"
+done
+
 echo "rune $version installed to $bin_dir/rune"
 echo "rx $version installed to $bin_dir/rx"
-echo "Add $bin_dir to PATH"
+echo "Added $bin_dir to PATH for new shells"

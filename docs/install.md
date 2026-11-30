@@ -1,6 +1,6 @@
 # How do I install rune?
 
-Install rune by downloading a published release archive, verifying its SHA256, and extracting it into a user owned directory. A release publishes archives for Linux x86_64, macOS x86_64, macOS arm64 and Windows x86_64, each with a `.sha256` file. Every archive contains both executables, `rune` and `rx`, with `.exe` on Windows.
+Install rune with one command. The command downloads the published installer, which verifies the release archive SHA256, extracts it into a user owned directory and adds the binaries to `PATH` for new shells. A release publishes archives for Linux x86_64, macOS x86_64, macOS arm64 and Windows x86_64, each with a `.sha256` file. Every archive contains both executables, `rune` and `rx`, with `.exe` on Windows.
 
 A release does not install clang for you. rune compiles generated LLVM IR with `clang -O2` at compile time, so `clang` must be on `PATH`. Check it before installing:
 
@@ -10,44 +10,41 @@ clang --version
 
 ## Linux and macOS with curl
 
-Download the installer and its checksum from the same release, then verify before running:
+Run one command:
 
 ```bash
-curl -fsSL -o install.sh https://github.com/runes-dev/rune/releases/latest/download/install.sh
-curl -fsSL -o install.sh.sha256 https://github.com/runes-dev/rune/releases/latest/download/install.sh.sha256
-sha256sum -c install.sh.sha256
-sh install.sh
+curl -fsSL https://github.com/runes-dev/rune/releases/latest/download/install.sh | sh
 ```
 
-On macOS, use `shasum -a 256 -c install.sh.sha256` if `sha256sum` is not available.
-
-The script installs into `$HOME/.rune` by default:
+The installer installs into `$HOME/.rune` by default:
 
 - `$HOME/.rune/versions/<version>/` holds one version
 - `$HOME/.rune/bin/rune` and `$HOME/.rune/bin/rx` point to the current version
-- add `$HOME/.rune/bin` to `PATH`
+- `$HOME/.rune/bin` is added to `.profile`, `.bashrc` and `.zshrc` for new shells
 
-To pin a version and a different root:
+To pin a version and a different root, still in one command:
 
 ```bash
-RUNE_VERSION=0.1.0 RUNE_INSTALL_DIR="$HOME/tools/rune" sh install.sh
+RUNE_VERSION=0.1.0 RUNE_INSTALL_DIR="$HOME/tools/rune" sh -c "$(curl -fsSL https://github.com/runes-dev/rune/releases/latest/download/install.sh)"
 ```
 
-The script never uses `curl | sh`. It verifies the checksum of every downloaded artifact before extraction.
+The installer verifies the archive SHA256 before extraction. It does not ask for a separate checksum command.
 
 ## Windows with PowerShell
 
+Run one command:
+
 ```powershell
-$base = "https://github.com/runes-dev/rune/releases/latest/download"
-Invoke-WebRequest -Uri "$base/install.ps1" -OutFile install.ps1
-Invoke-WebRequest -Uri "$base/install.ps1.sha256" -OutFile install.ps1.sha256
-$expected = (Get-Content install.ps1.sha256).Split("  ")[0]
-$actual = (Get-FileHash -Algorithm SHA256 install.ps1).Hash.ToLowerInvariant()
-if ($expected.ToLowerInvariant() -ne $actual) { throw "checksum mismatch" }
-.\install.ps1
+irm https://github.com/runes-dev/rune/releases/latest/download/install.ps1 | iex
 ```
 
-The Windows installer uses `%LOCALAPPDATA%\Programs\rune` by default. It copies `rune.exe` and `rx.exe` into `rune\bin` and prints the directory to add to `PATH`.
+The Windows installer uses `%LOCALAPPDATA%\Programs\rune` by default. It verifies the archive SHA256, copies `rune.exe` and `rx.exe` into `rune\bin`, and adds that directory to the user `PATH` for new shells.
+
+To pin a version and a different root:
+
+```powershell
+$env:RUNE_VERSION="0.1.0"; $env:RUNE_INSTALL_DIR="C:\tools\rune"; irm https://github.com/runes-dev/rune/releases/latest/download/install.ps1 | iex
+```
 
 ## Linux with apt
 

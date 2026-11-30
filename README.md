@@ -3,12 +3,11 @@
 rune is an installable Python compiler and runtime written in Rust. It runs ordinary `.py` files today: supported code is compiled ahead of time through LLVM and cached, and code outside the supported subset is handed to the current Python interpreter. Version 0.1.0 publishes verified archives and installers for Linux x86_64, macOS x86_64, macOS arm64 and Windows x86_64.
 
 ```bash
-curl -fsSL -o install.sh https://github.com/runes-dev/rune/releases/latest/download/install.sh
-curl -fsSL -o install.sh.sha256 https://github.com/runes-dev/rune/releases/latest/download/install.sh.sha256
-sha256sum -c install.sh.sha256
-sh install.sh
+curl -fsSL https://github.com/runes-dev/rune/releases/latest/download/install.sh | sh
 rune main.py
 ```
+
+On Windows, install with `irm https://github.com/runes-dev/rune/releases/latest/download/install.ps1 | iex`.
 
 rune is to Python what Node and Deno are to JavaScript in terms of one runtime and one toolchain, but its engine is ahead of time compilation, not a JIT. rune is inspired by [Yidika](https://github.com/yidika-lab/yidika) and its `yidi main.yk` command: compile on demand, cache the result, execute.
 
@@ -36,7 +35,7 @@ The source file stays valid Python and still runs with `python3 examples/fib.py`
 
 ## Install
 
-See [docs/install.md](docs/install.md). A release publishes archives for Linux x86_64, macOS x86_64 and arm64, and Windows x86_64, with a SHA256 file for each archive. The shell and PowerShell installers verify the checksum before extraction. Package manager manifests are generated from those checksums for winget, Scoop and Homebrew. `clang` must be on `PATH` because rune compiles generated LLVM IR at compile time.
+See [docs/install.md](docs/install.md). One shell command or one PowerShell command installs rune from the latest release. A release publishes archives for Linux x86_64, macOS x86_64 and arm64, and Windows x86_64, with a SHA256 file for each archive. The installers verify the archive checksum before extraction and add the binaries to `PATH` for new shells. Package manager manifests are generated from those checksums for winget, Scoop and Homebrew. `clang` must be on `PATH` because rune compiles generated LLVM IR at compile time.
 
 ## Why
 
