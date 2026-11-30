@@ -177,7 +177,7 @@ rune build main.py            # build an executable or a bundle
 rune serve main.py            # start a framework-neutral HTTP server
 ```
 
-The shipped commands today are `rune <file.py>`, `rune run <file.py>`, `rune --watch <file.py>`, `rune test [directory]`, `rx <file.py>`, `rune venv`, `rune venv --active` and `rune venv --desactive`. The others are planned. The run command is described in [docs/run.md](docs/run.md) and `rx` in [docs/rx.md](docs/rx.md). Watch mode is described in [docs/watch.md](docs/watch.md) and the test command in [docs/test.md](docs/test.md).
+The shipped commands today are `rune <file.py>`, `rune run <file.py>`, `rune --watch <file.py>`, `rune test [directory]`, `rune format [path...]`, `rune fmt [path...]`, `rx <file.py>`, `rune venv`, `rune venv --active` and `rune venv --desactive`. The others are planned. The run command is described in [docs/run.md](docs/run.md) and `rx` in [docs/rx.md](docs/rx.md). Watch mode is described in [docs/watch.md](docs/watch.md), the test command in [docs/test.md](docs/test.md) and the format command in [docs/format.md](docs/format.md).
 
 `rune check` warns in normal mode and fails only in strict mode. Migration is advisory by default.
 
