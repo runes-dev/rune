@@ -55,8 +55,14 @@ class SiteTest(unittest.TestCase):
         self.assertIn('<section class="hero">', self.text("index.html"))
 
     def test_homepage_shows_the_one_command_install(self) -> None:
-        command = "curl -fsSL https://github.com/runes-dev/rune/releases/latest/download/install.sh | sh"
+        command = "curl -fsSL https://runes-dev.github.io/rune/install.sh | sh"
         self.assertIn(command, self.text("index.html"))
+
+    def test_shell_installer_is_published(self) -> None:
+        self.assertIn("Added $bin_dir to PATH for new shells", (self.output / "install.sh").read_text(encoding="utf-8"))
+
+    def test_powershell_installer_is_published(self) -> None:
+        self.assertIn("SetEnvironmentVariable", (self.output / "install.ps1").read_text(encoding="utf-8"))
 
     def test_homepage_shows_a_plain_python_command(self) -> None:
         self.assertIn("rune main.py", self.text("index.html"))
