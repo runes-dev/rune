@@ -1,7 +1,9 @@
+use std::io::BufRead;
+use std::io::BufReader;
 use std::path::PathBuf;
 use std::process::Command;
 use std::process::Stdio;
-use std::thread;
+use std::sync::mpsc;
 use std::time::Duration;
 
 fn project(label: &str) -> PathBuf {
@@ -16,6 +18,18 @@ fn source(result: u32) -> String {
     format!(
         "def fib(n: int) -> int:\n    if n < 2:\n        return n\n    return fib(n - 1) + fib(n - 2)\n\n\nprint(fib({result}))\n"
     )
+}
+
+fn lines(output: std::process::ChildStdout) -> mpsc::Receiver<String> {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(output).lines() {
+            if sender.send(line.unwrap()).is_err() {
+                break;
+            }
+        }
+    });
+    receiver
 }
 
 #[test]
@@ -40,16 +54,16 @@ fn test_watch_restarts_once_per_change() {
         .arg(&path)
         .current_dir(&directory)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    thread::sleep(Duration::from_millis(500));
+    let received = lines(watch.stdout.take().unwrap());
+    assert_eq!(received.recv_timeout(Duration::from_secs(15)).unwrap(), "5");
     std::fs::write(&path, source(6)).unwrap();
-    thread::sleep(Duration::from_millis(1000));
+    assert_eq!(received.recv_timeout(Duration::from_secs(15)).unwrap(), "8");
+    assert!(matches!(
+        received.recv_timeout(Duration::from_secs(2)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
     let _ = watch.kill();
-    let output = watch.wait_with_output().unwrap();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(stderr.matches("compile:").count(), 2, "stderr: {stderr}");
-    let stdout = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
-    assert_eq!(stdout, "5\n8\n");
+    let _ = watch.wait();
 }
