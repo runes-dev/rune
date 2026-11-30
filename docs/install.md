@@ -16,6 +16,8 @@ Run one command:
 curl -fsSL https://runes-dev.github.io/rune/install.sh | sh
 ```
 
+Open a new terminal before running `rune` or `rx`. The installer changes the files read by new shells, not the environment of the shell that ran it.
+
 The installer installs into `$HOME/.rune` by default:
 
 - `$HOME/.rune/versions/<version>/` holds one version
