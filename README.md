@@ -4,6 +4,11 @@ rune is an installable Python compiler and runtime written in Rust. It runs ordi
 
 ```bash
 curl -fsSL https://runes-dev.github.io/rune/install.sh | sh
+```
+
+Open a new terminal, then run:
+
+```bash
 rune main.py
 ```
 
@@ -35,7 +40,7 @@ The source file stays valid Python and still runs with `python3 examples/fib.py`
 
 ## Install
 
-See [docs/install.md](docs/install.md). One shell command or one PowerShell command installs rune from the site. A release publishes archives for Linux x86_64, macOS x86_64 and arm64, and Windows x86_64, with a SHA256 file for each archive. The installers verify the archive checksum before extraction and add the binaries to `PATH` for new shells. Package manager manifests are generated from those checksums for winget, Scoop and Homebrew. `clang` must be on `PATH` because rune compiles generated LLVM IR at compile time.
+See [docs/install.md](docs/install.md). One shell command or one PowerShell command installs rune from the site. A release publishes archives for Linux x86_64, macOS x86_64 and arm64, and Windows x86_64, with a SHA256 file for each archive. The installers verify the archive checksum before extraction and add the binaries to `PATH` for new shells. Open a new terminal before using them. Package manager manifests are generated from those checksums for winget, Scoop and Homebrew. `clang` must be on `PATH` because rune compiles generated LLVM IR at compile time.
 
 ## Why
 
