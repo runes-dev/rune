@@ -27,12 +27,12 @@ The script clears the cache, builds the release binary, runs each workload three
 
 | Workload | Cold compile wall | Cache hit wall | Rune/fallback wall | CPython wall | `rustc -O` wall | Bridge | Parity |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| fib.py | 0.08 s | 0.03 s | 23.00 s (fallback) | 1.23 s | 0.02 s | n/a | ok |
-| plain.py | n/a | n/a | 0.01 s | 0.01 s | n/a | n/a | ok |
-| http-loopback.py | n/a | n/a | 0.04 s | 0.04 s | n/a | n/a | ok |
-| stream-scan.py | n/a | n/a | 0.53 s | 0.53 s | n/a | n/a | ok |
+| fib.py | 0.08 s | 0.03 s | 25.72 s (fallback) | 1.22 s | 0.02 s | n/a | ok |
+| plain.py | n/a | n/a | 0.00 s | 0.01 s | n/a | n/a | ok |
+| http-loopback.py | n/a | n/a | 0.05 s | 0.05 s | n/a | n/a | ok |
+| stream-scan.py | n/a | n/a | 0.54 s | 0.54 s | n/a | n/a | ok |
 
-The `rustc -O` number is limited by the 10 ms resolution of `/usr/bin/time`. The generated program is [benchmarks/fib.rs](fib.rs), the same recursive function in Rust.
+For `plain.py`, the rune column is the native compiled path (cache hit median; the first of the three runs includes compilation). For `http-loopback.py` and `stream-scan.py`, the rune column currently reflects the CPython fallback path because those workloads are outside the compiled subset. The `rustc -O` number is limited by the 10 ms resolution of `/usr/bin/time`.
 
 ## Parity
 
@@ -52,9 +52,9 @@ The runtime resource budgets are not implemented yet. The script reports them as
 
 ## Reading the numbers
 
-On this machine, a cache hit for `fib(35)` completes in 0.03 s wall time and CPython needs 1.23 s. The interpreter fallback is a correctness baseline, not a performance path: it needs 23.00 s. A cold start pays compilation and linking before the same run.
+On this machine, a cache hit for `fib(35)` completes in 0.03 s wall time and CPython needs 1.22 s. The interpreter fallback is a correctness baseline, not a performance path: it needs 25.72 s. A cold start pays compilation and linking before the same run.
 
-The plain, HTTP loopback and streaming scan workloads measure current rune wall time against CPython on the same pinned core. They are parity and baseline measurements, not speed claims over CPython.
+`plain.py` now compiles natively and runs in 0.00 s wall time on this measurement (10 ms resolution), against 0.01 s for CPython. `http-loopback.py` and `stream-scan.py` still fall back to CPython in the current subset, so their rune and CPython times are the same in this run.
 
 [Yidika](https://github.com/yidika-lab/yidika) publishes `fib(35)` at 0.034 s with LLVM ahead of time compilation on a Ryzen 5 4500U, against 0.036 s for `rustc -O`. Those figures come from the Yidika project and are quoted as attribution, not reproduced here. rune reports its own numbers with its own command and workload.
 
