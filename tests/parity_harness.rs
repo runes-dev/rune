@@ -110,10 +110,7 @@ fn parity_fib_workload() {
 }
 
 fn assert_native_compiles(source: &Path) {
-    let output = rune_bin()
-        .arg(source)
-        .output()
-        .expect("run rune native");
+    let output = rune_bin().arg(source).output().expect("run rune native");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains("compile:") && stderr.contains("cache:"),
