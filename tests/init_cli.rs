@@ -73,3 +73,16 @@ fn test_init_updates_existing_pyproject_preserving_unknown_sections() {
     assert!(config.contains("[tool.custom]\nvalue = \"keep\"\n"));
     assert!(config.contains("[tool.rune]"));
 }
+
+#[test]
+fn test_init_rejects_legacy_rune_toml() {
+    let directory = project("legacy-rune-toml");
+    std::fs::write(directory.join("rune.toml"), "name = \"demo\"\n").unwrap();
+    let output = run(&directory, &["demo"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("pyproject.toml"));
+    assert!(stderr.contains("[tool.rune]"));
+    assert!(!directory.join("main.py").exists());
+    assert!(!directory.join("pyproject.toml").exists());
+}
