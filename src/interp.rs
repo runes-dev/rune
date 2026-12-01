@@ -21,7 +21,11 @@ impl Value {
             Value::Int(value) => value.to_string(),
             Value::Str(value) => value.clone(),
             Value::List(items) => {
-                let inner = items.iter().map(Value::display).collect::<Vec<_>>().join(", ");
+                let inner = items
+                    .iter()
+                    .map(Value::display)
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 format!("[{inner}]")
             }
         }
