@@ -56,3 +56,20 @@ fn test_init_refuses_to_overwrite_an_existing_file() {
     );
     assert!(!directory.join("pyproject.toml").exists());
 }
+
+#[test]
+fn test_init_updates_existing_pyproject_preserving_unknown_sections() {
+    let directory = project("existing-pyproject");
+    let original =
+        "[project]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[tool.custom]\nvalue = \"keep\"\n";
+    std::fs::write(directory.join("pyproject.toml"), original).unwrap();
+    let output = run(&directory, &["demo"]);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let config = std::fs::read_to_string(directory.join("pyproject.toml")).unwrap();
+    assert!(config.contains("[tool.custom]\nvalue = \"keep\"\n"));
+    assert!(config.contains("[tool.rune]"));
+}
