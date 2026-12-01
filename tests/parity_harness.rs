@@ -40,10 +40,7 @@ fn normalize_rune_stderr(stderr: &[u8]) -> Vec<u8> {
 }
 
 fn run_rune_native(source: &Path) -> Observed {
-    let output = rune_bin()
-        .arg(source)
-        .output()
-        .expect("run rune native");
+    let output = rune_bin().arg(source).output().expect("run rune native");
     Observed {
         status: output.status.code().unwrap_or(-1),
         stdout: output.stdout,
@@ -78,17 +75,20 @@ fn run_bridge(source: &Path) -> Option<Observed> {
 
 fn assert_same(label: &str, source: &Path, left: &Observed, right: &Observed) {
     assert_eq!(
-        left.status, right.status,
+        left.status,
+        right.status,
         "{label} exit status differs for {}",
         source.display()
     );
     assert_eq!(
-        left.stdout, right.stdout,
+        left.stdout,
+        right.stdout,
         "{label} stdout differs for {}",
         source.display()
     );
     assert_eq!(
-        left.stderr, right.stderr,
+        left.stderr,
+        right.stderr,
         "{label} stderr differs for {}",
         source.display()
     );
@@ -109,12 +109,23 @@ fn parity_fib_workload() {
     assert_parity(&source);
 }
 
+fn assert_native_compiles(source: &Path) {
+    let output = rune_bin()
+        .arg(source)
+        .output()
+        .expect("run rune native");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("compile:") && stderr.contains("cache:"),
+        "expected native compilation markers for {}, stderr: {stderr}",
+        source.display()
+    );
+    assert_eq!(output.status.code().unwrap_or(-1), 0);
+}
+
 #[test]
 fn parity_plain_python_workload() {
-    let dir = std::env::temp_dir().join(format!(
-        "rune-parity-plain-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("rune-parity-plain-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let source = dir.join("plain.py");
@@ -124,6 +135,20 @@ fn parity_plain_python_workload() {
     )
     .unwrap();
     assert_parity(&source);
+}
+
+#[test]
+fn native_compiles_plain_python_workload() {
+    let dir = std::env::temp_dir().join(format!("rune-native-plain-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("plain.py");
+    std::fs::write(
+        &source,
+        "values = [1, 2, 3, 4, 5]\nprint(sum(values))\nprint('ok')\n",
+    )
+    .unwrap();
+    assert_native_compiles(&source);
 }
 
 fn write_workload(name: &str, content: &str) -> PathBuf {
