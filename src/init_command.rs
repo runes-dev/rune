@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub fn project_name(name: Option<String>, directory_name: &str) -> String {
     name.unwrap_or_else(|| directory_name.to_string())
@@ -23,29 +23,73 @@ pub fn pyproject(name: &str) -> String {
     )
 }
 
-fn files(name: &str) -> Vec<(&'static str, String)> {
-    vec![
-        ("main.py", main_source()),
-        ("pyproject.toml", pyproject(name)),
-    ]
+pub fn tool_rune_section() -> String {
+    "[tool.rune]\npython = \"3.12\"\ncompiler = \"0.2.0\"\n".to_string()
+}
+
+pub fn merge_tool_rune(existing: &str, _name: &str) -> String {
+    let section = tool_rune_section();
+    if let Some(start) = existing.find("[tool.rune]") {
+        let tail = &existing[start + "[tool.rune]".len()..];
+        let end = tail
+            .find("\n[")
+            .map(|i| start + "[tool.rune]".len() + i + 1);
+        match end {
+            Some(end_idx) => {
+                let mut out = String::new();
+                out.push_str(&existing[..start]);
+                out.push_str(&section);
+                if !section.ends_with('\n') {
+                    out.push('\n');
+                }
+                out.push_str(&existing[end_idx..]);
+                out
+            }
+            None => {
+                let mut out = String::new();
+                out.push_str(&existing[..start]);
+                out.push_str(&section);
+                if !out.ends_with('\n') {
+                    out.push('\n');
+                }
+                out
+            }
+        }
+    } else {
+        let mut out = existing.to_string();
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+        if !out.ends_with("\n\n") {
+            out.push('\n');
+        }
+        out.push_str(&section);
+        out
+    }
 }
 
 pub fn run(name: Option<String>) -> Result<(), String> {
     let directory = std::env::current_dir().map_err(|error| error.to_string())?;
     let project = project_name(name, &directory_name(&directory));
-    let paths: Vec<(PathBuf, String)> = files(&project)
-        .into_iter()
-        .map(|(file, content)| (directory.join(file), content))
-        .collect();
-    for (path, _) in &paths {
-        if path.exists() {
-            return Err(format!("rune init: {} already exists", path.display()));
-        }
+    let main_path = directory.join("main.py");
+    let pyproject_path = directory.join("pyproject.toml");
+
+    if main_path.exists() {
+        return Err(format!("rune init: {} already exists", main_path.display()));
     }
-    for (path, content) in paths {
-        std::fs::write(&path, content).map_err(|error| error.to_string())?;
-        println!("created {}", path.display());
-    }
+
+    let pyproject_content = if pyproject_path.exists() {
+        let existing =
+            std::fs::read_to_string(&pyproject_path).map_err(|error| error.to_string())?;
+        merge_tool_rune(&existing, &project)
+    } else {
+        pyproject(&project)
+    };
+
+    std::fs::write(&main_path, main_source()).map_err(|error| error.to_string())?;
+    println!("created {}", main_path.display());
+    std::fs::write(&pyproject_path, pyproject_content).map_err(|error| error.to_string())?;
+    println!("created {}", pyproject_path.display());
     Ok(())
 }
 
