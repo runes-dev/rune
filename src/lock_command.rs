@@ -6,13 +6,28 @@ with open(sys.argv[1], "rb") as handle:
     print(hashlib.sha256(handle.read()).hexdigest())
 "#;
 
-pub fn lock_text(compiler: &str, sha256: &str) -> String {
-    format!("version = 1\ncompiler = {compiler}\nsource = uv.lock\nsha256 = {sha256}\n")
+pub fn lock_text(compiler: &str, pyproject_sha256: &str, uv_lock_sha256: Option<&str>) -> String {
+    let mut text = format!(
+        "version = 1\ncompiler = {compiler}\nsource = pyproject.toml\nsha256 = {pyproject_sha256}\n"
+    );
+    if let Some(hash) = uv_lock_sha256 {
+        text.push_str(&format!("uv_lock_sha256 = {hash}\n"));
+    }
+    text
 }
 
 pub fn lock_hash(text: &str) -> Option<String> {
+    field(text, "sha256")
+}
+
+pub fn uv_lock_hash(text: &str) -> Option<String> {
+    field(text, "uv_lock_sha256")
+}
+
+fn field(text: &str, name: &str) -> Option<String> {
+    let prefix = format!("{name} = ");
     text.lines()
-        .find_map(|line| line.strip_prefix("sha256 = ").map(str::to_string))
+        .find_map(|line| line.strip_prefix(&prefix).map(str::to_string))
 }
 
 pub fn valid_hash(value: &str) -> bool {
@@ -45,9 +60,18 @@ pub fn verify() -> Result<(), String> {
     if !valid_hash(&expected) {
         return Err("rune.lock: invalid sha256".to_string());
     }
-    let actual = hash_file(Path::new("uv.lock"))?;
+    let actual = hash_file(Path::new("pyproject.toml"))?;
     if actual != expected {
-        return Err("rune.lock: uv.lock changed, run rune lock".to_string());
+        return Err("rune.lock: pyproject.toml changed, run rune lock".to_string());
+    }
+    if let Some(expected_uv) = uv_lock_hash(&text) {
+        if !valid_hash(&expected_uv) {
+            return Err("rune.lock: invalid uv_lock_sha256".to_string());
+        }
+        let actual_uv = hash_file(Path::new("uv.lock"))?;
+        if actual_uv != expected_uv {
+            return Err("rune.lock: uv.lock changed, run rune lock".to_string());
+        }
     }
     Ok(())
 }
@@ -66,9 +90,21 @@ pub fn run(check: bool) -> Result<(), String> {
         return Ok(());
     }
     crate::package_command::run("lock", &[])?;
-    let hash = hash_file(Path::new("uv.lock"))?;
-    std::fs::write("rune.lock", lock_text(env!("CARGO_PKG_VERSION"), &hash))
-        .map_err(|error| error.to_string())?;
+    let pyproject_hash = hash_file(Path::new("pyproject.toml"))?;
+    let uv_hash = if Path::new("uv.lock").exists() {
+        Some(hash_file(Path::new("uv.lock"))?)
+    } else {
+        None
+    };
+    std::fs::write(
+        "rune.lock",
+        lock_text(
+            env!("CARGO_PKG_VERSION"),
+            &pyproject_hash,
+            uv_hash.as_deref(),
+        ),
+    )
+    .map_err(|error| error.to_string())?;
     println!("created rune.lock");
     Ok(())
 }
@@ -81,8 +117,8 @@ mod tests {
     fn test_lock_text_records_the_compiler_and_hash() {
         let hash = "a".repeat(64);
         assert_eq!(
-            lock_text("0.1.0", &hash),
-            format!("version = 1\ncompiler = 0.1.0\nsource = uv.lock\nsha256 = {hash}\n")
+            lock_text("0.1.0", &hash, None),
+            format!("version = 1\ncompiler = 0.1.0\nsource = pyproject.toml\nsha256 = {hash}\n")
         );
     }
 
