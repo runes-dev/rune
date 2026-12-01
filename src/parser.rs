@@ -64,6 +64,22 @@ impl Parser {
                 self.end_statement()?;
                 Ok(Stmt::Return(value))
             }
+            Token::Name(_) => {
+                if self.tokens.get(self.position + 1) == Some(&Token::Eq) {
+                    let Token::Name(name) = self.peek().clone() else {
+                        unreachable!();
+                    };
+                    self.advance();
+                    self.advance();
+                    let value = self.expression()?;
+                    self.end_statement()?;
+                    Ok(Stmt::Assign { name, value })
+                } else {
+                    let value = self.expression()?;
+                    self.end_statement()?;
+                    Ok(Stmt::Expr(value))
+                }
+            }
             _ => {
                 let value = self.expression()?;
                 self.end_statement()?;
@@ -146,6 +162,10 @@ impl Parser {
                 self.advance();
                 Ok(ast::int(value))
             }
+            Token::String(value) => {
+                self.advance();
+                Ok(Expr::String(value))
+            }
             Token::Name(value) => {
                 self.advance();
                 if self.peek() == &Token::LParen {
@@ -161,6 +181,25 @@ impl Parser {
                 let value = self.expression()?;
                 self.expect(&Token::RParen)?;
                 Ok(value)
+            }
+            Token::LBracket => {
+                self.advance();
+                let mut items = Vec::new();
+                if self.peek() != &Token::RBracket {
+                    loop {
+                        items.push(self.expression()?);
+                        if self.peek() == &Token::Comma {
+                            self.advance();
+                            if self.peek() == &Token::RBracket {
+                                break;
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                self.expect(&Token::RBracket)?;
+                Ok(Expr::List(items))
             }
             other => Err(format!("expected expression, found {other:?}")),
         }
