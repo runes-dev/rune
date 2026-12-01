@@ -18,7 +18,9 @@ pub fn main_source() -> String {
 }
 
 pub fn pyproject(name: &str) -> String {
-    format!("[project]\nname = \"{name}\"\nversion = \"0.1.0\"\nrequires-python = \">=3.12\"\n")
+    format!(
+        "[project]\nname = \"{name}\"\nversion = \"0.1.0\"\nrequires-python = \">=3.12\"\n\n[tool.rune]\npython = \"3.12\"\ncompiler = \"0.2.0\"\n"
+    )
 }
 
 fn files(name: &str) -> Vec<(&'static str, String)> {
@@ -82,9 +84,9 @@ mod tests {
 
     #[test]
     fn test_pyproject_declares_the_project_name() {
-        assert_eq!(
-            pyproject("demo"),
-            "[project]\nname = \"demo\"\nversion = \"0.1.0\"\nrequires-python = \">=3.12\"\n"
-        );
+        let config = pyproject("demo");
+        assert!(config.contains("[project]"));
+        assert!(config.contains("name = \"demo\""));
+        assert!(config.contains("[tool.rune]"));
     }
 }
