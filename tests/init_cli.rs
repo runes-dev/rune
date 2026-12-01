@@ -31,6 +31,7 @@ fn test_init_creates_the_project_files() {
     assert!(main.contains("print(fib(10))"));
     let config = std::fs::read_to_string(directory.join("pyproject.toml")).unwrap();
     assert!(config.contains("name = \"demo\""));
+    assert!(config.contains("[tool.rune]"));
 }
 
 #[test]
