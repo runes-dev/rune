@@ -82,6 +82,20 @@ fn test_lock_check_rejects_a_tampered_lock() {
 }
 
 #[test]
+fn test_lock_check_rejects_a_changed_pyproject() {
+    let directory = project("pyproject-changed");
+    let uv = stub_uv(&directory);
+    assert!(run(&directory, &uv, &["lock"]).status.success());
+    std::fs::write(
+        directory.join("pyproject.toml"),
+        "[project]\nname = \"changed\"\n",
+    )
+    .unwrap();
+    let output = run(&directory, &uv, &["lock", "--check"]);
+    assert!(!output.status.success());
+}
+
+#[test]
 fn test_lock_check_requires_a_lock_file() {
     let directory = project("nolock");
     let uv = stub_uv(&directory);
