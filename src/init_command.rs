@@ -70,6 +70,13 @@ pub fn merge_tool_rune(existing: &str, _name: &str) -> String {
 
 pub fn run(name: Option<String>) -> Result<(), String> {
     let directory = std::env::current_dir().map_err(|error| error.to_string())?;
+    let legacy = directory.join("rune.toml");
+    if legacy.exists() {
+        return Err(
+            "rune init: legacy rune.toml is not supported; use [tool.rune] in pyproject.toml"
+                .to_string(),
+        );
+    }
     let project = project_name(name, &directory_name(&directory));
     let main_path = directory.join("main.py");
     let pyproject_path = directory.join("pyproject.toml");
