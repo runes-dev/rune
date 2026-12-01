@@ -16,7 +16,7 @@ fn rune_bin() -> Command {
 }
 
 fn python_bin() -> String {
-    std::env::var("RUNE_PYTHON").unwrap_or_else(|_| "python3".to_string())
+    rune::test_command::interpreter(std::env::var("RUNE_PYTHON").ok())
 }
 
 fn normalize_rune_stderr(stderr: &[u8]) -> Vec<u8> {
