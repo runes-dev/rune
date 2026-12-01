@@ -1,12 +1,12 @@
 # First vertical slice: fib(35)
 
-This page reports the first rune measurement. The workload is the recursive `fib(35)` in [examples/fib.py](../examples/fib.py), which prints `9227465`. Compile time, cache lookup time and run time are separate numbers. No number here is a comparison claim without the command that produced it.
+This page reports rune measurements. The main workload is the recursive `fib(35)` in [examples/fib.py](../examples/fib.py), which prints `9227465`. Compile time, cache lookup time and run time are separate numbers. No number here is a comparison claim without the command that produced it.
 
 ## Machine and toolchain
 
 | Item | Value |
 | --- | --- |
-| Date | 2026-11-29 |
+| Date | 2026-12-01 |
 | CPU | AMD Ryzen 5 4500U with Radeon Graphics |
 | Logical CPUs | 6 |
 | System | Linux 7.0.0-44-generic x86_64 |
@@ -21,29 +21,40 @@ This page reports the first rune measurement. The workload is the recursive `fib
 ./benchmarks/run.sh
 ```
 
-The script clears the cache, builds the release binary, runs the cold compile, runs the cache hit, runs the interpreter fallback, times CPython, builds the Rust reference with `rustc -O`, times it, and compares the compiled and fallback output.
+The script clears the cache, builds the release binary, runs each workload three times, prints the median, and compares compiled and CPython output. Machine metadata and resource budget placeholders are printed by the script.
 
-## Three consecutive runs
+## Runs (2026-12-01, 3 runs, median)
 
-| Path | Run 1 | Run 2 | Run 3 | Median |
-| --- | --- | --- | --- | --- |
-| rune cold compile, including clang | 50.649 ms | 49.085 ms | 51.493 ms | 50.649 ms |
-| rune cache hit lookup | 0.008 ms | 0.008 ms | 0.015 ms | 0.008 ms |
-| rune native run after cold compile | 27.189 ms | 27.776 ms | 28.227 ms | 27.776 ms |
-| rune native run after cache hit | 28.357 ms | 27.642 ms | 28.204 ms | 28.204 ms |
-| rune interpreter fallback | 23.273 s | 23.632 s | 23.821 s | 23.632 s |
-| CPython 3.14.4 | 1.18 s | 1.20 s | 1.21 s | 1.20 s |
-| `rustc -O` reference | 0.02 s | 0.02 s | 0.02 s | 0.02 s |
+| Workload | Cold compile wall | Cache hit wall | Rune/fallback wall | CPython wall | `rustc -O` wall | Bridge | Parity |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| fib.py | 0.08 s | 0.03 s | 23.00 s (fallback) | 1.23 s | 0.02 s | n/a | ok |
+| plain.py | n/a | n/a | 0.01 s | 0.01 s | n/a | n/a | ok |
+| http-loopback.py | n/a | n/a | 0.04 s | 0.04 s | n/a | n/a | ok |
+| stream-scan.py | n/a | n/a | 0.53 s | 0.53 s | n/a | n/a | ok |
 
 The `rustc -O` number is limited by the 10 ms resolution of `/usr/bin/time`. The generated program is [benchmarks/fib.rs](fib.rs), the same recursive function in Rust.
 
 ## Parity
 
-The script compares stdout from the native binary and from `--fallback`. All three runs printed `9227465` on both paths and exited with status 0. The Rust unit suite also checks `fib(20)` through the same parser and interpreter and checks that the generated IR contains the function definition, the printf call and the conditional branch.
+The script compares stdout from the native binary and CPython for each workload. For fib, it also compares the interpreter fallback. The 2026-12-01 run reported parity ok for all four workloads.
+
+The parity harness in `tests/parity_harness.rs` compares stdout, normalized stderr and exit status byte for byte across four workloads: `examples/fib.py`, plain Python without annotations, an HTTP loopback response and a large streaming scan. The bridge path is optional through `RUNE_BRIDGE` until #98 lands.
+
+## Resource budgets (#121)
+
+The runtime resource budgets are not implemented yet. The script reports them as `n/a` until #121 lands:
+
+- cpu_workers: n/a
+- suspended_task_memory: n/a
+- queue_depth: n/a
+- gpu_context_creation_delay: n/a
+- gpu_memory_headroom: n/a
 
 ## Reading the numbers
 
-The native binary runs `fib(35)` in about 28 ms. CPython needs about 1.20 s on the same core. The fallback is a correctness baseline, not a performance path: it evaluates the AST in Rust without optimization and needs about 23.6 s. A cold start pays about 50 ms for parsing and clang. A cache hit skips that step and costs about 0.008 ms before execution.
+On this machine, a cache hit for `fib(35)` completes in 0.03 s wall time and CPython needs 1.23 s. The interpreter fallback is a correctness baseline, not a performance path: it needs 23.00 s. A cold start pays compilation and linking before the same run.
+
+The plain, HTTP loopback and streaming scan workloads measure current rune wall time against CPython on the same pinned core. They are parity and baseline measurements, not speed claims over CPython.
 
 [Yidika](https://github.com/yidika-lab/yidika) publishes `fib(35)` at 0.034 s with LLVM ahead of time compilation on a Ryzen 5 4500U, against 0.036 s for `rustc -O`. Those figures come from the Yidika project and are quoted as attribution, not reproduced here. rune reports its own numbers with its own command and workload.
 
@@ -53,3 +64,4 @@ The native binary runs `fib(35)` in about 28 ms. CPython needs about 1.20 s on t
 - memory use and binary size
 - the template syntax and neutral IR, tracked in issues #1 and #3
 - watch mode, packaging and server runtime
+- resource budget thresholds from #121, measured before publication
