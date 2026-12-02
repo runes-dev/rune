@@ -35,6 +35,8 @@ fn uv_project_environment() -> String {
 }
 
 pub fn run(command: &str, values: &[String]) -> Result<(), String> {
+    crate::init_command::reject_legacy_rune_toml(std::path::Path::new("."))
+        .map_err(|e| format!("rune {command}: {e}"))?;
     if command == "sync" {
         crate::lock_command::verify_if_present()?;
     }
