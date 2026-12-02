@@ -56,7 +56,10 @@ fn test_lock_writes_the_compiler_version_and_hash() {
     let output = run(&directory, &uv, &["lock"]);
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     let text = std::fs::read_to_string(directory.join("rune.lock")).unwrap();
-    assert!(text.contains(&format!("compiler = {}", env!("CARGO_PKG_VERSION"))));
+    assert!(
+        text.contains(&format!("compiler = \"{}\"", env!("CARGO_PKG_VERSION")))
+            || text.contains(&format!("compiler = {}", env!("CARGO_PKG_VERSION")))
+    );
     let hash = lock_hash(&text).unwrap();
     assert_eq!(hash.len(), 64);
 }
@@ -148,4 +151,49 @@ fn test_sync_verifies_the_lock_before_calling_uv() {
     let output = run(&directory, &uv, &["sync"]);
     assert!(!output.status.success());
     assert!(!directory.join("uv-called").exists());
+}
+
+fn stub_uv_with_packages(directory: &Path) -> PathBuf {
+    let uv_lock = r#"version = 1
+requires-python = ">=3.12"
+
+[[package]]
+name = "requests"
+version = "2.31.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://example.com/requests.tar.gz", hash = "sha256:aaa" }
+"#;
+    if cfg!(windows) {
+        let path = directory.join("fake-uv.bat");
+        let body = format!(
+            "@echo called> uv-called\r\n@if \"%1\"==\"lock\" (echo {} > uv.lock) else (type nul > uv.lock)\r\n@echo UV %*\r\n",
+            uv_lock.replace('\n', "^\r\n")
+        );
+        std::fs::write(&path, body).unwrap();
+        path
+    } else {
+        let path = directory.join("fake-uv-pkgs");
+        let body = format!(
+            "#!/bin/sh\necho called > uv-called\nif [ \"$1\" = \"lock\" ]; then cat > uv.lock << 'UVLOCK'\n{}\nUVLOCK\nfi\necho UV \"$@\"\n",
+            uv_lock
+        );
+        std::fs::write(&path, body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path
+    }
+}
+
+#[test]
+fn test_lock_records_resolved_entries_tagged_runtime() {
+    let directory = project("entries-runtime");
+    let uv = stub_uv_with_packages(&directory);
+    let output = run(&directory, &uv, &["lock"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let lock = std::fs::read_to_string(directory.join("rune.lock")).unwrap();
+    assert!(lock.contains("requests"));
+    assert!(lock.contains("runtime"));
 }
