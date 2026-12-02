@@ -58,7 +58,11 @@ fn test_rx_uses_pinned_tool_version() {
         .current_dir(&directory)
         .output()
         .unwrap();
-    assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("nexy==0.1.0") || stdout.contains("nexy@0.1.0"));
 }
