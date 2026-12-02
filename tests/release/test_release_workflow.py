@@ -45,6 +45,9 @@ class ReleaseWorkflowTest(unittest.TestCase):
     def test_creates_a_github_release(self) -> None:
         self.assertIn("softprops/action-gh-release", self.text)
 
+    def test_does_not_duplicate_sha256_globs(self) -> None:
+        self.assertNotIn("dist/*.deb.sha256", self.text)
+
 
 if __name__ == "__main__":
     unittest.main()
