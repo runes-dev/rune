@@ -5,7 +5,7 @@ use crate::{
 use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, ExitCode};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[derive(Debug, PartialEq)]
 enum Command {
@@ -19,6 +19,7 @@ enum Command {
     Search(String),
     Serve(ServeOptions),
     Venv(VenvAction),
+    Help,
 }
 
 #[derive(Debug, PartialEq)]
@@ -91,6 +92,10 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<ExitCode, String> {
         Command::Venv(VenvAction::Create) => ok(create_venv()),
         Command::Venv(VenvAction::Active(shell)) => ok(activate(shell)),
         Command::Venv(VenvAction::Desactive(shell)) => ok(desactivate(shell)),
+        Command::Help => {
+            println!("{}", usage());
+            Ok(ExitCode::SUCCESS)
+        }
     }
 }
 
@@ -146,8 +151,11 @@ fn ok(result: Result<(), String>) -> Result<ExitCode, String> {
 
 fn parse(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let arguments: Vec<String> = args.collect();
-    let first = arguments.first().ok_or_else(usage)?;
+    let Some(first) = arguments.first() else {
+        return Ok(Command::Help);
+    };
     match first.as_str() {
+        "help" | "--help" | "-h" => Ok(Command::Help),
         "run" => parse_run(arguments.into_iter().skip(1).collect()),
         "init" => parse_init(arguments.into_iter().skip(1)),
         "add" => parse_package("add", arguments.into_iter().skip(1), true),
@@ -327,6 +335,7 @@ fn parse_run(args: Vec<String>) -> Result<Command, String> {
     let mut watch = false;
     for argument in args {
         match argument.as_str() {
+            "--help" | "-h" => return Ok(Command::Help),
             "--fallback" => fallback = true,
             "--no-cache" => no_cache = true,
             "--emit-ir" => emit_ir = true,
@@ -346,7 +355,28 @@ fn parse_run(args: Vec<String>) -> Result<Command, String> {
 }
 
 fn usage() -> String {
-    "usage: rune <file.py> [--watch|--fallback|--no-cache|--emit-ir] | rune run <file.py> | rune init [name] | rune test [directory] | rune check [--strict] [path...] | rune format [--check] [path...] | rune add|remove <package> | rune lock [--check] | rune search <query> | rune serve <file.py> [--host h] [--port p] [--watch] [--fallback] | rune sync|publish [args...] | rune venv [--active|--desactive] [--shell name]".to_string()
+    [
+        "rune - ahead of time Python compiler and runtime",
+        "",
+        "Usage:",
+        "  rune <file.py> [--watch|--fallback|--no-cache|--emit-ir]",
+        "  rune run <file.py> [--watch|--fallback|--no-cache|--emit-ir]",
+        "  rune init [name]",
+        "  rune test [directory]",
+        "  rune check [--strict] [path...]",
+        "  rune format [--check] [path...]",
+        "  rune add [--dev|--group <name>] <package>",
+        "  rune remove <package>",
+        "  rune lock [--check]",
+        "  rune sync [args...]",
+        "  rune search <query>",
+        "  rune serve <file.py> [--host h] [--port p] [--watch] [--fallback]",
+        "  rune publish [args...]",
+        "  rune venv [--active|--desactive] [--shell name]",
+        "",
+        "Run 'rune <command> --help' for command details (not yet available for all commands).",
+    ]
+    .join("\n")
 }
 
 const POLL: Duration = Duration::from_millis(50);
@@ -450,12 +480,25 @@ fn create_venv() -> Result<(), String> {
     let root = std::env::current_dir().map_err(|error| error.to_string())?;
     venv::create(&root)?;
     println!("created {}", venv::ENV_NAME);
+    let directory = venv::environment_dir(&root);
     if ask_to_activate()? {
         let shell = venv::shell_from_environment(std::env::var("SHELL").ok().as_deref());
-        let directory = venv::environment_dir(&root);
         println!("{}", venv::activation(shell, &directory));
+    } else {
+        println!("{}", activation_hint(&directory));
     }
     Ok(())
+}
+
+fn activation_hint(directory: &Path) -> String {
+    if cfg!(windows) {
+        format!(
+            "To activate: {}\\Scripts\\Activate.ps1",
+            directory.display()
+        )
+    } else {
+        format!("To activate: source {}/bin/activate", directory.display())
+    }
 }
 
 fn ask_to_activate() -> Result<bool, String> {
@@ -509,13 +552,11 @@ fn fallback(path: &PathBuf, source: &str) -> Result<ExitCode, String> {
         Ok(items) => items,
         Err(_) => return run_with_cpython(path),
     };
-    let start = Instant::now();
     let mut interpreter = interp::Interpreter::default();
     let lines = match interpreter.run(&items) {
         Ok(lines) => lines,
         Err(_) => return run_with_cpython(path),
     };
-    eprintln!("fallback: {}", elapsed(start));
     for line in lines {
         println!("{line}");
     }
@@ -523,18 +564,13 @@ fn fallback(path: &PathBuf, source: &str) -> Result<ExitCode, String> {
 }
 
 fn compiled(options: &RunOptions, source: &str) -> Result<ExitCode, String> {
-    let start = Instant::now();
     let build = match cache::build(source, &cache::user_cache_dir(), options.no_cache) {
         Ok(build) => build,
         Err(_) => return run_with_cpython(&options.path),
     };
-    eprintln!("compile: {}", elapsed(start));
-    eprintln!("cache: {}", if build.from_cache { "hit" } else { "miss" });
-    let start = Instant::now();
     let status = ProcessCommand::new(&build.binary)
         .status()
         .map_err(|error| error.to_string())?;
-    eprintln!("run: {}", elapsed(start));
     Ok(exit_code_from_status(status))
 }
 
@@ -554,10 +590,6 @@ fn exit_code_from_status(status: std::process::ExitStatus) -> ExitCode {
     let code = status.code().unwrap_or(1);
     let code = u8::try_from(code).unwrap_or(1);
     ExitCode::from(code)
-}
-
-fn elapsed(start: Instant) -> String {
-    format!("{:.3} ms", start.elapsed().as_secs_f64() * 1000.0)
 }
 
 #[cfg(test)]
@@ -652,8 +684,20 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_run_requires_a_source_path() {
-        assert!(command(&[]).is_err());
+    fn test_parse_no_args_returns_help() {
+        assert_eq!(command(&[]), Ok(Command::Help));
+    }
+
+    #[test]
+    fn test_parse_help_flags_return_help() {
+        assert_eq!(command(&["--help"]), Ok(Command::Help));
+        assert_eq!(command(&["-h"]), Ok(Command::Help));
+        assert_eq!(command(&["help"]), Ok(Command::Help));
+    }
+
+    #[test]
+    fn test_parse_run_without_source_path_fails() {
+        assert!(command(&["run"]).is_err());
     }
 
     #[test]
