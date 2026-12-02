@@ -122,11 +122,11 @@ class InstallShTest(unittest.TestCase):
         content = (self.home / ".profile").read_text(encoding="utf-8")
         self.assertEqual(content.count(line), 1)
 
-    def test_install_tells_the_user_to_open_a_new_terminal(self) -> None:
+    def test_install_prints_the_activation_command(self) -> None:
         digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
         self.write_checksum(digest)
         result = subprocess.run([str(INSTALLER)], env=self.environment(), capture_output=True, text=True, check=True)
-        self.assertIn("Open a new terminal to use rune and rx", result.stdout)
+        self.assertIn(f'source "{self.install / "env"}"', result.stdout)
 
 
 if __name__ == "__main__":
