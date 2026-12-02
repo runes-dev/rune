@@ -4,9 +4,29 @@ pub fn uv(override_value: Option<String>) -> String {
     override_value.unwrap_or_else(|| "uv".to_string())
 }
 
+pub fn translate_add_args(values: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(values.len() + 1);
+    let mut i = 0;
+    while i < values.len() {
+        if values[i] == "--dev" {
+            out.push("--group".to_string());
+            out.push("dev".to_string());
+        } else {
+            out.push(values[i].clone());
+        }
+        i += 1;
+    }
+    out
+}
+
 pub fn arguments(command: &str, values: &[String]) -> Vec<String> {
     let mut arguments = vec![command.to_string()];
-    arguments.extend(values.iter().cloned());
+    let effective = if command == "add" {
+        translate_add_args(values)
+    } else {
+        values.to_vec()
+    };
+    arguments.extend(effective);
     arguments
 }
 
