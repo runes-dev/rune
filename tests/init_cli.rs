@@ -86,3 +86,36 @@ fn test_init_rejects_legacy_rune_toml() {
     assert!(!directory.join("main.py").exists());
     assert!(!directory.join("pyproject.toml").exists());
 }
+
+#[test]
+fn test_init_preserves_unknown_sections_byte_for_byte_outside_tool_rune() {
+    let directory = project("byte-for-byte");
+    let original = b"[project]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[tool.custom]\nvalue = \"keep\"\n\n[tool.other]\nlist = [1, 2, 3]\n";
+    std::fs::write(directory.join("pyproject.toml"), original).unwrap();
+    let output = run(&directory, &["demo"]);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let updated = std::fs::read(directory.join("pyproject.toml")).unwrap();
+    let updated_text = String::from_utf8(updated.clone()).unwrap();
+    assert!(updated_text.contains("[tool.rune]"));
+    let original_text = String::from_utf8(original.to_vec()).unwrap();
+    let without_rune = remove_tool_rune_section(&updated_text);
+    let without_rune_original = remove_tool_rune_section(&original_text);
+    assert_eq!(without_rune_original, without_rune);
+}
+
+fn remove_tool_rune_section(text: &str) -> String {
+    if let Some(start) = text.find("[tool.rune]") {
+        let tail = &text[start + "[tool.rune]".len()..];
+        let end = tail.find("\n[").map(|i| start + "[tool.rune]".len() + i + 1);
+        match end {
+            Some(end_idx) => format!("{}{}", &text[..start], &text[end_idx..]),
+            None => text[..start].to_string(),
+        }
+    } else {
+        text.to_string()
+    }
+}
