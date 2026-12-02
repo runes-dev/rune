@@ -59,7 +59,7 @@ class SiteTest(unittest.TestCase):
         self.assertIn(command, self.text("index.html"))
 
     def test_shell_installer_is_published(self) -> None:
-        self.assertIn("Added $bin_dir to PATH for new shells", (self.output / "install.sh").read_text(encoding="utf-8"))
+        self.assertIn("New shells will pick it up automatically.", (self.output / "install.sh").read_text(encoding="utf-8"))
 
     def test_powershell_installer_is_published(self) -> None:
         self.assertIn("SetEnvironmentVariable", (self.output / "install.ps1").read_text(encoding="utf-8"))
