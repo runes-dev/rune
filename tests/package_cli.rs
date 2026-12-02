@@ -131,3 +131,12 @@ fn test_sync_uses_at_rune_project_environment() {
     let value = env_line.trim_start_matches("UV_ENV=");
     assert!(value.ends_with("@rune") || value == "@rune");
 }
+
+#[test]
+fn test_sync_dev_forwards_flag_to_uv() {
+    let directory = project("sync-dev");
+    let uv = passing_uv(&directory);
+    let output = run(&directory, &uv, &["sync", "--dev"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("UV sync --dev"));
+}
