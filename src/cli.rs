@@ -20,6 +20,7 @@ enum Command {
     Serve(ServeOptions),
     Venv(VenvAction),
     Help,
+    Version,
 }
 
 #[derive(Debug, PartialEq)]
@@ -96,6 +97,10 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<ExitCode, String> {
             println!("{}", usage());
             Ok(ExitCode::SUCCESS)
         }
+        Command::Version => {
+            println!("rune {}", env!("CARGO_PKG_VERSION"));
+            Ok(ExitCode::SUCCESS)
+        }
     }
 }
 
@@ -156,6 +161,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Command, String> {
     };
     match first.as_str() {
         "help" | "--help" | "-h" => Ok(Command::Help),
+        "version" | "--version" | "-V" => Ok(Command::Version),
         "run" => parse_run(arguments.into_iter().skip(1).collect()),
         "init" => parse_init(arguments.into_iter().skip(1)),
         "add" => parse_package("add", arguments.into_iter().skip(1), true),
@@ -336,6 +342,7 @@ fn parse_run(args: Vec<String>) -> Result<Command, String> {
     for argument in args {
         match argument.as_str() {
             "--help" | "-h" => return Ok(Command::Help),
+            "--version" | "-V" => return Ok(Command::Version),
             "--fallback" => fallback = true,
             "--no-cache" => no_cache = true,
             "--emit-ir" => emit_ir = true,
@@ -361,6 +368,7 @@ fn usage() -> String {
         "Usage:",
         "  rune <file.py> [--watch|--fallback|--no-cache|--emit-ir]",
         "  rune run <file.py> [--watch|--fallback|--no-cache|--emit-ir]",
+        "  rune --version",
         "  rune init [name]",
         "  rune test [directory]",
         "  rune check [--strict] [path...]",
@@ -693,6 +701,13 @@ mod tests {
         assert_eq!(command(&["--help"]), Ok(Command::Help));
         assert_eq!(command(&["-h"]), Ok(Command::Help));
         assert_eq!(command(&["help"]), Ok(Command::Help));
+    }
+
+    #[test]
+    fn test_parse_version_flags_return_version() {
+        assert_eq!(command(&["--version"]), Ok(Command::Version));
+        assert_eq!(command(&["-V"]), Ok(Command::Version));
+        assert_eq!(command(&["version"]), Ok(Command::Version));
     }
 
     #[test]
