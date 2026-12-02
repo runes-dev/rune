@@ -4,7 +4,7 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const VERSION: &str = "rune-0.2.0";
+const VERSION: &str = "rune-0.2.1";
 
 pub struct Build {
     pub binary: PathBuf,

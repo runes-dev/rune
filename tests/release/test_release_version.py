@@ -10,7 +10,7 @@ POWERSHELL_INSTALLER = ROOT / "scripts" / "install.ps1"
 README = ROOT / "README.md"
 INSTALL = ROOT / "docs" / "install.md"
 PACKAGES = ROOT / "docs" / "packages.md"
-EXPECTED_VERSION = "0.2.0"
+EXPECTED_VERSION = "0.2.1"
 
 
 def cargo_version() -> str:

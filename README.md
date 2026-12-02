@@ -1,6 +1,6 @@
 # rune
 
-rune is an installable Python compiler and runtime written in Rust. It runs ordinary `.py` files today: supported code is compiled ahead of time through LLVM and cached, and code outside the supported subset is handed to the current Python interpreter. Version 0.2.0 publishes verified archives and installers for Linux x86_64, macOS x86_64, macOS arm64 and Windows x86_64.
+rune is an installable Python compiler and runtime written in Rust. It runs ordinary `.py` files today: supported code is compiled ahead of time through LLVM and cached, and code outside the supported subset is handed to the current Python interpreter. Version 0.2.1 publishes verified archives and installers for Linux x86_64, macOS x86_64, macOS arm64 and Windows x86_64.
 
 ```bash
 curl -fsSL https://runes-dev.github.io/rune/install.sh | sh
