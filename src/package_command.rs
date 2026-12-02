@@ -30,6 +30,10 @@ pub fn arguments(command: &str, values: &[String]) -> Vec<String> {
     arguments
 }
 
+fn uv_project_environment() -> String {
+    std::env::var("UV_PROJECT_ENVIRONMENT").unwrap_or_else(|_| crate::venv::ENV_NAME.to_string())
+}
+
 pub fn run(command: &str, values: &[String]) -> Result<(), String> {
     if command == "sync" {
         crate::lock_command::verify_if_present()?;
@@ -37,6 +41,7 @@ pub fn run(command: &str, values: &[String]) -> Result<(), String> {
     let uv = uv(std::env::var("RUNE_UV").ok());
     let status = ProcessCommand::new(uv)
         .args(arguments(command, values))
+        .env("UV_PROJECT_ENVIRONMENT", uv_project_environment())
         .status()
         .map_err(|error| format!("rune {command}: {error}, install uv or set RUNE_UV"))?;
     if status.success() {
