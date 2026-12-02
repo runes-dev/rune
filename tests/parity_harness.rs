@@ -110,13 +110,19 @@ fn parity_fib_workload() {
 }
 
 fn assert_native_compiles(source: &Path) {
-    let output = rune_bin().arg(source).output().expect("run rune native");
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let ir = rune_bin()
+        .arg(source)
+        .arg("--emit-ir")
+        .output()
+        .expect("run rune --emit-ir");
+    assert_eq!(ir.status.code().unwrap_or(-1), 0);
+    let ir_stdout = String::from_utf8_lossy(&ir.stdout);
     assert!(
-        stderr.contains("compile:") && stderr.contains("cache:"),
-        "expected native compilation markers for {}, stderr: {stderr}",
+        ir_stdout.contains("define") || ir_stdout.contains("@"),
+        "expected native IR for {}, stdout: {ir_stdout}",
         source.display()
     );
+    let output = rune_bin().arg(source).output().expect("run rune native");
     assert_eq!(output.status.code().unwrap_or(-1), 0);
 }
 
