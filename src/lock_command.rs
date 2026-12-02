@@ -122,6 +122,27 @@ fn group_kind(name: &str) -> &str {
     }
 }
 
+fn transitive_closure(
+    roots: &[String],
+    graph: &std::collections::HashMap<String, Vec<String>>,
+) -> std::collections::HashSet<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut stack: Vec<String> = roots.to_vec();
+    while let Some(name) = stack.pop() {
+        if !seen.insert(name.clone()) {
+            continue;
+        }
+        if let Some(deps) = graph.get(&name) {
+            for dep in deps {
+                if !seen.contains(dep) {
+                    stack.push(dep.clone());
+                }
+            }
+        }
+    }
+    seen
+}
+
 pub fn entries_from_uv_lock(uv_lock_text: &str, pyproject_text: &str) -> Vec<LockEntry> {
     let uv_doc: toml_edit::DocumentMut = match uv_lock_text.parse() {
         Ok(d) => d,
@@ -165,7 +186,9 @@ pub fn entries_from_uv_lock(uv_lock_text: &str, pyproject_text: &str) -> Vec<Loc
         }
     }
 
-    let mut entries = Vec::new();
+    let mut dep_graph: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    let mut pkg_info: Vec<(String, String, String)> = Vec::new();
     if let Some(packages) = uv_doc.get("package").and_then(|p| p.as_array_of_tables()) {
         for pkg in packages.iter() {
             let name = pkg
@@ -180,22 +203,48 @@ pub fn entries_from_uv_lock(uv_lock_text: &str, pyproject_text: &str) -> Vec<Loc
                 .to_string();
             let hash = package_hash(pkg);
             let lower = name.to_ascii_lowercase();
-            let kind = if runtime.iter().any(|n| n == &lower) {
-                "runtime"
-            } else if build.iter().any(|n| n == &lower) {
-                "build"
-            } else if dev.iter().any(|n| n == &lower) {
-                "dev"
-            } else {
-                "runtime"
-            };
-            entries.push(LockEntry {
-                name,
-                version,
-                hash,
-                kind: kind.to_string(),
-            });
+            let deps = pkg
+                .get("dependencies")
+                .and_then(|d| d.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| {
+                            v.as_inline_table()
+                                .and_then(|t| t.get("name"))
+                                .and_then(|n| n.as_str())
+                                .or_else(|| v.as_str())
+                        })
+                        .map(|n| n.to_ascii_lowercase())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            dep_graph.insert(lower.clone(), deps);
+            pkg_info.push((name, version, hash));
         }
+    }
+
+    let runtime_set = transitive_closure(&runtime, &dep_graph);
+    let build_set = transitive_closure(&build, &dep_graph);
+    let dev_set = transitive_closure(&dev, &dep_graph);
+
+    let mut entries = Vec::new();
+    for (name, version, hash) in pkg_info {
+        let lower = name.to_ascii_lowercase();
+        let kind = if runtime_set.contains(&lower) {
+            "runtime"
+        } else if build_set.contains(&lower) {
+            "build"
+        } else if dev_set.contains(&lower) {
+            "dev"
+        } else {
+            "runtime"
+        };
+        entries.push(LockEntry {
+            name,
+            version,
+            hash,
+            kind: kind.to_string(),
+        });
     }
     entries
 }
@@ -308,5 +357,24 @@ mod tests {
     #[test]
     fn test_hash_file_rejects_a_missing_source() {
         assert!(hash_file(Path::new("no-such-uv.lock")).is_err());
+    }
+
+    #[test]
+    fn test_entries_classify_transitive_dependencies() {
+        let pyproject = "[project]\nname = \"demo\"\ndependencies = [\"requests>=2\"]\n\n[dependency-groups]\ndev = [\"pytest>=8\"]\n";
+        let uv_lock = "version = 1\n\n[[package]]\nname = \"requests\"\nversion = \"2.31.0\"\nsdist = { url = \"https://x\", hash = \"sha256:aaa\" }\ndependencies = [{ name = \"urllib3\" }]\n\n[[package]]\nname = \"urllib3\"\nversion = \"2.0.0\"\nsdist = { url = \"https://x\", hash = \"sha256:bbb\" }\n\n[[package]]\nname = \"pytest\"\nversion = \"8.0.0\"\nsdist = { url = \"https://x\", hash = \"sha256:ccc\" }\ndependencies = [{ name = \"pluggy\" }]\n\n[[package]]\nname = \"pluggy\"\nversion = \"1.5.0\"\nsdist = { url = \"https://x\", hash = \"sha256:ddd\" }\n";
+        let entries = entries_from_uv_lock(uv_lock, pyproject);
+        let kind = |name: &str| {
+            entries
+                .iter()
+                .find(|e| e.name == name)
+                .unwrap()
+                .kind
+                .as_str()
+        };
+        assert_eq!(kind("requests"), "runtime");
+        assert_eq!(kind("urllib3"), "runtime");
+        assert_eq!(kind("pytest"), "dev");
+        assert_eq!(kind("pluggy"), "dev");
     }
 }
