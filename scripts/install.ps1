@@ -22,9 +22,11 @@ function Get-RuneAsset {
 try {
     $archive = Join-Path $temporary $asset
     $checksum = Join-Path $temporary "$asset.sha256"
+    Write-Output "Downloading rune $version (windows-x86_64)..."
     Get-RuneAsset "$base/$asset" $archive
     Get-RuneAsset "$base/$asset.sha256" $checksum
 
+    Write-Output "Verifying checksum..."
     $expected = (Get-Content $checksum).Split("  ")[0].ToLowerInvariant()
     $actual = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
     if ($expected -ne $actual) {
@@ -52,7 +54,7 @@ try {
 
     Write-Output "rune $version installed to $binDir\rune.exe"
     Write-Output "rx $version installed to $binDir\rx.exe"
-    Write-Output "Added $binDir to PATH for new shells"
+    Write-Output "Ready to use in this shell and new shells."
 }
 finally {
     Remove-Item -Path $temporary -Recurse -Force
