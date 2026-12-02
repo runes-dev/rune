@@ -1,6 +1,37 @@
 use crate::ast::{BinaryOp, Expr, Function, Item, Stmt};
 use std::collections::HashMap;
 
+#[derive(Clone, Debug, PartialEq)]
+enum Value {
+    Int(i64),
+    Str(String),
+    List(Vec<Value>),
+}
+
+impl Value {
+    fn as_int(&self) -> Result<i64, String> {
+        match self {
+            Value::Int(value) => Ok(*value),
+            _ => Err("expected integer".to_string()),
+        }
+    }
+
+    fn display(&self) -> String {
+        match self {
+            Value::Int(value) => value.to_string(),
+            Value::Str(value) => value.clone(),
+            Value::List(items) => {
+                let inner = items
+                    .iter()
+                    .map(Value::display)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("[{inner}]")
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Interpreter {
     functions: HashMap<String, Function>,
@@ -26,12 +57,17 @@ impl Interpreter {
     fn exec(
         &mut self,
         statement: &Stmt,
-        local: &mut HashMap<String, i64>,
-    ) -> Result<Option<i64>, String> {
+        local: &mut HashMap<String, Value>,
+    ) -> Result<Option<Value>, String> {
         match statement {
             Stmt::Return(value) => Ok(Some(self.eval(value, local)?)),
             Stmt::Expr(value) => {
                 self.eval(value, local)?;
+                Ok(None)
+            }
+            Stmt::Assign { name, value } => {
+                let value = self.eval(value, local)?;
+                local.insert(name.clone(), value);
                 Ok(None)
             }
             Stmt::If {
@@ -39,7 +75,7 @@ impl Interpreter {
                 then_body,
                 else_body,
             } => {
-                let body = if self.eval(condition, local)? == 0 {
+                let body = if self.eval(condition, local)?.as_int()? == 0 {
                     else_body
                 } else {
                     then_body
@@ -52,8 +88,8 @@ impl Interpreter {
     fn exec_block(
         &mut self,
         body: &[Stmt],
-        local: &mut HashMap<String, i64>,
-    ) -> Result<Option<i64>, String> {
+        local: &mut HashMap<String, Value>,
+    ) -> Result<Option<Value>, String> {
         for statement in body {
             if let Some(value) = self.exec(statement, local)? {
                 return Ok(Some(value));
@@ -62,13 +98,21 @@ impl Interpreter {
         Ok(None)
     }
 
-    fn eval(&mut self, expr: &Expr, local: &HashMap<String, i64>) -> Result<i64, String> {
+    fn eval(&mut self, expr: &Expr, local: &HashMap<String, Value>) -> Result<Value, String> {
         match expr {
-            Expr::Int(value) => Ok(*value),
+            Expr::Int(value) => Ok(Value::Int(*value)),
+            Expr::String(value) => Ok(Value::Str(value.clone())),
             Expr::Name(name) => local
                 .get(name)
-                .copied()
+                .cloned()
                 .ok_or_else(|| format!("undefined name: {name}")),
+            Expr::List(items) => {
+                let mut values = Vec::with_capacity(items.len());
+                for item in items {
+                    values.push(self.eval(item, local)?);
+                }
+                Ok(Value::List(values))
+            }
             Expr::Binary { op, left, right } => self.binary(*op, left, right, local),
             Expr::Call { name, arg } => self.call(name, arg, local),
         }
@@ -79,14 +123,14 @@ impl Interpreter {
         op: BinaryOp,
         left: &Expr,
         right: &Expr,
-        local: &HashMap<String, i64>,
-    ) -> Result<i64, String> {
-        let left = self.eval(left, local)?;
-        let right = self.eval(right, local)?;
+        local: &HashMap<String, Value>,
+    ) -> Result<Value, String> {
+        let left = self.eval(left, local)?.as_int()?;
+        let right = self.eval(right, local)?.as_int()?;
         match op {
-            BinaryOp::Add => Ok(left + right),
-            BinaryOp::Sub => Ok(left - right),
-            BinaryOp::Lt => Ok(i64::from(left < right)),
+            BinaryOp::Add => Ok(Value::Int(left + right)),
+            BinaryOp::Sub => Ok(Value::Int(left - right)),
+            BinaryOp::Lt => Ok(Value::Int(i64::from(left < right))),
         }
     }
 
@@ -94,12 +138,22 @@ impl Interpreter {
         &mut self,
         name: &str,
         arg: &Expr,
-        local: &HashMap<String, i64>,
-    ) -> Result<i64, String> {
+        local: &HashMap<String, Value>,
+    ) -> Result<Value, String> {
         let value = self.eval(arg, local)?;
         if name == "print" {
-            self.output.push(value.to_string());
-            return Ok(0);
+            self.output.push(value.display());
+            return Ok(Value::Int(0));
+        }
+        if name == "sum" {
+            let Value::List(items) = value else {
+                return Err("sum expects a list".to_string());
+            };
+            let mut total = 0i64;
+            for item in items {
+                total += item.as_int()?;
+            }
+            return Ok(Value::Int(total));
         }
         let function = self
             .functions
@@ -107,7 +161,10 @@ impl Interpreter {
             .cloned()
             .ok_or_else(|| format!("undefined function: {name}"))?;
         let mut scope = HashMap::from([(function.parameter.clone(), value)]);
-        Ok(self.exec_block(&function.body, &mut scope)?.unwrap_or(0))
+        match self.exec_block(&function.body, &mut scope)? {
+            Some(result) => Ok(result),
+            None => Ok(Value::Int(0)),
+        }
     }
 }
 

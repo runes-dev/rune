@@ -1,7 +1,9 @@
 #[derive(Clone, Debug, PartialEq)]
 pub enum Expr {
     Int(i64),
+    String(String),
     Name(String),
+    List(Vec<Expr>),
     Binary {
         op: BinaryOp,
         left: Box<Expr>,
@@ -28,6 +30,10 @@ pub enum Stmt {
         else_body: Vec<Stmt>,
     },
     Return(Expr),
+    Assign {
+        name: String,
+        value: Expr,
+    },
     Expr(Expr),
 }
 

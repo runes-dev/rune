@@ -1,6 +1,7 @@
 #[derive(Clone, Debug, PartialEq)]
 pub enum Token {
     Int(i64),
+    String(String),
     Name(String),
     Def,
     If,
@@ -9,8 +10,12 @@ pub enum Token {
     Plus,
     Minus,
     Lt,
+    Eq,
     LParen,
     RParen,
+    LBracket,
+    RBracket,
+    Comma,
     Colon,
     Arrow,
     Indent,
@@ -79,9 +84,14 @@ impl Lexer {
                 '+' => self.tokens.push(Token::Plus),
                 '-' => self.push_minus(&mut chars),
                 '<' => self.tokens.push(Token::Lt),
+                '=' => self.tokens.push(Token::Eq),
                 '(' => self.tokens.push(Token::LParen),
                 ')' => self.tokens.push(Token::RParen),
+                '[' => self.tokens.push(Token::LBracket),
+                ']' => self.tokens.push(Token::RBracket),
+                ',' => self.tokens.push(Token::Comma),
                 ':' => self.tokens.push(Token::Colon),
+                '"' | '\'' => self.push_string(ch, &mut chars, number, index)?,
                 c if c.is_ascii_digit() => self.push_int(c, &mut chars),
                 c if c.is_ascii_alphabetic() || c == '_' => self.push_word(c, &mut chars),
                 c => return Err(format!("line {number}, byte {index}: unexpected '{c}'")),
@@ -97,6 +107,39 @@ impl Lexer {
         } else {
             self.tokens.push(Token::Minus);
         }
+    }
+
+    fn push_string(
+        &mut self,
+        quote: char,
+        chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
+        number: usize,
+        index: usize,
+    ) -> Result<(), String> {
+        let mut value = String::new();
+        while let Some((_, ch)) = chars.next() {
+            if ch == quote {
+                self.tokens.push(Token::String(value));
+                return Ok(());
+            }
+            if ch == '\\' {
+                let Some((_, escaped)) = chars.next() else {
+                    return Err(format!("line {number}, byte {index}: unterminated string"));
+                };
+                let mapped = match escaped {
+                    'n' => '\n',
+                    't' => '\t',
+                    '\\' => '\\',
+                    '"' => '"',
+                    '\'' => '\'',
+                    other => other,
+                };
+                value.push(mapped);
+            } else {
+                value.push(ch);
+            }
+        }
+        Err(format!("line {number}, byte {index}: unterminated string"))
     }
 
     fn push_int(

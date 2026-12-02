@@ -1,0 +1,222 @@
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+struct Observed {
+    status: i32,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn rune_bin() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_rune"))
+}
+
+fn python_bin() -> String {
+    rune::test_command::interpreter(std::env::var("RUNE_PYTHON").ok())
+}
+
+fn normalize_rune_stderr(stderr: &[u8]) -> Vec<u8> {
+    let text = String::from_utf8_lossy(stderr);
+    let filtered: Vec<&str> = text
+        .lines()
+        .filter(|line| {
+            !(line.starts_with("compile: ")
+                || line.starts_with("cache: ")
+                || line.starts_with("run: ")
+                || line.starts_with("fallback: "))
+        })
+        .collect();
+    if filtered.is_empty() {
+        Vec::new()
+    } else {
+        let mut out = filtered.join("\n");
+        out.push('\n');
+        out.into_bytes()
+    }
+}
+
+fn run_rune_native(source: &Path) -> Observed {
+    let output = rune_bin().arg(source).output().expect("run rune native");
+    Observed {
+        status: output.status.code().unwrap_or(-1),
+        stdout: output.stdout,
+        stderr: normalize_rune_stderr(&output.stderr),
+    }
+}
+
+fn run_cpython(source: &Path) -> Observed {
+    let output = Command::new(python_bin())
+        .arg(source)
+        .output()
+        .expect("run cpython");
+    Observed {
+        status: output.status.code().unwrap_or(-1),
+        stdout: output.stdout,
+        stderr: output.stderr,
+    }
+}
+
+fn run_bridge(source: &Path) -> Option<Observed> {
+    let bridge = std::env::var("RUNE_BRIDGE").ok()?;
+    let output = Command::new(bridge)
+        .arg(source)
+        .output()
+        .expect("run bridge");
+    Some(Observed {
+        status: output.status.code().unwrap_or(-1),
+        stdout: output.stdout,
+        stderr: output.stderr,
+    })
+}
+
+fn assert_same(label: &str, source: &Path, left: &Observed, right: &Observed) {
+    assert_eq!(
+        left.status,
+        right.status,
+        "{label} exit status differs for {}",
+        source.display()
+    );
+    assert_eq!(
+        left.stdout,
+        right.stdout,
+        "{label} stdout differs for {}",
+        source.display()
+    );
+    assert_eq!(
+        left.stderr,
+        right.stderr,
+        "{label} stderr differs for {}",
+        source.display()
+    );
+}
+
+fn assert_parity(source: &Path) {
+    let native = run_rune_native(source);
+    let cpython = run_cpython(source);
+    assert_same("native/cpython", source, &native, &cpython);
+    if let Some(bridge) = run_bridge(source) {
+        assert_same("native/bridge", source, &native, &bridge);
+    }
+}
+
+#[test]
+fn parity_fib_workload() {
+    let source = repo_root().join("examples/fib.py");
+    assert_parity(&source);
+}
+
+fn assert_native_compiles(source: &Path) {
+    let output = rune_bin().arg(source).output().expect("run rune native");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("compile:") && stderr.contains("cache:"),
+        "expected native compilation markers for {}, stderr: {stderr}",
+        source.display()
+    );
+    assert_eq!(output.status.code().unwrap_or(-1), 0);
+}
+
+#[test]
+fn parity_plain_python_workload() {
+    let dir = std::env::temp_dir().join(format!("rune-parity-plain-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("plain.py");
+    std::fs::write(
+        &source,
+        "values = [1, 2, 3, 4, 5]\nprint(sum(values))\nprint('ok')\n",
+    )
+    .unwrap();
+    assert_parity(&source);
+}
+
+#[test]
+fn native_compiles_plain_python_workload() {
+    let dir = std::env::temp_dir().join(format!("rune-native-plain-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("plain.py");
+    std::fs::write(
+        &source,
+        "values = [1, 2, 3, 4, 5]\nprint(sum(values))\nprint('ok')\n",
+    )
+    .unwrap();
+    assert_native_compiles(&source);
+}
+
+fn write_workload(name: &str, content: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("rune-parity-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join(format!("{name}.py"));
+    std::fs::write(&source, content).unwrap();
+    source
+}
+
+#[test]
+fn parity_http_loopback_workload() {
+    let source = write_workload(
+        "http-loopback",
+        r#"
+import http.client
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b"ok"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format, *args):
+        pass
+
+server = HTTPServer(("127.0.0.1", 0), Handler)
+port = server.server_port
+thread = threading.Thread(target=server.handle_request, daemon=True)
+thread.start()
+conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+conn.request("GET", "/")
+response = conn.getresponse()
+print(response.status)
+print(response.read().decode())
+conn.close()
+server.server_close()
+thread.join(timeout=5)
+"#,
+    );
+    assert_parity(&source);
+}
+
+#[test]
+fn parity_large_streaming_scan_workload() {
+    let source = write_workload(
+        "stream-scan",
+        r#"
+import io
+
+# Simulate a large streaming scan without external files.
+total = 0
+lines = 0
+for chunk in range(2000):
+    buf = io.StringIO()
+    for i in range(500):
+        value = chunk * 500 + i
+        buf.write(f"{value}\n")
+    buf.seek(0)
+    for line in buf:
+        total += int(line)
+        lines += 1
+print(lines)
+print(total)
+"#,
+    );
+    assert_parity(&source);
+}
