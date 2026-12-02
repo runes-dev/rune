@@ -2,7 +2,7 @@ use crate::{
     cache, check_command, format_command, init_command, interp, lock_command, package_command,
     parser, prompt, search_command, serve_command, test_command, venv, watch,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, ExitCode};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -92,6 +92,52 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<ExitCode, String> {
         Command::Venv(VenvAction::Active(shell)) => ok(activate(shell)),
         Command::Venv(VenvAction::Desactive(shell)) => ok(desactivate(shell)),
     }
+}
+
+pub fn run_rx(args: impl Iterator<Item = String>) -> Result<ExitCode, String> {
+    let args: Vec<String> = args.collect();
+    if let Some(tool) = args.first() {
+        if let Some(version) = tool_version(tool)? {
+            return run_pinned_tool(tool, &version, &args[1..]);
+        }
+    }
+    run(args.into_iter())
+}
+
+fn tool_version(tool: &str) -> Result<Option<String>, String> {
+    let path = Path::new("pyproject.toml");
+    if !path.exists() {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+    let doc: toml_edit::DocumentMut = text
+        .parse()
+        .map_err(|error: toml_edit::TomlError| error.to_string())?;
+    let Some(version) = doc
+        .get("tool")
+        .and_then(|t| t.get("rune"))
+        .and_then(|r| r.get("tools"))
+        .and_then(|tools| tools.get(tool))
+    else {
+        return Ok(None);
+    };
+    if let Some(v) = version.as_str() {
+        return Ok(Some(v.to_string()));
+    }
+    if let Some(v) = version.get("version").and_then(|v| v.as_str()) {
+        return Ok(Some(v.to_string()));
+    }
+    Ok(None)
+}
+
+fn run_pinned_tool(tool: &str, version: &str, args: &[String]) -> Result<ExitCode, String> {
+    crate::lock_command::verify_if_present()?;
+    let uvx = std::env::var("RUNE_UVX").unwrap_or_else(|_| "uvx".to_string());
+    let mut command = ProcessCommand::new(uvx);
+    command.arg(format!("{tool}=={version}"));
+    command.args(args);
+    let status = command.status().map_err(|error| error.to_string())?;
+    Ok(exit_code_from_status(status))
 }
 
 fn ok(result: Result<(), String>) -> Result<ExitCode, String> {
