@@ -565,8 +565,14 @@ fn fallback(path: &PathBuf, source: &str) -> Result<ExitCode, String> {
         Ok(lines) => lines,
         Err(_) => return run_with_cpython(path),
     };
+    let color = std::io::IsTerminal::is_terminal(&std::io::stdout());
+    let theme = crate::tui::Theme::DARK;
     for line in lines {
-        println!("{line}");
+        if color {
+            println!("{}", crate::tui::highlight(&line, &theme));
+        } else {
+            println!("{line}");
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
