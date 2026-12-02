@@ -1,0 +1,155 @@
+use std::path::Path;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Capabilities {
+    pub files_read: Vec<String>,
+    pub files_write: Vec<String>,
+    pub net: Vec<String>,
+    pub process: Vec<String>,
+    pub env: Vec<String>,
+    pub imports: Vec<String>,
+}
+
+pub fn parse_capabilities(text: &str) -> Result<Capabilities, String> {
+    let doc: toml_edit::DocumentMut = text
+        .parse()
+        .map_err(|e: toml_edit::TomlError| e.to_string())?;
+    let Some(cap) = doc
+        .get("tool")
+        .and_then(|t| t.get("rune"))
+        .and_then(|r| r.get("capabilities"))
+        .and_then(|c| c.as_table())
+    else {
+        return Ok(Capabilities::default());
+    };
+    Ok(Capabilities {
+        files_read: string_array(cap, "files.read"),
+        files_write: string_array(cap, "files.write"),
+        net: string_array(cap, "net"),
+        process: string_array(cap, "process"),
+        env: string_array(cap, "env"),
+        imports: string_array(cap, "imports"),
+    })
+}
+
+pub fn dev_import_packages(text: &str) -> Result<Vec<String>, String> {
+    let doc: toml_edit::DocumentMut = text
+        .parse()
+        .map_err(|e: toml_edit::TomlError| e.to_string())?;
+    let Some(packages) = doc
+        .get("tool")
+        .and_then(|t| t.get("rune"))
+        .and_then(|r| r.get("imports"))
+        .and_then(|i| i.get("packages"))
+    else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    if let Some(arr) = packages.as_array_of_tables() {
+        for pkg in arr.iter() {
+            if pkg.get("dev").and_then(|d| d.as_bool()).unwrap_or(false) {
+                if let Some(name) = pkg.get("name").and_then(|n| n.as_str()) {
+                    out.push(name.to_string());
+                }
+            }
+        }
+    } else if let Some(arr) = packages.as_array() {
+        for item in arr.iter() {
+            let Some(tbl) = item.as_inline_table() else {
+                continue;
+            };
+            if tbl.get("dev").and_then(|d| d.as_bool()).unwrap_or(false) {
+                if let Some(name) = tbl.get("name").and_then(|n| n.as_str()) {
+                    out.push(name.to_string());
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub fn load_capabilities(path: &Path) -> Result<Capabilities, String> {
+    if !path.exists() {
+        return Ok(Capabilities::default());
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    parse_capabilities(&text)
+}
+
+fn string_array(table: &toml_edit::Table, key: &str) -> Vec<String> {
+    let item = if let Some((head, tail)) = key.split_once('.') {
+        table
+            .get(head)
+            .and_then(|v| v.as_table())
+            .and_then(|t| t.get(tail))
+    } else {
+        table.get(key)
+    };
+    item.and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_capabilities_reads_arrays() {
+        let text = r#"
+[tool.rune.capabilities]
+files.read = ["src", "public"]
+files.write = ["dist"]
+net = ["api.example.com"]
+process = []
+env = ["PATH", "HOME"]
+imports = ["rune", "math"]
+"#;
+        let cap = parse_capabilities(text).unwrap();
+        assert_eq!(cap.files_read, vec!["src", "public"]);
+        assert_eq!(cap.files_write, vec!["dist"]);
+        assert_eq!(cap.net, vec!["api.example.com"]);
+        assert!(cap.process.is_empty());
+        assert_eq!(cap.env, vec!["PATH", "HOME"]);
+        assert_eq!(cap.imports, vec!["rune", "math"]);
+    }
+
+    #[test]
+    fn test_parse_capabilities_defaults_when_missing() {
+        let cap = parse_capabilities("[project]\nname='x'\n").unwrap();
+        assert_eq!(cap, Capabilities::default());
+    }
+
+    #[test]
+    fn test_dev_import_packages_filters_dev_true() {
+        let text = r#"
+[tool.rune.imports]
+[[tool.rune.imports.packages]]
+name = "vite"
+dev = true
+
+[[tool.rune.imports.packages]]
+name = "react"
+dev = false
+
+[[tool.rune.imports.packages]]
+name = "solid-js"
+"#;
+        let dev = dev_import_packages(text).unwrap();
+        assert_eq!(dev, vec!["vite"]);
+    }
+
+    #[test]
+    fn test_dev_import_packages_accepts_inline_tables() {
+        let text = r#"
+[tool.rune.imports]
+packages = [{name = "vite", dev = true}, {name = "react", dev = false}]
+"#;
+        let dev = dev_import_packages(text).unwrap();
+        assert_eq!(dev, vec!["vite"]);
+    }
+}
