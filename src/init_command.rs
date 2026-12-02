@@ -28,44 +28,16 @@ pub fn tool_rune_section() -> String {
 }
 
 pub fn merge_tool_rune(existing: &str, _name: &str) -> String {
-    let section = tool_rune_section();
-    if let Some(start) = existing.find("[tool.rune]") {
-        let tail = &existing[start + "[tool.rune]".len()..];
-        let end = tail
-            .find("\n[")
-            .map(|i| start + "[tool.rune]".len() + i + 1);
-        match end {
-            Some(end_idx) => {
-                let mut out = String::new();
-                out.push_str(&existing[..start]);
-                out.push_str(&section);
-                if !section.ends_with('\n') {
-                    out.push('\n');
-                }
-                out.push_str(&existing[end_idx..]);
-                out
-            }
-            None => {
-                let mut out = String::new();
-                out.push_str(&existing[..start]);
-                out.push_str(&section);
-                if !out.ends_with('\n') {
-                    out.push('\n');
-                }
-                out
-            }
-        }
-    } else {
-        let mut out = existing.to_string();
-        if !out.ends_with('\n') {
-            out.push('\n');
-        }
-        if !out.ends_with("\n\n") {
-            out.push('\n');
-        }
-        out.push_str(&section);
-        out
+    if existing.find("[tool.rune]").is_some() {
+        return existing.to_string();
     }
+    let section = tool_rune_section();
+    let mut out = existing.to_string();
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(&section);
+    out
 }
 
 pub fn run(name: Option<String>) -> Result<(), String> {
