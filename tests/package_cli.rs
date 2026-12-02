@@ -37,8 +37,8 @@ fn passing_uv(directory: &Path) -> PathBuf {
     stub(
         directory,
         "fake-uv",
-        "#!/bin/sh\necho UV \"$@\"\n",
-        "@echo UV %*\n",
+        "#!/bin/sh\necho UV \"$@\"\necho UV_ENV=\"$UV_PROJECT_ENVIRONMENT\"\n",
+        "@echo UV %*\r\n@echo UV_ENV=%UV_PROJECT_ENVIRONMENT%\r\n",
     )
 }
 
@@ -116,4 +116,18 @@ fn test_package_reports_a_missing_uv() {
     let output = run(&directory, &uv, &["add", "requests"]);
     assert!(!output.status.success());
     assert!(stderr(&output).contains("install uv"));
+}
+
+#[test]
+fn test_sync_uses_at_rune_project_environment() {
+    let directory = project("sync-env");
+    let uv = passing_uv(&directory);
+    let output = run(&directory, &uv, &["sync"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("UV sync"));
+    assert!(stdout.contains("UV_ENV="));
+    let env_line = stdout.lines().find(|l| l.starts_with("UV_ENV=")).unwrap();
+    let value = env_line.trim_start_matches("UV_ENV=");
+    assert!(value.ends_with("@rune") || value == "@rune");
 }
