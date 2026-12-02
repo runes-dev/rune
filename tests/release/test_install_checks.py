@@ -71,7 +71,7 @@ class InstallChecksTest(unittest.TestCase):
 
     def test_release_publishes_the_deb_and_its_hash(self) -> None:
         self.assertIn("dist/*.deb", self.release)
-        self.assertIn("dist/*.deb.sha256", self.release)
+        self.assertIn("dist/*.sha256", self.release)
 
 
 if __name__ == "__main__":
