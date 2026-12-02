@@ -250,6 +250,8 @@ pub fn entries_from_uv_lock(uv_lock_text: &str, pyproject_text: &str) -> Vec<Loc
 }
 
 pub fn verify() -> Result<(), String> {
+    crate::init_command::reject_legacy_rune_toml(Path::new("."))
+        .map_err(|e| format!("rune lock: {e}"))?;
     let text =
         std::fs::read_to_string("rune.lock").map_err(|error| format!("rune.lock: {error}"))?;
     let expected = lock_hash(&text).ok_or("rune.lock: missing sha256")?;
@@ -280,6 +282,8 @@ pub fn verify_if_present() -> Result<(), String> {
 }
 
 pub fn run(check: bool) -> Result<(), String> {
+    crate::init_command::reject_legacy_rune_toml(Path::new("."))
+        .map_err(|e| format!("rune lock: {e}"))?;
     if check {
         verify()?;
         println!("rune.lock: ok");
