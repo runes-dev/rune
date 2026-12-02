@@ -65,6 +65,24 @@ fn test_add_delegates_to_uv() {
 }
 
 #[test]
+fn test_add_dev_translates_to_group_dev() {
+    let directory = project("add-dev");
+    let uv = passing_uv(&directory);
+    let output = run(&directory, &uv, &["add", "--dev", "pytest"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("UV add --group dev pytest"));
+}
+
+#[test]
+fn test_add_group_forwards_named_group() {
+    let directory = project("add-group");
+    let uv = passing_uv(&directory);
+    let output = run(&directory, &uv, &["add", "--group", "build", "cffi"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("UV add --group build cffi"));
+}
+
+#[test]
 fn test_remove_delegates_to_uv() {
     let directory = project("remove");
     let uv = passing_uv(&directory);
