@@ -1,6 +1,6 @@
 $ErrorActionPreference = "Stop"
 
-$version = if ($env:RUNE_VERSION) { $env:RUNE_VERSION } else { "0.1.1" }
+$version = if ($env:RUNE_VERSION) { $env:RUNE_VERSION } else { "0.2.0" }
 $repository = if ($env:RUNE_REPO) { $env:RUNE_REPO } else { "https://github.com/runes-dev/rune" }
 $root = if ($env:RUNE_INSTALL_DIR) { $env:RUNE_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "Programs\rune" }
 

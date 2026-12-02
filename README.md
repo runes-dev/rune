@@ -1,6 +1,6 @@
 # rune
 
-rune is an installable Python compiler and runtime written in Rust. It runs ordinary `.py` files today: supported code is compiled ahead of time through LLVM and cached, and code outside the supported subset is handed to the current Python interpreter. Version 0.1.1 publishes verified archives and installers for Linux x86_64, macOS x86_64, macOS arm64 and Windows x86_64.
+rune is an installable Python compiler and runtime written in Rust. It runs ordinary `.py` files today: supported code is compiled ahead of time through LLVM and cached, and code outside the supported subset is handed to the current Python interpreter. Version 0.2.0 publishes verified archives and installers for Linux x86_64, macOS x86_64, macOS arm64 and Windows x86_64.
 
 ```bash
 curl -fsSL https://runes-dev.github.io/rune/install.sh | sh
@@ -18,7 +18,7 @@ rune is to Python what Node and Deno are to JavaScript in terms of one runtime a
 
 rune is not a new language. The JSX-like element syntax is an optional layer for UI, not the identity of the project.
 
-Status: v0.1.1 is installable. `rune main.py` runs ordinary Python source and `rx main.py` does the same. The shipped command surface covers running, watch mode, tests, formatting, checks, packages, environments and a development server. The subset listed below is compiled ahead of time; everything else runs through the current Python interpreter. Every number is published with the machine that produced it in [benchmarks/README.md](benchmarks/README.md).
+Status: v0.2.0 is installable. `rune main.py` runs ordinary Python source and `rx main.py` does the same. The shipped command surface covers running, watch mode, tests, formatting, checks, packages, environments and a development server. The subset listed below is compiled ahead of time; everything else runs through the current Python interpreter. Every number is published with the machine that produced it in [benchmarks/README.md](benchmarks/README.md).
 
 ## What runs today
 
