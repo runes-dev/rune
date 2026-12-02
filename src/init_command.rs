@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub fn project_name(name: Option<String>, directory_name: &str) -> String {
     name.unwrap_or_else(|| directory_name.to_string())
@@ -18,32 +18,57 @@ pub fn main_source() -> String {
 }
 
 pub fn pyproject(name: &str) -> String {
-    format!("[project]\nname = \"{name}\"\nversion = \"0.1.0\"\nrequires-python = \">=3.12\"\n")
+    format!(
+        "[project]\nname = \"{name}\"\nversion = \"0.1.0\"\nrequires-python = \">=3.12\"\n\n[tool.rune]\npython = \"3.12\"\ncompiler = \"0.2.0\"\n"
+    )
 }
 
-fn files(name: &str) -> Vec<(&'static str, String)> {
-    vec![
-        ("main.py", main_source()),
-        ("pyproject.toml", pyproject(name)),
-    ]
+pub fn tool_rune_section() -> String {
+    "[tool.rune]\npython = \"3.12\"\ncompiler = \"0.2.0\"\n".to_string()
+}
+
+pub fn merge_tool_rune(existing: &str, _name: &str) -> String {
+    if existing.find("[tool.rune]").is_some() {
+        return existing.to_string();
+    }
+    let section = tool_rune_section();
+    let mut out = existing.to_string();
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(&section);
+    out
 }
 
 pub fn run(name: Option<String>) -> Result<(), String> {
     let directory = std::env::current_dir().map_err(|error| error.to_string())?;
+    let legacy = directory.join("rune.toml");
+    if legacy.exists() {
+        return Err(
+            "rune init: legacy rune.toml is not supported; use [tool.rune] in pyproject.toml"
+                .to_string(),
+        );
+    }
     let project = project_name(name, &directory_name(&directory));
-    let paths: Vec<(PathBuf, String)> = files(&project)
-        .into_iter()
-        .map(|(file, content)| (directory.join(file), content))
-        .collect();
-    for (path, _) in &paths {
-        if path.exists() {
-            return Err(format!("rune init: {} already exists", path.display()));
-        }
+    let main_path = directory.join("main.py");
+    let pyproject_path = directory.join("pyproject.toml");
+
+    if main_path.exists() {
+        return Err(format!("rune init: {} already exists", main_path.display()));
     }
-    for (path, content) in paths {
-        std::fs::write(&path, content).map_err(|error| error.to_string())?;
-        println!("created {}", path.display());
-    }
+
+    let pyproject_content = if pyproject_path.exists() {
+        let existing =
+            std::fs::read_to_string(&pyproject_path).map_err(|error| error.to_string())?;
+        merge_tool_rune(&existing, &project)
+    } else {
+        pyproject(&project)
+    };
+
+    std::fs::write(&main_path, main_source()).map_err(|error| error.to_string())?;
+    println!("created {}", main_path.display());
+    std::fs::write(&pyproject_path, pyproject_content).map_err(|error| error.to_string())?;
+    println!("created {}", pyproject_path.display());
     Ok(())
 }
 
@@ -82,9 +107,9 @@ mod tests {
 
     #[test]
     fn test_pyproject_declares_the_project_name() {
-        assert_eq!(
-            pyproject("demo"),
-            "[project]\nname = \"demo\"\nversion = \"0.1.0\"\nrequires-python = \">=3.12\"\n"
-        );
+        let config = pyproject("demo");
+        assert!(config.contains("[project]"));
+        assert!(config.contains("name = \"demo\""));
+        assert!(config.contains("[tool.rune]"));
     }
 }

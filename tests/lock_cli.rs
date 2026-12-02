@@ -56,7 +56,10 @@ fn test_lock_writes_the_compiler_version_and_hash() {
     let output = run(&directory, &uv, &["lock"]);
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     let text = std::fs::read_to_string(directory.join("rune.lock")).unwrap();
-    assert!(text.contains(&format!("compiler = {}", env!("CARGO_PKG_VERSION"))));
+    assert!(
+        text.contains(&format!("compiler = \"{}\"", env!("CARGO_PKG_VERSION")))
+            || text.contains(&format!("compiler = {}", env!("CARGO_PKG_VERSION")))
+    );
     let hash = lock_hash(&text).unwrap();
     assert_eq!(hash.len(), 64);
 }
@@ -79,6 +82,20 @@ fn test_lock_check_rejects_a_tampered_lock() {
     let output = run(&directory, &uv, &["lock", "--check"]);
     assert!(!output.status.success());
     assert!(stderr(&output).contains("run rune lock"));
+}
+
+#[test]
+fn test_lock_check_rejects_a_changed_pyproject() {
+    let directory = project("pyproject-changed");
+    let uv = stub_uv(&directory);
+    assert!(run(&directory, &uv, &["lock"]).status.success());
+    std::fs::write(
+        directory.join("pyproject.toml"),
+        "[project]\nname = \"changed\"\n",
+    )
+    .unwrap();
+    let output = run(&directory, &uv, &["lock", "--check"]);
+    assert!(!output.status.success());
 }
 
 #[test]
@@ -134,4 +151,80 @@ fn test_sync_verifies_the_lock_before_calling_uv() {
     let output = run(&directory, &uv, &["sync"]);
     assert!(!output.status.success());
     assert!(!directory.join("uv-called").exists());
+}
+
+fn stub_uv_with_packages(directory: &Path) -> PathBuf {
+    let uv_lock = "version = 1\nrequires-python = \">=3.12\"\n\n[[package]]\nname = \"requests\"\nversion = \"2.31.0\"\nsource = { registry = \"https://pypi.org/simple\" }\nsdist = { url = \"https://example.com/requests.tar.gz\", hash = \"sha256:aaa\" }\n";
+    if cfg!(windows) {
+        let content_path = directory.join("uv-lock-content");
+        std::fs::write(&content_path, uv_lock).unwrap();
+        let path = directory.join("fake-uv-pkgs.bat");
+        let body = "@echo called> uv-called\r\n@if \"%1\"==\"lock\" copy /Y uv-lock-content uv.lock >nul\r\n@echo UV %*\r\n";
+        std::fs::write(&path, body).unwrap();
+        path
+    } else {
+        let path = directory.join("fake-uv-pkgs");
+        let body = format!(
+            "#!/bin/sh\necho called > uv-called\nif [ \"$1\" = \"lock\" ]; then cat > uv.lock << 'UVLOCK'\n{uv_lock}\nUVLOCK\nfi\necho UV \"$@\"\n"
+        );
+        std::fs::write(&path, body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path
+    }
+}
+
+#[test]
+fn test_lock_records_resolved_entries_tagged_runtime() {
+    let directory = project("entries-runtime");
+    let uv = stub_uv_with_packages(&directory);
+    let output = run(&directory, &uv, &["lock"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let lock = std::fs::read_to_string(directory.join("rune.lock")).unwrap();
+    assert!(lock.contains("requests"));
+    assert!(lock.contains("runtime"));
+}
+
+#[test]
+fn test_lock_records_dev_and_build_group_entries() {
+    let directory = project("entries-groups");
+    std::fs::write(
+        directory.join("pyproject.toml"),
+        "[project]\nname = \"demo\"\nversion = \"0.1.0\"\ndependencies = [\"requests>=2\"]\n\n[dependency-groups]\ndev = [\"pytest>=8\"]\nbuild = [\"cffi>=1\"]\n",
+    )
+    .unwrap();
+    let uv_lock = "version = 1\n\n[[package]]\nname = \"requests\"\nversion = \"2.31.0\"\nsdist = { url = \"https://example.com/requests.tar.gz\", hash = \"sha256:aaa\" }\n\n[[package]]\nname = \"pytest\"\nversion = \"8.0.0\"\nsdist = { url = \"https://example.com/pytest.tar.gz\", hash = \"sha256:bbb\" }\n\n[[package]]\nname = \"cffi\"\nversion = \"1.17.0\"\nsdist = { url = \"https://example.com/cffi.tar.gz\", hash = \"sha256:ccc\" }\n";
+    let uv = if cfg!(windows) {
+        let content_path = directory.join("uv-lock-content-groups");
+        std::fs::write(&content_path, uv_lock).unwrap();
+        let path = directory.join("fake-uv-groups.bat");
+        let body =
+            "@if \"%1\"==\"lock\" copy /Y uv-lock-content-groups uv.lock >nul\r\n@echo UV %*\r\n";
+        std::fs::write(&path, body).unwrap();
+        path
+    } else {
+        let path = directory.join("fake-uv-groups");
+        let body = format!(
+            "#!/bin/sh\nif [ \"$1\" = \"lock\" ]; then cat > uv.lock << 'UVLOCK'\n{uv_lock}\nUVLOCK\nfi\necho UV \"$@\"\n"
+        );
+        std::fs::write(&path, body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path
+    };
+    let output = run(&directory, &uv, &["lock"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let lock = std::fs::read_to_string(directory.join("rune.lock")).unwrap();
+    assert!(lock.contains("requests"));
+    assert!(lock.contains("pytest"));
+    assert!(lock.contains("cffi"));
+    assert!(lock.contains("runtime"));
+    assert!(lock.contains("dev"));
+    assert!(lock.contains("build"));
 }

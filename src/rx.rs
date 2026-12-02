@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    rune::exit(rune::cli::run(std::env::args().skip(1)))
+    rune::exit(rune::cli::run_rx(std::env::args().skip(1)))
 }
