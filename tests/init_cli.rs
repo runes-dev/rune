@@ -110,7 +110,9 @@ fn test_init_preserves_unknown_sections_byte_for_byte_outside_tool_rune() {
 fn remove_tool_rune_section(text: &str) -> String {
     if let Some(start) = text.find("[tool.rune]") {
         let tail = &text[start + "[tool.rune]".len()..];
-        let end = tail.find("\n[").map(|i| start + "[tool.rune]".len() + i + 1);
+        let end = tail
+            .find("\n[")
+            .map(|i| start + "[tool.rune]".len() + i + 1);
         match end {
             Some(end_idx) => format!("{}{}", &text[..start], &text[end_idx..]),
             None => text[..start].to_string(),
