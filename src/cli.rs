@@ -1,7 +1,7 @@
 use crate::{
     build_command, cache, check_command, format_command, init_command, interp, lock_command,
     manifest, package_command, parser, prompt, search_command, serve_command, task_command,
-    test_command, venv, watch,
+    test_command, upgrade_command, venv, watch,
 };
 use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, ExitCode};
@@ -23,6 +23,7 @@ enum Command {
     Search(String),
     Serve(ServeOptions),
     Venv(VenvAction),
+    Upgrade,
     Help,
     Version,
 }
@@ -106,6 +107,7 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<ExitCode, String> {
         Command::Venv(VenvAction::Create) => ok(create_venv()),
         Command::Venv(VenvAction::Active(shell)) => ok(activate(shell)),
         Command::Venv(VenvAction::Desactive(shell)) => ok(desactivate(shell)),
+        Command::Upgrade => ok(upgrade_command::run()),
         Command::Help => {
             println!("{}", usage());
             Ok(ExitCode::SUCCESS)
@@ -190,6 +192,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Command, String> {
         "check" => parse_check(arguments.into_iter().skip(1)),
         "format" | "fmt" => parse_format(arguments.into_iter().skip(1)),
         "venv" => parse_venv(arguments.into_iter().skip(1)),
+        "upgrade" => parse_upgrade(arguments.into_iter().skip(1)),
         "activate" => Err("rune activate was removed, use rune venv --active".to_string()),
         _ => parse_shorthand(arguments),
     }
@@ -382,6 +385,13 @@ fn parse_venv_flags(args: impl Iterator<Item = String>) -> Result<VenvFlags, Str
     Ok(flags)
 }
 
+fn parse_upgrade(mut args: impl Iterator<Item = String>) -> Result<Command, String> {
+    match args.next() {
+        Some(argument) => Err(format!("rune upgrade: unexpected argument: {argument}")),
+        None => Ok(Command::Upgrade),
+    }
+}
+
 fn parse_run(args: Vec<String>) -> Result<Command, String> {
     parse_run_command(args, false)
 }
@@ -446,6 +456,7 @@ fn usage() -> String {
         "  rune serve <file.py> [--host h] [--port p] [--watch] [--fallback]",
         "  rune publish [args...]",
         "  rune venv [--active|--desactive] [--shell name]",
+        "  rune upgrade",
         "",
         "Run 'rune <command> --help' for command details (not yet available for all commands).",
     ]
@@ -883,6 +894,16 @@ mod tests {
         assert_eq!(command(&["--version"]), Ok(Command::Version));
         assert_eq!(command(&["-V"]), Ok(Command::Version));
         assert_eq!(command(&["version"]), Ok(Command::Version));
+    }
+
+    #[test]
+    fn test_parse_accepts_the_upgrade_command() {
+        assert_eq!(command(&["upgrade"]), Ok(Command::Upgrade));
+    }
+
+    #[test]
+    fn test_parse_upgrade_rejects_an_argument() {
+        assert!(command(&["upgrade", "--force"]).is_err());
     }
 
     #[test]
