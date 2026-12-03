@@ -69,6 +69,42 @@ fn test_run_warns_once_when_it_uses_the_host_python() {
 }
 
 #[test]
+fn test_run_compiles_without_a_python_runtime() {
+    let directory = project("no-runtime");
+    std::fs::write(
+        directory.join("main.py"),
+        "def fib(n: int) -> int:\n    if n < 2:\n        return n\n    return fib(n - 1) + fib(n - 2)\n\n\nprint(fib(5))\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rune"))
+        .arg("main.py")
+        .env("RUNE_PYTHON", directory.join("missing-python"))
+        .current_dir(&directory)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "5");
+}
+
+#[test]
+fn test_run_reports_a_missing_runtime_on_the_fallback() {
+    let directory = project("fallback-no-runtime");
+    std::fs::write(directory.join("main.py"), "import json\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rune"))
+        .arg("main.py")
+        .env("RUNE_PYTHON", directory.join("missing-python"))
+        .current_dir(&directory)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("cannot start Python"));
+}
+
+#[test]
 fn test_run_propagates_cpython_exit_code() {
     let directory = project("exit");
     let source = directory.join("main.py");
