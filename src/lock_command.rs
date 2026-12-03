@@ -16,12 +16,13 @@ pub struct LockEntry {
 
 pub fn lock_text(
     compiler: &str,
+    python: &str,
     pyproject_sha256: &str,
     uv_lock_sha256: Option<&str>,
     entries: &[LockEntry],
 ) -> String {
     let mut text = format!(
-        "version = 1\ncompiler = \"{compiler}\"\nsource = \"pyproject.toml\"\nsha256 = \"{pyproject_sha256}\"\n"
+        "version = 1\ncompiler = \"{compiler}\"\npython = \"{python}\"\nsource = \"pyproject.toml\"\nsha256 = \"{pyproject_sha256}\"\n"
     );
     if let Some(hash) = uv_lock_sha256 {
         text.push_str(&format!("uv_lock_sha256 = \"{hash}\"\n"));
@@ -44,6 +45,22 @@ pub fn uv_lock_hash(text: &str) -> Option<String> {
     field(text, "uv_lock_sha256")
 }
 
+pub fn python_version(text: &str) -> Option<String> {
+    field(text, "python")
+}
+
+pub fn verify_runtime(text: &str, current: &str) -> Result<(), String> {
+    let Some(expected) = python_version(text) else {
+        return Ok(());
+    };
+    if expected == current {
+        return Ok(());
+    }
+    Err(format!(
+        "rune.lock: Python runtime changed from {expected} to {current}, run rune lock"
+    ))
+}
+
 fn field(text: &str, name: &str) -> Option<String> {
     let prefix = format!("{name} = ");
     text.lines().find_map(|line| {
@@ -60,7 +77,7 @@ pub fn valid_hash(value: &str) -> bool {
 }
 
 pub fn hash_file(path: &Path) -> Result<String, String> {
-    let interpreter = crate::test_command::interpreter(std::env::var("RUNE_PYTHON").ok());
+    let interpreter = crate::runtime::interpreter()?;
     let arguments = vec![
         "-c".to_string(),
         HASH_SCRIPT.to_string(),
@@ -271,6 +288,10 @@ pub fn verify() -> Result<(), String> {
             return Err("rune.lock: uv.lock changed, run rune lock".to_string());
         }
     }
+    if python_version(&text).is_some() {
+        let runtime = crate::runtime::resolve().map_err(|error| format!("rune lock: {error}"))?;
+        verify_runtime(&text, &runtime.version)?;
+    }
     Ok(())
 }
 
@@ -289,6 +310,7 @@ pub fn run(check: bool) -> Result<(), String> {
         println!("rune.lock: ok");
         return Ok(());
     }
+    let runtime = crate::runtime::resolve().map_err(|error| format!("rune lock: {error}"))?;
     crate::package_command::run("lock", &[])?;
     let pyproject_hash = hash_file(Path::new("pyproject.toml"))?;
     let uv_hash = if Path::new("uv.lock").exists() {
@@ -308,6 +330,7 @@ pub fn run(check: bool) -> Result<(), String> {
         "rune.lock",
         lock_text(
             env!("CARGO_PKG_VERSION"),
+            &runtime.version,
             &pyproject_hash,
             uv_hash.as_deref(),
             &entries,
@@ -325,11 +348,18 @@ mod tests {
     #[test]
     fn test_lock_text_records_the_compiler_and_hash() {
         let hash = "a".repeat(64);
-        let text = lock_text("0.1.0", &hash, None, &[]);
+        let text = lock_text("0.1.0", "3.12.7", &hash, None, &[]);
         assert!(text.contains("version = 1"));
         assert!(text.contains("compiler = \"0.1.0\""));
         assert!(text.contains("source = \"pyproject.toml\""));
         assert!(text.contains(&format!("sha256 = \"{hash}\"")));
+    }
+
+    #[test]
+    fn test_lock_text_records_the_python_runtime() {
+        let hash = "a".repeat(64);
+        let text = lock_text("0.1.0", "3.12.7", &hash, None, &[]);
+        assert!(text.contains("python = \"3.12.7\""));
     }
 
     #[test]
@@ -341,6 +371,22 @@ mod tests {
     #[test]
     fn test_lock_hash_returns_none_without_a_hash() {
         assert_eq!(lock_hash("version = 1\n"), None);
+    }
+
+    #[test]
+    fn test_verify_runtime_accepts_a_matching_version() {
+        assert!(verify_runtime("python = \"3.12.7\"\n", "3.12.7").is_ok());
+    }
+
+    #[test]
+    fn test_verify_runtime_rejects_a_changed_version() {
+        let error = verify_runtime("python = \"3.12.7\"\n", "3.13.0").unwrap_err();
+        assert!(error.contains("Python runtime changed"));
+    }
+
+    #[test]
+    fn test_verify_runtime_accepts_a_lock_without_the_field() {
+        assert!(verify_runtime("version = 1\n", "3.13.0").is_ok());
     }
 
     #[test]
