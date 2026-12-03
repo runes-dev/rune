@@ -16,9 +16,21 @@ The command resolves the runtime in this order:
 2. The runtime shipped next to the rune executable, at `<root>/runtime/bin/python3` on Linux and macOS or `<root>/runtime/python.exe` on Windows.
 3. The host `python3` on Linux and macOS, or `python` on Windows.
 
-Release archives do not embed the runtime yet, so an installed release falls through to the host until they do.
+A release archive ships this runtime, so an extracted archive runs without a host Python. An install that carries only the executables falls through to the host.
 
 The override wins over the shipped runtime, so a script can test against another interpreter without reinstalling rune. When `rune python` or a file run falls back to the host, it prints one warning on stderr. The shipped runtime and the override print none.
+
+## Where the shipped runtime comes from
+
+The archives carry Python 3.14.10 from python-build-standalone release 20261201. The packaging step fetches the `install_only_stripped` asset for the target, verifies the SHA256 pinned in `scripts/release/runtime.py` and extracts it under `rune/runtime`. A corrupted archive fails before extraction.
+
+To stage the runtime for a local build, fetch it into `target/runtime`, where the debug binary looks for it:
+
+```bash
+python3 -m scripts.release.runtime --out-dir target/runtime
+```
+
+The packaging step caches a fetched tree in `target/runtime-cache/<triple>`.
 
 ## Arguments and version
 
