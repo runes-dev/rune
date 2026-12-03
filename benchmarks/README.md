@@ -6,7 +6,7 @@ This page reports rune measurements. The main workload is the recursive `fib(35)
 
 | Item | Value |
 | --- | --- |
-| Date | 2026-12-01 |
+| Date | 2026-12-03 |
 | CPU | AMD Ryzen 5 4500U with Radeon Graphics |
 | Logical CPUs | 6 |
 | System | Linux 7.0.0-44-generic x86_64 |
@@ -23,20 +23,20 @@ This page reports rune measurements. The main workload is the recursive `fib(35)
 
 The script clears the cache, builds the release binary, runs each workload three times, prints the median, and compares compiled and CPython output. Machine metadata and resource budget placeholders are printed by the script.
 
-## Runs (2026-12-01, 3 runs, median)
+## Runs (2026-12-03, 3 runs, median)
 
 | Workload | Cold compile wall | Cache hit wall | Rune/fallback wall | CPython wall | `rustc -O` wall | Bridge | Parity |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| fib.py | 0.08 s | 0.03 s | 25.72 s (fallback) | 1.22 s | 0.02 s | n/a | ok |
-| plain.py | n/a | n/a | 0.00 s | 0.01 s | n/a | n/a | ok |
-| http-loopback.py | n/a | n/a | 0.05 s | 0.05 s | n/a | n/a | ok |
-| stream-scan.py | n/a | n/a | 0.54 s | 0.54 s | n/a | n/a | ok |
+| fib.py | 0.14 s | 0.06 s | 28.31 s (fallback) | 1.38 s | 0.03 s | n/a | ok |
+| plain.py | n/a | n/a | 0.01 s | 0.01 s | n/a | n/a | ok |
+| http-loopback.py | n/a | n/a | 0.09 s | 0.05 s | n/a | n/a | ok |
+| stream-scan.py | n/a | n/a | 0.68 s | 0.62 s | n/a | n/a | ok |
 
 For `plain.py`, the rune column is the native compiled path (cache hit median; the first of the three runs includes compilation). For `http-loopback.py` and `stream-scan.py`, the rune column currently reflects the CPython fallback path because those workloads are outside the compiled subset. The `rustc -O` number is limited by the 10 ms resolution of `/usr/bin/time`.
 
 ## Parity
 
-The script compares stdout from the native binary and CPython for each workload. For fib, it also compares the interpreter fallback. The 2026-12-01 run reported parity ok for all four workloads.
+The script compares stdout from the native binary and CPython for each workload. For fib, it also compares the interpreter fallback. The 2026-12-03 run reported parity ok for all four workloads.
 
 The parity harness in `tests/parity_harness.rs` compares stdout, normalized stderr and exit status byte for byte across four workloads: `examples/fib.py`, plain Python without annotations, an HTTP loopback response and a large streaming scan. The bridge path is optional through `RUNE_BRIDGE` until #98 lands.
 
@@ -52,9 +52,9 @@ The runtime resource budgets are not implemented yet. The script reports them as
 
 ## Reading the numbers
 
-On this machine, a cache hit for `fib(35)` completes in 0.03 s wall time and CPython needs 1.22 s. The interpreter fallback is a correctness baseline, not a performance path: it needs 25.72 s. A cold start pays compilation and linking before the same run.
+On this machine, a cache hit for `fib(35)` completes in 0.06 s wall time and CPython needs 1.38 s. The cache hit includes the runtime version probe that keys the cache. The interpreter fallback is a correctness baseline, not a performance path: it needs 28.31 s. A cold start pays compilation and linking before the same run.
 
-`plain.py` now compiles natively and runs in 0.00 s wall time on this measurement (10 ms resolution), against 0.01 s for CPython. `http-loopback.py` and `stream-scan.py` still fall back to CPython in the current subset, so their rune and CPython times are the same in this run.
+`plain.py` now compiles natively and runs in 0.01 s wall time on this measurement (10 ms resolution), against 0.01 s for CPython. `http-loopback.py` and `stream-scan.py` still fall back to CPython in the current subset, so their rune and CPython times are the same in this run.
 
 [Yidika](https://github.com/yidika-lab/yidika) publishes `fib(35)` at 0.034 s with LLVM ahead of time compilation on a Ryzen 5 4500U, against 0.036 s for `rustc -O`. Those figures come from the Yidika project and are quoted as attribution, not reproduced here. rune reports its own numbers with its own command and workload.
 
