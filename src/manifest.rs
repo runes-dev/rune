@@ -64,8 +64,24 @@ pub fn dev_import_packages(text: &str) -> Result<Vec<String>, String> {
                 }
             }
         }
+    } else if let Some(tbl) = packages.as_table() {
+        for (name, item) in tbl.iter() {
+            if item_dev(item) {
+                out.push(name.to_string());
+            }
+        }
     }
     Ok(out)
+}
+
+fn item_dev(item: &toml_edit::Item) -> bool {
+    match item {
+        toml_edit::Item::Value(toml_edit::Value::InlineTable(tbl)) => {
+            tbl.get("dev").and_then(|d| d.as_bool()).unwrap_or(false)
+        }
+        toml_edit::Item::Table(tbl) => tbl.get("dev").and_then(|d| d.as_bool()).unwrap_or(false),
+        _ => false,
+    }
 }
 
 pub fn load_capabilities(path: &Path) -> Result<Capabilities, String> {
@@ -217,5 +233,16 @@ packages = [{name = "vite", dev = true}, {name = "react", dev = false}]
 "#;
         let dev = dev_import_packages(text).unwrap();
         assert_eq!(dev, vec!["vite"]);
+    }
+
+    #[test]
+    fn test_dev_import_packages_reads_keyed_tables() {
+        let text = r#"
+[tool.rune.imports.packages]
+react = { version = "19.0.0", integrity = "sha512-a" }
+typescript = { version = "5.7.0", integrity = "sha512-b", dev = true }
+"#;
+        let dev = dev_import_packages(text).unwrap();
+        assert_eq!(dev, vec!["typescript"]);
     }
 }
