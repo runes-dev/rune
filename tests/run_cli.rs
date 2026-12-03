@@ -54,6 +54,21 @@ fn test_run_falls_back_to_cpython_after_a_native_build_error() {
 }
 
 #[test]
+fn test_run_warns_once_when_it_uses_the_host_python() {
+    let directory = project("host-warning");
+    let source = directory.join("main.py");
+    std::fs::write(&source, "import json\nprint(json.dumps({'ok': True}))\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rune"))
+        .arg("main.py")
+        .env_remove("RUNE_PYTHON")
+        .current_dir(&directory)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(stderr.matches("using the host Python").count(), 1);
+}
+
+#[test]
 fn test_run_propagates_cpython_exit_code() {
     let directory = project("exit");
     let source = directory.join("main.py");
