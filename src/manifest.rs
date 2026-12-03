@@ -76,6 +76,34 @@ pub fn load_capabilities(path: &Path) -> Result<Capabilities, String> {
     parse_capabilities(&text)
 }
 
+pub fn capabilities_present(text: &str) -> Result<bool, String> {
+    let doc: toml_edit::DocumentMut = text
+        .parse()
+        .map_err(|e: toml_edit::TomlError| e.to_string())?;
+    Ok(doc
+        .get("tool")
+        .and_then(|t| t.get("rune"))
+        .and_then(|r| r.get("capabilities"))
+        .is_some())
+}
+
+pub fn ensure_dev_fetch_net_allowed(path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    if !capabilities_present(&text)? {
+        return Ok(());
+    }
+    let cap = parse_capabilities(&text)?;
+    if cap.net.is_empty() {
+        return Err(
+            "fetching dev packages requires [tool.rune.capabilities].net at sync time".to_string(),
+        );
+    }
+    Ok(())
+}
+
 fn string_array(table: &toml_edit::Table, key: &str) -> Vec<String> {
     let item = if let Some((head, tail)) = key.split_once('.') {
         table
@@ -141,6 +169,44 @@ name = "solid-js"
 "#;
         let dev = dev_import_packages(text).unwrap();
         assert_eq!(dev, vec!["vite"]);
+    }
+
+    #[test]
+    fn test_capabilities_present_detects_section() {
+        assert!(capabilities_present("[tool.rune.capabilities]\nnet = []\n").unwrap());
+        assert!(!capabilities_present("[project]\nname = \"x\"\n").unwrap());
+    }
+
+    #[test]
+    fn test_ensure_dev_fetch_net_allowed_rejects_empty_net() {
+        let dir = std::env::temp_dir().join(format!("rune-net-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("pyproject.toml"),
+            "[tool.rune.capabilities]\nnet = []\n",
+        )
+        .unwrap();
+        let err = ensure_dev_fetch_net_allowed(&dir.join("pyproject.toml")).unwrap_err();
+        assert!(err.contains("[tool.rune.capabilities].net"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_ensure_dev_fetch_net_allowed_allows_missing_file() {
+        let path = std::env::temp_dir().join("rune-missing-pyproject.toml");
+        let _ = std::fs::remove_file(&path);
+        assert!(ensure_dev_fetch_net_allowed(&path).is_ok());
+    }
+
+    #[test]
+    fn test_ensure_dev_fetch_net_allowed_allows_without_capabilities() {
+        let dir = std::env::temp_dir().join(format!("rune-nocap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("pyproject.toml"), "[project]\nname = \"x\"\n").unwrap();
+        assert!(ensure_dev_fetch_net_allowed(&dir.join("pyproject.toml")).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
