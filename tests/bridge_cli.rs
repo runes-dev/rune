@@ -75,7 +75,7 @@ fn runtime_root() -> PathBuf {
 fn run(workspace: &Workspace, script: &Path) -> Output {
     let _guard = spawning();
     Command::new(workspace.rune())
-        .arg("--fallback")
+        .arg("--cpython")
         .arg(script)
         .env_remove("RUNE_PYTHON")
         .output()
@@ -245,7 +245,7 @@ fn test_python_override_keeps_the_subprocess() {
     let output = {
         let _guard = spawning();
         Command::new(workspace.rune())
-            .arg("--fallback")
+            .arg("--cpython")
             .arg(&script)
             .env("RUNE_PYTHON", &stub)
             .output()
