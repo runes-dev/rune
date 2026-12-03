@@ -1,4 +1,5 @@
 pub mod ast;
+pub mod build_command;
 pub mod cache;
 pub mod check_command;
 pub mod cli;
