@@ -37,3 +37,14 @@ The packaging step caches a fetched tree in `target/runtime-cache/<triple>`.
 `rune python --version` starts the resolved runtime, so the version comes from Python itself. Every argument is forwarded, including `-c`, `-m` and a script path, and rune exits with the runtime exit code.
 
 The resolved version is recorded in `rune.lock` as `python = "..."`, and the native cache key includes it, so a runtime change does not reuse a binary built for another Python. See [the lock file](packages.md) and [the run command](run.md).
+
+## The in process bridge
+
+The `python-bridge` feature links the pinned runtime into rune. It is off by default until the bridge runs on all four targets. Building it needs the staged runtime and `PYO3_PYTHON`:
+
+```bash
+python3 -m scripts.release.runtime --out-dir target/runtime
+PYO3_PYTHON="$PWD/target/runtime/bin/python3" cargo test --features python-bridge --lib bridge
+```
+
+`build.rs` adds `<runtime>/lib` to the link search and an rpath relative to the binary, so a release archive finds its runtime without `LD_LIBRARY_PATH`. The Linux CI job runs the bridge tests; the other targets keep testing the default build until `run_with_cpython` routes through the bridge. See [RFC-0002](rfc/0002-pyo3-bridge.md).
