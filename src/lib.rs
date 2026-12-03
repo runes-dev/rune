@@ -18,6 +18,7 @@ pub mod serve_command;
 pub mod task_command;
 pub mod test_command;
 pub mod tui;
+pub mod upgrade_command;
 pub mod venv;
 pub mod watch;
 
