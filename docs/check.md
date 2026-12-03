@@ -16,6 +16,6 @@ Each line has the form `path:line: RULEID: message` with one suggestion. The fir
 
 Warnings do not fail the command. `--strict` makes them fail. Syntax errors always fail. rune never writes a source file during a check.
 
-`RUNE_PYTHON` selects the interpreter used to parse the files, as with [docs/test.md](test.md). A directory scan skips hidden directories, `__pycache__` and `@rune`.
+The interpreter is resolved as with [docs/test.md](test.md): `RUNE_PYTHON`, then the runtime shipped with rune, then the host. A directory scan skips hidden directories, `__pycache__` and `@rune`.
 
 Ownership rule `R0201`, reference cycle rule `R0301` and `--fix` stay in [Issue #14](https://github.com/runes-dev/rune/issues/14) until annotations and ownership are defined in [Issue #10](https://github.com/runes-dev/rune/issues/10) and [Issue #13](https://github.com/runes-dev/rune/issues/13).
