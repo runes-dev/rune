@@ -101,8 +101,23 @@ fn copy_rune(directory: &Path) -> PathBuf {
     let temporary = executable.with_extension("tmp");
     std::fs::copy(env!("CARGO_BIN_EXE_rune"), &temporary).unwrap();
     std::fs::rename(&temporary, &executable).unwrap();
+    link_runtime(directory);
     executable
 }
+
+/// With the bridge, the binary links the pinned interpreter, so a copy needs
+/// the shared library that a release archive ships under `runtime`.
+#[cfg(all(feature = "python-bridge", unix))]
+fn link_runtime(directory: &Path) {
+    let python = PathBuf::from(env!("RUNE_BUILD_PYTHON"));
+    let root = python.parent().and_then(Path::parent).unwrap();
+    let library = directory.join("runtime").join("lib");
+    std::fs::create_dir_all(library.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(root.join("lib"), &library).unwrap();
+}
+
+#[cfg(not(all(feature = "python-bridge", unix)))]
+fn link_runtime(_directory: &Path) {}
 
 #[cfg(unix)]
 fn embedded_rune(directory: &Path, version: &str) -> PathBuf {
