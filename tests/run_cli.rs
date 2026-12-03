@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn project(label: &str) -> PathBuf {
@@ -53,12 +53,20 @@ fn test_run_falls_back_to_cpython_after_a_native_build_error() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("NameError"));
 }
 
+fn isolated_rune(directory: &Path) -> PathBuf {
+    let name = if cfg!(windows) { "rune.exe" } else { "rune" };
+    let executable = directory.join("bin").join(name);
+    std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_rune"), &executable).unwrap();
+    executable
+}
+
 #[test]
 fn test_run_warns_once_when_it_uses_the_host_python() {
     let directory = project("host-warning");
     let source = directory.join("main.py");
     std::fs::write(&source, "import json\nprint(json.dumps({'ok': True}))\n").unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_rune"))
+    let output = Command::new(isolated_rune(&directory))
         .arg("main.py")
         .env_remove("RUNE_PYTHON")
         .current_dir(&directory)
