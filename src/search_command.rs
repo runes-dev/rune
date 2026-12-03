@@ -23,7 +23,7 @@ pub fn arguments(query: &str) -> Vec<String> {
 }
 
 pub fn run(query: &str) -> Result<(), String> {
-    let interpreter = crate::test_command::interpreter(std::env::var("RUNE_PYTHON").ok());
+    let interpreter = crate::runtime::interpreter()?;
     let status = ProcessCommand::new(interpreter)
         .args(arguments(query))
         .status()
