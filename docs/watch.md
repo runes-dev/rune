@@ -9,7 +9,7 @@ rune --watch main.py
 rune main.py --watch
 ```
 
-The child process runs with the same flags as the original command, except `--watch`. Flags such as `--fallback`, `--no-cache` and `--emit-ir` therefore apply to every restart.
+The child process runs with the same flags as the original command, except `--watch`. Flags such as `--fallback`, `--cpython`, `--no-cache` and `--emit-ir` therefore apply to every restart.
 
 The compiled binary stays in the user cache directory. No generated file is written to the project root. Timings go to stderr and program output goes to stdout, as in a normal run.
 
