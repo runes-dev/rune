@@ -181,6 +181,30 @@ fn test_python_version_reports_the_embedded_runtime() {
 
 #[cfg(unix)]
 #[test]
+fn test_python_uses_the_versioned_runtime_under_bin() {
+    let directory = project("versioned");
+    let executable = copy_rune(&directory);
+    let python = directory
+        .join("versions")
+        .join(env!("CARGO_PKG_VERSION"))
+        .join("runtime")
+        .join("bin")
+        .join("python3");
+    std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+    write_executable(
+        &python,
+        "#!/bin/sh\nif [ \"$1\" = \"-c\" ]; then echo 3.14.10; elif [ \"$1\" = \"--version\" ]; then echo \"Python 3.14.10\"; fi\n",
+    );
+    let output = run_executable(&executable, &directory, &["python", "--version"], None);
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "Python 3.14.10"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn test_python_override_wins_over_the_embedded_runtime() {
     let directory = project("embedded-override");
     let executable = embedded_rune(&directory, "3.14.10");
