@@ -3,8 +3,11 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const VERSION: &str = "rune-0.2.1";
+
+static BUILD_ID: AtomicU64 = AtomicU64::new(0);
 
 pub struct Build {
     pub binary: PathBuf,
@@ -56,9 +59,25 @@ pub fn build(source: &str, cache_dir: &Path, no_cache: bool) -> Result<Build, St
         });
     }
     let ir = codegen::emit_ir(&crate::parser::parse(source)?);
-    std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    let staging = staging_directory(&directory);
+    std::fs::create_dir_all(&staging).map_err(|error| error.to_string())?;
+    let result = compile_into(&staging, &ir).and_then(|staged| publish(&staged, &binary));
+    let _ = std::fs::remove_dir_all(&staging);
+    result.map(|()| Build {
+        binary,
+        from_cache: false,
+    })
+}
+
+fn staging_directory(directory: &Path) -> PathBuf {
+    let id = BUILD_ID.fetch_add(1, Ordering::Relaxed);
+    directory.join(format!("build-{}-{id}", std::process::id()))
+}
+
+fn compile_into(directory: &Path, ir: &str) -> Result<PathBuf, String> {
     let ir_path = directory.join("program.ll");
-    std::fs::write(&ir_path, &ir).map_err(|error| error.to_string())?;
+    let binary = directory.join(program_name());
+    std::fs::write(&ir_path, ir).map_err(|error| error.to_string())?;
     let output = Command::new("clang")
         .arg("-O2")
         .arg("-Wno-override-module")
@@ -76,10 +95,20 @@ pub fn build(source: &str, cache_dir: &Path, no_cache: bool) -> Result<Build, St
             .trim();
         return Err(format!("native build failed: {detail}"));
     }
-    Ok(Build {
-        binary,
-        from_cache: false,
-    })
+    Ok(binary)
+}
+
+fn publish(staged: &Path, binary: &Path) -> Result<(), String> {
+    if std::fs::rename(staged, binary).is_ok() {
+        return Ok(());
+    }
+    if binary.is_file() {
+        return Ok(());
+    }
+    Err(format!(
+        "cannot publish the native binary to {}",
+        binary.display()
+    ))
 }
 
 fn key(source: &str) -> String {
@@ -159,6 +188,41 @@ mod tests {
             panic!("expected a native build error");
         };
         assert!(error.starts_with("native build failed"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_build_survives_concurrent_calls() {
+        let dir = temporary_dir("concurrent");
+        let source = "print(7)\n";
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let dir = dir.clone();
+                std::thread::spawn(move || build(source, &dir, false).map(|build| build.binary))
+            })
+            .collect();
+        let binaries: Vec<PathBuf> = handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap().unwrap())
+            .collect();
+        assert!(binaries.iter().all(|binary| binary.is_file()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_publish_keeps_a_published_binary() {
+        let dir = temporary_dir("publish-existing");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("program"), b"binary").unwrap();
+        assert!(publish(&dir.join("missing"), &dir.join("program")).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_publish_reports_a_missing_staged_binary() {
+        let dir = temporary_dir("publish-missing");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(publish(&dir.join("missing"), &dir.join("program")).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
