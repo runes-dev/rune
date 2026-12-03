@@ -39,14 +39,6 @@ pub fn venv_args_without_pip(root: &Path) -> Vec<String> {
     ]
 }
 
-pub fn python() -> &'static str {
-    if cfg!(windows) {
-        "python"
-    } else {
-        "python3"
-    }
-}
-
 pub fn create(root: &Path) -> Result<(), String> {
     if run_venv(venv_args(root))?.success() {
         return Ok(());
@@ -61,7 +53,7 @@ pub fn create(root: &Path) -> Result<(), String> {
 }
 
 fn run_venv(arguments: Vec<String>) -> Result<std::process::ExitStatus, String> {
-    ProcessCommand::new(python())
+    ProcessCommand::new(crate::runtime::host_python())
         .args(arguments)
         .status()
         .map_err(|error| error.to_string())
