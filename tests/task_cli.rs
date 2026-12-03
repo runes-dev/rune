@@ -117,6 +117,28 @@ fn test_task_stops_when_main_fails() {
 }
 
 #[test]
+fn test_task_stops_when_post_fails() {
+    let directory = project(
+        "post-fails",
+        &format!(
+            "deploy = \"echo main\"\npostdeploy = \"{}\"\n",
+            exit_command(9)
+        ),
+    );
+    let output = run(&directory, &["task", "deploy"]);
+    assert_eq!(output.status.code(), Some(9));
+    assert_eq!(stdout(&output), "main");
+}
+
+#[test]
+#[cfg(unix)]
+fn test_task_does_not_forward_arguments_to_hooks() {
+    let directory = project("hook-args", "predeploy = \"echo pre\"\ndeploy = \"echo\"\n");
+    let output = run(&directory, &["task", "deploy", "one"]);
+    assert_eq!(stdout(&output), "pre\none");
+}
+
+#[test]
 fn test_task_lists_scripts() {
     let directory = project("list", "hello = \"echo hello\"\ndeploy = \"echo deploy\"\n");
     let output = run(&directory, &["task"]);
