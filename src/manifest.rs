@@ -1,4 +1,5 @@
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Capabilities {
@@ -118,6 +119,48 @@ pub fn ensure_dev_fetch_net_allowed(path: &Path) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+pub fn parse_scripts(text: &str) -> Result<BTreeMap<String, String>, String> {
+    let doc: toml_edit::DocumentMut = text
+        .parse()
+        .map_err(|e: toml_edit::TomlError| e.to_string())?;
+    let Some(scripts) = doc
+        .get("tool")
+        .and_then(|t| t.get("rune"))
+        .and_then(|r| r.get("scripts"))
+        .and_then(|s| s.as_table_like())
+    else {
+        return Ok(BTreeMap::new());
+    };
+    let mut out = BTreeMap::new();
+    for (name, item) in scripts.iter() {
+        if let Some(command) = item.as_str() {
+            out.insert(name.to_string(), command.to_string());
+        }
+    }
+    Ok(out)
+}
+
+pub fn load_scripts(path: &Path) -> Result<BTreeMap<String, String>, String> {
+    if !path.exists() {
+        return Ok(BTreeMap::new());
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    parse_scripts(&text)
+}
+
+pub fn find_project_manifest(start: &Path) -> Option<PathBuf> {
+    let mut directory = start.to_path_buf();
+    loop {
+        let candidate = directory.join("pyproject.toml");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        if !directory.pop() {
+            return None;
+        }
+    }
 }
 
 fn string_array(table: &toml_edit::Table, key: &str) -> Vec<String> {
@@ -244,5 +287,73 @@ typescript = { version = "5.7.0", integrity = "sha512-b", dev = true }
 "#;
         let dev = dev_import_packages(text).unwrap();
         assert_eq!(dev, vec!["typescript"]);
+    }
+
+    #[test]
+    fn test_parse_scripts_reads_the_table() {
+        let text = r#"
+[tool.rune.scripts]
+dev = "rune serve app.py --watch"
+start = "rune serve app.py"
+"#;
+        let scripts = parse_scripts(text).unwrap();
+        assert_eq!(scripts.get("dev").unwrap(), "rune serve app.py --watch");
+        assert_eq!(scripts.get("start").unwrap(), "rune serve app.py");
+    }
+
+    #[test]
+    fn test_parse_scripts_defaults_when_missing() {
+        let scripts = parse_scripts("[project]\nname = \"demo\"\n").unwrap();
+        assert!(scripts.is_empty());
+    }
+
+    #[test]
+    fn test_parse_scripts_reads_the_inline_table() {
+        let text = r#"
+[tool.rune]
+scripts = { hello = "echo hello" }
+"#;
+        let scripts = parse_scripts(text).unwrap();
+        assert_eq!(scripts.get("hello").unwrap(), "echo hello");
+    }
+
+    #[test]
+    fn test_parse_scripts_ignores_non_string_entries() {
+        let text = r#"
+[tool.rune.scripts]
+hello = "echo hello"
+broken = 7
+"#;
+        let scripts = parse_scripts(text).unwrap();
+        assert_eq!(scripts.len(), 1);
+    }
+
+    #[test]
+    fn test_load_scripts_returns_empty_for_a_missing_file() {
+        let path = std::env::temp_dir().join("rune-missing-scripts.toml");
+        let _ = std::fs::remove_file(&path);
+        assert!(load_scripts(&path).unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_find_project_manifest_walks_up_from_a_subdirectory() {
+        let directory = std::env::temp_dir().join(format!("rune-manifest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        let nested = directory.join("src").join("app");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(directory.join("pyproject.toml"), "[project]\n").unwrap();
+        let found = find_project_manifest(&nested).unwrap();
+        assert_eq!(found, directory.join("pyproject.toml"));
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn test_find_project_manifest_returns_none_without_a_manifest() {
+        let directory =
+            std::env::temp_dir().join(format!("rune-no-manifest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        assert!(find_project_manifest(&directory).is_none());
+        let _ = std::fs::remove_dir_all(&directory);
     }
 }
