@@ -2,13 +2,7 @@ use std::path::Path;
 use std::process::Command as ProcessCommand;
 
 pub fn interpreter(override_value: Option<String>) -> String {
-    override_value.unwrap_or_else(|| {
-        if cfg!(windows) {
-            "python".to_string()
-        } else {
-            "python3".to_string()
-        }
-    })
+    override_value.unwrap_or_else(|| crate::runtime::host_python().to_string())
 }
 
 pub fn arguments(directory: Option<&Path>) -> Vec<String> {
@@ -25,7 +19,7 @@ pub fn arguments(directory: Option<&Path>) -> Vec<String> {
 }
 
 pub fn run(directory: Option<&Path>) -> Result<(), String> {
-    let interpreter = interpreter(std::env::var("RUNE_PYTHON").ok());
+    let interpreter = crate::runtime::interpreter()?;
     let status = ProcessCommand::new(interpreter)
         .args(arguments(directory))
         .status()
