@@ -1,0 +1,63 @@
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Command;
+use std::process::Output;
+
+fn project(label: &str) -> PathBuf {
+    let directory =
+        std::env::temp_dir().join(format!("rune-build-cli-{label}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    directory
+}
+
+fn source(result: u32) -> String {
+    format!(
+        "def fib(n: int) -> int:\n    if n < 2:\n        return n\n    return fib(n - 1) + fib(n - 2)\n\n\nprint(fib({result}))\n"
+    )
+}
+
+fn run(directory: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_rune"))
+        .args(args)
+        .current_dir(directory)
+        .output()
+        .unwrap()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn binary(directory: &Path) -> PathBuf {
+    directory
+        .join("dist")
+        .join(format!("main{}", std::env::consts::EXE_SUFFIX))
+}
+
+#[test]
+fn test_build_writes_the_binary_to_dist() {
+    let directory = project("writes");
+    std::fs::write(directory.join("main.py"), source(5)).unwrap();
+    let output = run(&directory, &["build", "main.py"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(binary(&directory).is_file());
+}
+
+#[test]
+fn test_build_binary_prints_the_program_output() {
+    let directory = project("runs");
+    std::fs::write(directory.join("main.py"), source(5)).unwrap();
+    assert!(run(&directory, &["build", "main.py"]).status.success());
+    let output = Command::new(binary(&directory)).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "5");
+}
+
+#[test]
+fn test_build_reports_a_source_outside_the_compiled_subset() {
+    let directory = project("outside");
+    std::fs::write(directory.join("main.py"), "pint(1)\n").unwrap();
+    let output = run(&directory, &["build", "main.py"]);
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("rune build"));
+}
