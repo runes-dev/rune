@@ -4,7 +4,7 @@ import shutil
 import tarfile
 import zipfile
 
-from . import assets, build, checksums, targets, version as versions
+from . import assets, build, checksums, runtime, targets, version as versions
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -14,13 +14,16 @@ def build_archive(
     version: str,
     target: targets.Target,
     out_dir: pathlib.Path,
+    runtime_dir: pathlib.Path | None = None,
 ) -> pathlib.Path:
     source = build.binary_path(root, target)
     if not source.is_file():
         raise FileNotFoundError(source)
+    if runtime_dir is None:
+        runtime_dir = runtime.ensure(root, target)
     out_dir = pathlib.Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    stage = stage_tree(root, target, out_dir)
+    stage = stage_tree(root, target, out_dir, runtime_dir)
     archive = out_dir / assets.name(version, target)
     if target.ext == "zip":
         write_zip(stage, archive)
@@ -30,7 +33,12 @@ def build_archive(
     return archive
 
 
-def stage_tree(root: pathlib.Path, target: targets.Target, out_dir: pathlib.Path) -> pathlib.Path:
+def stage_tree(
+    root: pathlib.Path,
+    target: targets.Target,
+    out_dir: pathlib.Path,
+    runtime_dir: pathlib.Path,
+) -> pathlib.Path:
     stage = out_dir / "stage" / "rune"
     binary = stage / build.stage_binary_name(target)
     binary.parent.mkdir(parents=True, exist_ok=True)
@@ -38,6 +46,7 @@ def stage_tree(root: pathlib.Path, target: targets.Target, out_dir: pathlib.Path
     shutil.copy2(build.alias_path(root, target), stage / build.stage_alias_name(target))
     for document in ("README.md", "LICENSE"):
         shutil.copy2(root / document, stage / document)
+    runtime.stage(runtime_dir, stage / "runtime", target)
     return stage
 
 
