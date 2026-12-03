@@ -3,12 +3,23 @@ import gzip
 import io
 import pathlib
 import tarfile
+from dataclasses import dataclass
 
 from . import assets, checksums, targets, version as versions
 
 MAINTAINER = "Espoir Loemba <Espoir-Loem@users.noreply.github.com>"
 DESCRIPTION = "Ahead of time Python compiler and runtime"
 DETAIL = "rune compiles a supported subset of Python to a native binary, caches it, and runs it."
+RUNTIME_DIR = "usr/lib/rune/runtime"
+
+
+@dataclass(frozen=True)
+class Entry:
+    """One member of the data archive: a regular file or a symlink."""
+
+    mode: int
+    data: bytes = b""
+    link: str = ""
 
 
 def control(version: str, architecture: str = "amd64") -> str:
@@ -24,22 +35,41 @@ def control(version: str, architecture: str = "amd64") -> str:
     )
 
 
-def tar_bytes(files: dict[str, bytes], mode: int) -> bytes:
+def tar_entries(files: dict[str, Entry]) -> bytes:
     buffer = io.BytesIO()
     with gzip.GzipFile(fileobj=buffer, mode="wb", mtime=0) as compressed:
         with tarfile.open(fileobj=compressed, mode="w") as archive:
             for name in sorted(files):
-                payload = files[name]
-                info = tarfile.TarInfo(name)
-                info.size = len(payload)
-                info.mtime = 0
-                info.mode = mode
-                info.uid = 0
-                info.gid = 0
-                info.uname = ""
-                info.gname = ""
-                archive.addfile(info, io.BytesIO(payload))
+                add_member(archive, name, files[name])
     return buffer.getvalue()
+
+
+def add_member(archive: tarfile.TarFile, name: str, entry: Entry) -> None:
+    info = tarfile.TarInfo(name)
+    info.mtime = 0
+    info.mode = entry.mode
+    info.uid = 0
+    info.gid = 0
+    info.uname = ""
+    info.gname = ""
+    if entry.link:
+        info.type = tarfile.SYMTYPE
+        info.linkname = entry.link
+        archive.addfile(info)
+        return
+    info.size = len(entry.data)
+    archive.addfile(info, io.BytesIO(entry.data))
+
+
+def tar_bytes(files: dict[str, bytes], mode: int) -> bytes:
+    return tar_entries({name: Entry(mode, payload) for name, payload in files.items()})
+
+
+def runtime_mode(name: str) -> int:
+    path = pathlib.PurePosixPath(name)
+    if "bin" in path.parts or ".so" in path.name:
+        return 0o755
+    return 0o644
 
 
 def ar_archive(members: list[tuple[str, bytes]]) -> bytes:
@@ -73,29 +103,57 @@ def ar_members(data: bytes) -> list[tuple[str, bytes]]:
     return members
 
 
-def package(version: str, binaries: dict[str, bytes]) -> bytes:
+def package(
+    version: str,
+    binaries: dict[str, bytes],
+    runtime: dict[str, Entry] | None = None,
+) -> bytes:
     metadata = tar_bytes({"./control": control(version).encode("utf-8")}, 0o644)
-    payload = tar_bytes({f"./{name}": data for name, data in binaries.items()}, 0o755)
+    files = {f"./{name}": Entry(0o755, payload) for name, payload in binaries.items()}
+    for name, entry in (runtime or {}).items():
+        files[f"./{name}"] = Entry(runtime_mode(name), entry.data, entry.link)
     return ar_archive([
         ("debian-binary", b"2.0\n"),
         ("control.tar.gz", metadata),
-        ("data.tar.gz", payload),
+        ("data.tar.gz", tar_entries(files)),
     ])
 
 
-def extract_binaries(archive: pathlib.Path) -> dict[str, bytes]:
-    binaries: dict[str, bytes] = {}
+def archive_path(name: str) -> pathlib.PurePosixPath:
+    return pathlib.PurePosixPath(name.removeprefix("./"))
+
+
+def extract_tree(archive: pathlib.Path, directory: str) -> dict[str, Entry]:
+    entries: dict[str, Entry] = {}
     with tarfile.open(archive, "r:gz") as contents:
         for member in contents.getmembers():
-            if not member.isfile() or "/bin/" not in member.name:
+            path = archive_path(member.name)
+            if path.parts[:2] != ("rune", directory) or member.isdir():
+                continue
+            relative = "/".join(path.parts[2:])
+            if member.issym():
+                entries[relative] = Entry(0o777, link=member.linkname)
                 continue
             extracted = contents.extractfile(member)
-            if extracted is None:
-                continue
-            binaries[f"usr/bin/{pathlib.PurePosixPath(member.name).name}"] = extracted.read()
+            if extracted is not None:
+                entries[relative] = Entry(runtime_mode(relative), extracted.read())
+    return entries
+
+
+def extract_binaries(archive: pathlib.Path) -> dict[str, bytes]:
+    binaries = {
+        f"usr/bin/{name}": entry.data
+        for name, entry in extract_tree(archive, "bin").items()
+    }
     if set(binaries) != {"usr/bin/rune", "usr/bin/rx"}:
         raise ValueError("archive does not contain rune and rx")
     return binaries
+
+
+def extract_runtime(archive: pathlib.Path) -> dict[str, Entry]:
+    return {
+        f"{RUNTIME_DIR}/{name}": entry for name, entry in extract_tree(archive, "runtime").items()
+    }
 
 
 def build_deb(
@@ -104,12 +162,16 @@ def build_deb(
     version: str | None = None,
 ) -> pathlib.Path:
     source = pathlib.Path(archive)
+    binaries = extract_binaries(source)
+    runtime = extract_runtime(source)
+    if not runtime:
+        raise ValueError("archive does not contain the runtime")
     release = version or source.name.removeprefix("rune-").split("-", 1)[0]
     destination = pathlib.Path(out_dir)
     destination.mkdir(parents=True, exist_ok=True)
     name = assets.name(release, targets.LINUX).replace(".tar.gz", ".deb")
     result = destination / name
-    result.write_bytes(package(release, extract_binaries(source)))
+    result.write_bytes(package(release, binaries, runtime))
     return result
 
 
