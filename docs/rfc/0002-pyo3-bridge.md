@@ -65,6 +65,8 @@ Exit status:
 - A parity test runs a fixture through the native path, the bridge and host CPython, then compares stdout, stderr and exit status byte for byte.
 - Fixtures cover `print`, `sys.argv`, `sys.exit(3)`, `sys.exit("message")`, an uncaught exception, `import json`, `importlib`, `eval`, a metaclass and non ASCII output.
 - A `RUNE_PYTHON` stub writes a marker when executed. The bridge test asserts the marker is absent, which proves no `python3` subprocess was spawned.
+- A fixture reports `os.getppid()` into a file, so the test proves the script runs in the rune process rather than in a child.
+- Four fixtures (plain print, `eval`, `importlib`, a metaclass) run through `rune --cpython` and through the host CPython, and the test compares the exit status, stdout and stderr byte for byte.
 - An initialization test asserts `sys.version` is the pinned version and `sys.executable` is the runtime interpreter.
 - A build test asserts the release archive contains the Windows DLLs next to `rune.exe`.
 - The parity harness runs on Linux x86_64, macOS x86_64, macOS arm64 and Windows x86_64.
@@ -73,9 +75,9 @@ Exit status:
 
 1. Land the build plumbing and `run_source` behind the feature, with the parity fixture on one target. Done on Linux.
 2. Add `run_module` and `call_function`. Done.
-3. Route `run_with_cpython` through the bridge on all four targets. Done for the embedded runtime on Linux and Windows.
+3. Route `run_with_cpython` through the bridge on all four targets. Done for the embedded runtime on all four targets, and `rune --cpython <file>` forces that path.
 4. Remove the subprocess call from the embedded path; keep it for `RUNE_PYTHON` and the host fallback.
-5. Remove the `python-bridge` feature once CI builds and tests it on every target. Linux and Windows build it today.
+5. Remove the `python-bridge` feature once CI builds and tests it on every target and every artifact carries the runtime. Linux, macOS x86_64, macOS arm64 and Windows build and test it today; the Debian package has no runtime yet, so release builds keep the feature off until it does.
 
 ## Open questions
 
