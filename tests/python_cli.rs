@@ -39,13 +39,43 @@ fn stub_python(directory: &Path) -> PathBuf {
 }
 
 fn run(directory: &Path, arguments: &[&str], rune_python: Option<&Path>) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_rune"));
+    run_executable(
+        Path::new(env!("CARGO_BIN_EXE_rune")),
+        directory,
+        arguments,
+        rune_python,
+    )
+}
+
+fn run_executable(
+    executable: &Path,
+    directory: &Path,
+    arguments: &[&str],
+    rune_python: Option<&Path>,
+) -> Output {
+    let mut command = Command::new(executable);
     command.args(arguments).current_dir(directory);
     match rune_python {
         Some(path) => command.env("RUNE_PYTHON", path),
         None => command.env_remove("RUNE_PYTHON"),
     };
     command.output().unwrap()
+}
+
+#[cfg(unix)]
+fn embedded_rune(directory: &Path, version: &str) -> PathBuf {
+    let executable = directory.join("bin").join("rune");
+    std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_rune"), &executable).unwrap();
+    let python = directory.join("runtime").join("bin").join("python3");
+    std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+    write_executable(
+        &python,
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = \"-c\" ]; then echo {version}; elif [ \"$1\" = \"--version\" ]; then echo \"Python {version}\"; fi\n"
+        ),
+    );
+    executable
 }
 
 #[test]
@@ -104,4 +134,59 @@ fn test_python_reports_a_missing_override() {
     let output = run(&directory, &["python"], Some(&missing));
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("cannot start Python"));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_python_prints_the_embedded_runtime_without_a_warning() {
+    let directory = project("embedded");
+    let executable = embedded_rune(&directory, "3.14.10");
+    let output = run_executable(&executable, &directory, &["python"], None);
+    assert!(output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("using the host Python"),
+        "stderr: {stderr}"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        directory
+            .join("runtime")
+            .join("bin")
+            .join("python3")
+            .display()
+            .to_string()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_python_version_reports_the_embedded_runtime() {
+    let directory = project("embedded-version");
+    let executable = embedded_rune(&directory, "3.14.10");
+    let output = run_executable(&executable, &directory, &["python", "--version"], None);
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "Python 3.14.10"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_python_override_wins_over_the_embedded_runtime() {
+    let directory = project("embedded-override");
+    let executable = embedded_rune(&directory, "3.14.10");
+    let python = stub_python(&directory);
+    let output = run_executable(
+        &executable,
+        &directory,
+        &["python", "--version"],
+        Some(&python),
+    );
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "Python 3.12.7"
+    );
 }
