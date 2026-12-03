@@ -221,8 +221,8 @@ fn read(stream: &Bound<'_, PyAny>) -> Result<String, String> {
 
 fn initialize(python: &Path) -> Result<PathBuf, String> {
     let root = runtime_root(python)?;
-    let home = c_string(&root)?;
-    let program = c_string(python)?;
+    let home = wide(&root)?;
+    let program = wide(python)?;
     unsafe {
         let mut config: pyo3::ffi::PyConfig = std::mem::zeroed();
         pyo3::ffi::PyConfig_InitPythonConfig(&mut config);
@@ -233,7 +233,7 @@ fn initialize(python: &Path) -> Result<PathBuf, String> {
             (std::ptr::addr_of_mut!((*pointer).executable), &program),
             (std::ptr::addr_of_mut!((*pointer).base_executable), &program),
         ] {
-            let status = pyo3::ffi::PyConfig_SetBytesString(pointer, field, value.as_ptr());
+            let status = pyo3::ffi::PyConfig_SetString(pointer, field, value.as_ptr());
             if pyo3::ffi::PyStatus_Exception(status) != 0 {
                 pyo3::ffi::PyConfig_Clear(&mut config);
                 return Err(format!(
@@ -255,6 +255,28 @@ fn initialize(python: &Path) -> Result<PathBuf, String> {
         pyo3::ffi::PyEval_SaveThread();
     }
     Ok(python.to_path_buf())
+}
+
+#[cfg(unix)]
+fn wide(path: &Path) -> Result<Vec<libc::wchar_t>, String> {
+    let text = path
+        .to_str()
+        .ok_or_else(|| format!("the Python path is not UTF-8: {}", path.display()))?;
+    Ok(text
+        .chars()
+        .map(|character| character as libc::wchar_t)
+        .chain(std::iter::once(0))
+        .collect())
+}
+
+#[cfg(windows)]
+fn wide(path: &Path) -> Result<Vec<libc::wchar_t>, String> {
+    use std::os::windows::ffi::OsStrExt;
+    Ok(path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect())
 }
 
 fn c_string(path: &Path) -> Result<CString, String> {
