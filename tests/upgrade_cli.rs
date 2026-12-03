@@ -78,10 +78,12 @@ fn rx_name() -> &'static str {
 
 fn file_url(path: &Path) -> String {
     let path = path.canonicalize().unwrap();
-    if cfg!(windows) {
-        format!("file:///{}", path.display().to_string().replace('\\', "/"))
+    let text = path.display().to_string().replace('\\', "/");
+    let text = text.strip_prefix("//?/").unwrap_or(&text);
+    if text.starts_with('/') {
+        format!("file://{text}")
     } else {
-        format!("file://{}", path.display())
+        format!("file:///{text}")
     }
 }
 
