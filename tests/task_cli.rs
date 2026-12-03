@@ -25,7 +25,10 @@ fn run(directory: &Path, args: &[&str]) -> Output {
 }
 
 fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).trim().to_string()
+    String::from_utf8_lossy(&output.stdout)
+        .replace("\r\n", "\n")
+        .trim()
+        .to_string()
 }
 
 fn stderr(output: &Output) -> String {
