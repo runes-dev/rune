@@ -49,8 +49,13 @@ fn program_name() -> &'static str {
     }
 }
 
-pub fn build(source: &str, cache_dir: &Path, no_cache: bool) -> Result<Build, String> {
-    let directory = cache_dir.join(key(source));
+pub fn build(
+    source: &str,
+    cache_dir: &Path,
+    no_cache: bool,
+    runtime_version: &str,
+) -> Result<Build, String> {
+    let directory = cache_dir.join(key(source, runtime_version));
     let binary = directory.join(program_name());
     if !no_cache && binary.is_file() {
         return Ok(Build {
@@ -111,9 +116,10 @@ fn publish(staged: &Path, binary: &Path) -> Result<(), String> {
     ))
 }
 
-fn key(source: &str) -> String {
+fn key(source: &str, runtime_version: &str) -> String {
     let mut hasher = DefaultHasher::new();
     VERSION.hash(&mut hasher);
+    runtime_version.hash(&mut hasher);
     source.hash(&mut hasher);
     format!("{:016x}", hasher.finish())
 }
@@ -164,27 +170,32 @@ mod tests {
 
     #[test]
     fn test_key_is_stable_for_the_same_source() {
-        assert_eq!(key("print(1)\n"), key("print(1)\n"));
+        assert_eq!(key("print(1)\n", "3.12.7"), key("print(1)\n", "3.12.7"));
     }
 
     #[test]
     fn test_key_changes_with_the_source() {
-        assert_ne!(key("print(1)\n"), key("print(2)\n"));
+        assert_ne!(key("print(1)\n", "3.12.7"), key("print(2)\n", "3.12.7"));
+    }
+
+    #[test]
+    fn test_key_changes_with_the_runtime_version() {
+        assert_ne!(key("print(1)\n", "3.12.7"), key("print(1)\n", "3.13.0"));
     }
 
     #[test]
     fn test_build_hits_the_cache_on_the_second_call() {
         let dir = temporary_dir("hit");
         let source = "print(7)\n";
-        assert!(!build(source, &dir, false).unwrap().from_cache);
-        assert!(build(source, &dir, false).unwrap().from_cache);
+        assert!(!build(source, &dir, false, "3.12.7").unwrap().from_cache);
+        assert!(build(source, &dir, false, "3.12.7").unwrap().from_cache);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn test_build_reports_a_native_build_error() {
         let dir = temporary_dir("native-error");
-        let Err(error) = build("pint(1)\n", &dir, false) else {
+        let Err(error) = build("pint(1)\n", &dir, false, "3.12.7") else {
             panic!("expected a native build error");
         };
         assert!(error.starts_with("native build failed"));
@@ -198,7 +209,9 @@ mod tests {
         let handles: Vec<_> = (0..4)
             .map(|_| {
                 let dir = dir.clone();
-                std::thread::spawn(move || build(source, &dir, false).map(|build| build.binary))
+                std::thread::spawn(move || {
+                    build(source, &dir, false, "3.12.7").map(|build| build.binary)
+                })
             })
             .collect();
         let binaries: Vec<PathBuf> = handles
@@ -229,7 +242,7 @@ mod tests {
     #[test]
     fn test_build_rejects_invalid_source() {
         let dir = temporary_dir("invalid");
-        assert!(build("def f(\n", &dir, false).is_err());
+        assert!(build("def f(\n", &dir, false, "3.12.7").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

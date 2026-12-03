@@ -8,8 +8,14 @@ pub fn output_path(source: &Path, directory: &Path) -> PathBuf {
 pub fn run(source: &Path) -> Result<(), String> {
     let text = std::fs::read_to_string(source)
         .map_err(|error| format!("rune build: {}: {error}", source.display()))?;
-    let build = crate::cache::build(&text, &crate::cache::user_cache_dir(), false)
-        .map_err(|error| format!("rune build: {}: {error}", source.display()))?;
+    let runtime_version = crate::runtime::cache_version();
+    let build = crate::cache::build(
+        &text,
+        &crate::cache::user_cache_dir(),
+        false,
+        &runtime_version,
+    )
+    .map_err(|error| format!("rune build: {}: {error}", source.display()))?;
     let directory = Path::new("dist");
     std::fs::create_dir_all(directory).map_err(|error| format!("rune build: {error}"))?;
     let output = output_path(source, directory);

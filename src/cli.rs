@@ -683,7 +683,13 @@ fn fallback(path: &PathBuf, source: &str) -> Result<ExitCode, String> {
 }
 
 fn compiled(options: &RunOptions, source: &str) -> Result<ExitCode, String> {
-    let build = match cache::build(source, &cache::user_cache_dir(), options.no_cache) {
+    let runtime_version = crate::runtime::cache_version();
+    let build = match cache::build(
+        source,
+        &cache::user_cache_dir(),
+        options.no_cache,
+        &runtime_version,
+    ) {
         Ok(build) => build,
         Err(_) => return run_with_cpython(&options.path),
     };
