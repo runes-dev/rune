@@ -1,0 +1,512 @@
+use pyo3::exceptions::{PyKeyboardInterrupt, PySystemExit};
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyList, PyModule};
+use std::ffi::CString;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+
+/// One CPython interpreter loaded inside the rune process.
+///
+/// The interpreter is initialized once per process from the pinned runtime and is
+/// never finalized: the operating system reclaims it at exit.
+#[derive(Debug)]
+pub struct Bridge {
+    python: PathBuf,
+}
+
+static INITIALIZED: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+static RUN: Mutex<()> = Mutex::new(());
+
+impl Bridge {
+    /// Load the runtime at `python` and initialize CPython if this is the first bridge.
+    pub fn new(python: impl Into<PathBuf>) -> Result<Self, String> {
+        let python = python.into();
+        if !python.is_file() {
+            return Err(format!("no Python runtime at {}", python.display()));
+        }
+        match INITIALIZED.get_or_init(|| initialize(&python)) {
+            Ok(existing) if *existing == python => Ok(Bridge { python }),
+            Ok(existing) => Err(format!(
+                "the Python runtime is already initialized from {}",
+                existing.display()
+            )),
+            Err(error) => Err(error.clone()),
+        }
+    }
+
+    /// The interpreter this bridge runs.
+    pub fn python(&self) -> &Path {
+        &self.python
+    }
+
+    /// Run a Python file as `__main__` and return its exit code.
+    pub fn run_source(&self, path: &Path, arguments: &[String]) -> Result<i32, String> {
+        let _guard = lock();
+        Python::attach(|py| self.run_source_locked(py, path, arguments))
+    }
+
+    fn run_source_locked(
+        &self,
+        py: Python<'_>,
+        path: &Path,
+        arguments: &[String],
+    ) -> Result<i32, String> {
+        let absolute =
+            std::path::absolute(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        let filename = absolute.to_string_lossy().into_owned();
+        let c_filename = CString::new(filename.as_bytes())
+            .map_err(|_| format!("{}: the path contains a null byte", path.display()))?;
+        let file = unsafe { libc::fopen(c_filename.as_ptr(), c"r".as_ptr()) };
+        if file.is_null() {
+            return Err(format!("{}: cannot open the file", path.display()));
+        }
+        let module = match prepare_main(py, &absolute, path, arguments) {
+            Ok(module) => module,
+            Err(error) => {
+                unsafe { libc::fclose(file) };
+                return Err(py_error(error));
+            }
+        };
+        let globals = module.dict();
+        let result = unsafe {
+            pyo3::ffi::PyRun_FileExFlags(
+                file,
+                c_filename.as_ptr(),
+                pyo3::ffi::Py_file_input,
+                globals.as_ptr(),
+                globals.as_ptr(),
+                1,
+                std::ptr::null_mut(),
+            )
+        };
+        if result.is_null() {
+            let error = PyErr::take(py);
+            flush(py);
+            return match error {
+                Some(error) => exit_code(py, error),
+                None => Ok(1),
+            };
+        }
+        flush(py);
+        unsafe { pyo3::ffi::Py_DECREF(result) };
+        Ok(0)
+    }
+
+    #[cfg(test)]
+    fn capture(&self, path: &Path, arguments: &[String]) -> Result<(i32, String, String), String> {
+        let _guard = lock();
+        Python::attach(|py| {
+            let sys = py.import("sys").map_err(py_error)?;
+            let io = py.import("io").map_err(py_error)?;
+            let stdout = io.call_method0("StringIO").map_err(py_error)?;
+            let stderr = io.call_method0("StringIO").map_err(py_error)?;
+            let previous_stdout = sys.getattr("stdout").map_err(py_error)?;
+            let previous_stderr = sys.getattr("stderr").map_err(py_error)?;
+            sys.setattr("stdout", &stdout).map_err(py_error)?;
+            sys.setattr("stderr", &stderr).map_err(py_error)?;
+            let result = self.run_source_locked(py, path, arguments);
+            let _ = sys.setattr("stdout", &previous_stdout);
+            let _ = sys.setattr("stderr", &previous_stderr);
+            let code = result?;
+            let out = read(&stdout)?;
+            let err = read(&stderr)?;
+            Ok((code, out, err))
+        })
+    }
+}
+
+fn lock() -> MutexGuard<'static, ()> {
+    RUN.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn py_error(error: PyErr) -> String {
+    error.to_string()
+}
+
+#[cfg(test)]
+fn read(stream: &Bound<'_, PyAny>) -> Result<String, String> {
+    stream
+        .call_method0("getvalue")
+        .and_then(|value| value.extract::<String>())
+        .map_err(py_error)
+}
+
+fn initialize(python: &Path) -> Result<PathBuf, String> {
+    let root = runtime_root(python)?;
+    let home = c_string(&root)?;
+    let program = c_string(python)?;
+    unsafe {
+        let mut config: pyo3::ffi::PyConfig = std::mem::zeroed();
+        pyo3::ffi::PyConfig_InitPythonConfig(&mut config);
+        let pointer = &mut config as *mut pyo3::ffi::PyConfig;
+        for (field, value) in [
+            (std::ptr::addr_of_mut!((*pointer).home), &home),
+            (std::ptr::addr_of_mut!((*pointer).program_name), &program),
+            (std::ptr::addr_of_mut!((*pointer).executable), &program),
+            (std::ptr::addr_of_mut!((*pointer).base_executable), &program),
+        ] {
+            let status = pyo3::ffi::PyConfig_SetBytesString(pointer, field, value.as_ptr());
+            if pyo3::ffi::PyStatus_Exception(status) != 0 {
+                pyo3::ffi::PyConfig_Clear(&mut config);
+                return Err(format!(
+                    "Python configuration failed: {}",
+                    status_message(&status)
+                ));
+            }
+        }
+        config.parse_argv = 0;
+        config.install_signal_handlers = 0;
+        let status = pyo3::ffi::Py_InitializeFromConfig(&config);
+        pyo3::ffi::PyConfig_Clear(&mut config);
+        if pyo3::ffi::PyStatus_Exception(status) != 0 {
+            return Err(format!(
+                "Python initialization failed: {}",
+                status_message(&status)
+            ));
+        }
+        pyo3::ffi::PyEval_SaveThread();
+    }
+    Ok(python.to_path_buf())
+}
+
+fn c_string(path: &Path) -> Result<CString, String> {
+    CString::new(path.to_string_lossy().as_bytes())
+        .map_err(|_| format!("the Python path contains a null byte: {}", path.display()))
+}
+
+fn status_message(status: &pyo3::ffi::PyStatus) -> String {
+    if status.err_msg.is_null() {
+        return format!("exit code {}", status.exitcode);
+    }
+    unsafe { std::ffi::CStr::from_ptr(status.err_msg) }
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn runtime_root(python: &Path) -> Result<PathBuf, String> {
+    let directory = python
+        .parent()
+        .ok_or_else(|| format!("the Python path has no directory: {}", python.display()))?;
+    #[cfg(windows)]
+    {
+        Ok(directory.to_path_buf())
+    }
+    #[cfg(not(windows))]
+    {
+        directory
+            .parent()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| format!("the Python path has no runtime root: {}", python.display()))
+    }
+}
+
+fn prepare_main<'py>(
+    py: Python<'py>,
+    file: &Path,
+    argv0: &Path,
+    arguments: &[String],
+) -> PyResult<Bound<'py, PyModule>> {
+    let sys = py.import("sys")?;
+    let modules = sys.getattr("modules")?.cast_into::<PyDict>()?;
+    let module = PyModule::new(py, "__main__")?;
+    let dict = module.dict();
+    dict.set_item("__name__", "__main__")?;
+    dict.set_item("__file__", file.to_string_lossy().as_ref())?;
+    dict.set_item("__cached__", py.None())?;
+    dict.set_item(
+        "__loader__",
+        py.import("importlib.machinery")?
+            .getattr("SourceFileLoader")?
+            .call1(("__main__", file.to_string_lossy().as_ref()))?,
+    )?;
+    dict.set_item("__spec__", py.None())?;
+    dict.set_item("__package__", py.None())?;
+    dict.set_item("__builtins__", py.import("builtins")?)?;
+    modules.set_item("__main__", &module)?;
+    let mut argv = Vec::with_capacity(arguments.len() + 1);
+    argv.push(argv0.to_string_lossy().into_owned());
+    argv.extend(arguments.iter().cloned());
+    sys.setattr("argv", PyList::new(py, argv)?)?;
+    set_path(&sys, file)?;
+    Ok(module)
+}
+
+fn set_path(sys: &Bound<'_, PyModule>, file: &Path) -> PyResult<()> {
+    let parent = file.parent().unwrap_or_else(|| Path::new(""));
+    let path = sys.getattr("path")?.cast_into::<PyList>()?;
+    if path.is_empty() {
+        path.append(parent.to_string_lossy().as_ref())?;
+    } else {
+        path.set_item(0, parent.to_string_lossy().as_ref())?;
+    }
+    Ok(())
+}
+
+fn flush(py: Python<'_>) {
+    if let Ok(sys) = py.import("sys") {
+        for name in ["stdout", "stderr"] {
+            if let Ok(stream) = sys.getattr(name) {
+                let _ = stream.call_method0("flush");
+            }
+        }
+    }
+}
+
+fn exit_code(py: Python<'_>, error: PyErr) -> Result<i32, String> {
+    if error.is_instance_of::<PySystemExit>(py) {
+        return system_exit(py, &error);
+    }
+    if error.is_instance_of::<PyKeyboardInterrupt>(py) {
+        return Ok(130);
+    }
+    error.print(py);
+    Ok(1)
+}
+
+fn system_exit(py: Python<'_>, error: &PyErr) -> Result<i32, String> {
+    let code = error.value(py).getattr("code").map_err(py_error)?;
+    if code.is_none() {
+        return Ok(0);
+    }
+    if let Ok(value) = code.extract::<i64>() {
+        return Ok(value as i32);
+    }
+    let text = code.str().map_err(py_error)?.to_string_lossy().into_owned();
+    write_stderr(py, &format!("{text}\n"))?;
+    Ok(1)
+}
+
+fn write_stderr(py: Python<'_>, text: &str) -> Result<(), String> {
+    py.import("sys")
+        .and_then(|sys| sys.getattr("stderr"))
+        .and_then(|stderr| stderr.call_method1("write", (text,)))
+        .map(|_| ())
+        .map_err(py_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ops::Deref;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Workspace(PathBuf);
+
+    impl Deref for Workspace {
+        type Target = Path;
+
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Workspace {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    impl Workspace {
+        fn new(label: &str) -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let directory = std::env::temp_dir().join(format!(
+                "rune-bridge-{label}-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = std::fs::remove_dir_all(&directory);
+            std::fs::create_dir_all(&directory).unwrap();
+            Workspace(directory)
+        }
+
+        fn write(&self, name: &str, source: &str) -> PathBuf {
+            let path = self.join(name);
+            std::fs::write(&path, source).unwrap();
+            path
+        }
+    }
+
+    fn bridge() -> Bridge {
+        Bridge::new(env!("RUNE_BUILD_PYTHON")).unwrap()
+    }
+
+    fn run(bridge: &Bridge, path: &Path, arguments: &[&str]) -> (i32, String, String) {
+        let arguments: Vec<String> = arguments.iter().map(|value| value.to_string()).collect();
+        bridge.capture(path, &arguments).unwrap()
+    }
+
+    #[test]
+    fn test_run_source_prints() {
+        let workspace = Workspace::new("prints");
+        let path = workspace.write("main.py", "print(\"hello\")\n");
+        let (code, stdout, stderr) = run(&bridge(), &path, &[]);
+        assert_eq!((code, stdout.as_str(), stderr.as_str()), (0, "hello\n", ""));
+    }
+
+    #[test]
+    fn test_run_source_exposes_the_arguments() {
+        let workspace = Workspace::new("argv");
+        let path = workspace.write("main.py", "import sys\nprint(\"|\".join(sys.argv[1:]))\n");
+        let (code, stdout, _) = run(&bridge(), &path, &["one", "two"]);
+        assert_eq!((code, stdout.as_str()), (0, "one|two\n"));
+    }
+
+    #[test]
+    fn test_run_source_returns_the_system_exit_code() {
+        let workspace = Workspace::new("exit-code");
+        let path = workspace.write("main.py", "import sys\nsys.exit(3)\n");
+        let (code, stdout, stderr) = run(&bridge(), &path, &[]);
+        assert_eq!((code, stdout.as_str(), stderr.as_str()), (3, "", ""));
+    }
+
+    #[test]
+    fn test_run_source_returns_zero_for_a_bare_system_exit() {
+        let workspace = Workspace::new("exit-none");
+        let path = workspace.write("main.py", "import sys\nsys.exit()\n");
+        let (code, _, _) = run(&bridge(), &path, &[]);
+        assert_eq!(code, 0);
+    }
+
+    #[test]
+    fn test_run_source_prints_a_system_exit_message() {
+        let workspace = Workspace::new("exit-message");
+        let path = workspace.write("main.py", "import sys\nsys.exit(\"bye\")\n");
+        let (code, _, stderr) = run(&bridge(), &path, &[]);
+        assert_eq!((code, stderr.as_str()), (1, "bye\n"));
+    }
+
+    #[test]
+    fn test_run_source_prints_an_uncaught_traceback() {
+        let workspace = Workspace::new("traceback");
+        let path = workspace.write("main.py", "raise ValueError(\"boom\")\n");
+        let (code, _, stderr) = run(&bridge(), &path, &[]);
+        assert_eq!(
+            (
+                code,
+                stderr.contains("Traceback (most recent call last):"),
+                stderr.contains("ValueError: boom")
+            ),
+            (1, true, true)
+        );
+    }
+
+    #[test]
+    fn test_run_source_writes_non_ascii_output() {
+        let workspace = Workspace::new("non-ascii");
+        let path = workspace.write("main.py", "print(\"caf\u{e9}\")\n");
+        let (code, stdout, _) = run(&bridge(), &path, &[]);
+        assert_eq!((code, stdout.as_str()), (0, "caf\u{e9}\n"));
+    }
+
+    #[test]
+    fn test_run_source_runs_in_the_current_process() {
+        let workspace = Workspace::new("pid");
+        let path = workspace.write(
+            "main.py",
+            "import os, sys\nopen(sys.argv[1], \"w\", encoding=\"utf-8\").write(str(os.getpid()))\n",
+        );
+        let marker = workspace.join("pid.txt");
+        let (code, _, _) = run(&bridge(), &path, &[marker.to_str().unwrap()]);
+        let observed = std::fs::read_to_string(&marker).unwrap();
+        assert_eq!(
+            (code, observed.as_str()),
+            (0, std::process::id().to_string().as_str())
+        );
+    }
+
+    #[test]
+    fn test_run_source_imports_a_sibling_module() {
+        let workspace = Workspace::new("sibling");
+        workspace.write("bridge_sibling.py", "VALUE = 42\n");
+        let path = workspace.write(
+            "main.py",
+            "import bridge_sibling\nprint(bridge_sibling.VALUE)\n",
+        );
+        let (code, stdout, _) = run(&bridge(), &path, &[]);
+        assert_eq!((code, stdout.as_str()), (0, "42\n"));
+    }
+
+    #[test]
+    fn test_run_source_imports_the_standard_library() {
+        let workspace = Workspace::new("stdlib");
+        let path = workspace.write("main.py", "import json\nprint(json.dumps({\"a\": 1}))\n");
+        let (code, stdout, _) = run(&bridge(), &path, &[]);
+        assert_eq!((code, stdout.as_str()), (0, "{\"a\": 1}\n"));
+    }
+
+    #[test]
+    fn test_run_source_reports_the_runtime_executable() {
+        let workspace = Workspace::new("executable");
+        let path = workspace.write("main.py", "import sys\nprint(sys.executable)\n");
+        let bridge = bridge();
+        let (code, stdout, _) = run(&bridge, &path, &[]);
+        assert_eq!(
+            (code, stdout.as_str()),
+            (0, format!("{}\n", bridge.python().display()).as_str())
+        );
+    }
+
+    #[test]
+    fn test_run_source_reports_the_pinned_runtime() {
+        let workspace = Workspace::new("pinned");
+        let path = workspace.write(
+            "main.py",
+            "import sys\nprint(sys.version.split()[0])\nprint(sys.prefix)\n",
+        );
+        let bridge = bridge();
+        let marker = pinned_root(&bridge).join(".runtime-version");
+        let pinned = std::fs::read_to_string(marker).unwrap();
+        let (code, stdout, _) = run(&bridge, &path, &[]);
+        assert_eq!(
+            (code, stdout.as_str()),
+            (
+                0,
+                format!("{}\n{}\n", pinned.trim(), pinned_root(&bridge).display()).as_str()
+            )
+        );
+    }
+
+    fn pinned_root(bridge: &Bridge) -> PathBuf {
+        #[cfg(windows)]
+        {
+            bridge.python().parent().unwrap().to_path_buf()
+        }
+        #[cfg(not(windows))]
+        {
+            bridge
+                .python()
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .to_path_buf()
+        }
+    }
+
+    #[test]
+    fn test_run_source_starts_with_a_fresh_main_module() {
+        let workspace = Workspace::new("fresh-main");
+        let first = workspace.write("first.py", "leaked = 1\n");
+        let second = workspace.write("second.py", "print(\"leaked\" in globals())\n");
+        let bridge = bridge();
+        run(&bridge, &first, &[]);
+        let (code, stdout, _) = run(&bridge, &second, &[]);
+        assert_eq!((code, stdout.as_str()), (0, "False\n"));
+    }
+
+    #[test]
+    fn test_run_source_reports_a_missing_file() {
+        let workspace = Workspace::new("missing-file");
+        let error = bridge()
+            .run_source(&workspace.join("missing.py"), &[])
+            .unwrap_err();
+        assert!(error.contains("missing.py"), "{error}");
+    }
+
+    #[test]
+    fn test_bridge_rejects_a_missing_runtime() {
+        let workspace = Workspace::new("missing-runtime");
+        let error = Bridge::new(workspace.join("python3")).unwrap_err();
+        assert!(error.contains("no Python runtime"), "{error}");
+    }
+}

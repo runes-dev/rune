@@ -1,4 +1,6 @@
 pub mod ast;
+#[cfg(feature = "python-bridge")]
+pub mod bridge;
 pub mod build_command;
 pub mod cache;
 pub mod check_command;
