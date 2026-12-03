@@ -288,6 +288,8 @@ fn fetch_text(url: &str) -> Result<String, String> {
 #[cfg(windows)]
 fn powershell(script: &str) -> Command {
     let mut command = Command::new("powershell");
+    // A pwsh caller leaks its module path, which hides Get-FileHash and Expand-Archive.
+    command.env_remove("PSModulePath");
     let script = format!("$ErrorActionPreference='Stop'; {script}");
     command.args(["-NoProfile", "-NonInteractive", "-Command", script.as_str()]);
     command
