@@ -19,12 +19,12 @@ pub fn main_source() -> String {
 
 pub fn pyproject(name: &str) -> String {
     format!(
-        "[project]\nname = \"{name}\"\nversion = \"0.1.0\"\nrequires-python = \">=3.12\"\n\n[tool.rune]\npython = \"3.12\"\ncompiler = \"0.2.1\"\n"
+        "[project]\nname = \"{name}\"\nversion = \"0.1.0\"\nrequires-python = \">=3.12\"\n\n[tool.rune]\npython = \"3.12\"\ncompiler = \"0.3.0\"\n"
     )
 }
 
 pub fn tool_rune_section() -> String {
-    "[tool.rune]\npython = \"3.12\"\ncompiler = \"0.2.1\"\n".to_string()
+    "[tool.rune]\npython = \"3.12\"\ncompiler = \"0.3.0\"\n".to_string()
 }
 
 pub fn merge_tool_rune(existing: &str, _name: &str) -> String {

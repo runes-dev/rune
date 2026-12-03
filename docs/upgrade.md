@@ -29,10 +29,10 @@ The command uses `curl`, `tar` and `sha256sum` (or `shasum`) on Linux and macOS,
 The latest published release, read from the GitHub API of `RUNE_REPO`, which defaults to `https://github.com/runes-dev/rune`. Set `RUNE_VERSION` to pin a version:
 
 ```bash
-RUNE_VERSION=0.2.1 rune upgrade
+RUNE_VERSION=0.3.0 rune upgrade
 ```
 
-The value accepts the tag with or without the `v` prefix. When the target equals the running version, rune prints `rune 0.2.1 is up to date` and writes nothing.
+The value accepts the tag with or without the `v` prefix. When the target equals the running version, rune prints `rune 0.3.0 is up to date` and writes nothing.
 
 ## What if rune came from a package manager?
 

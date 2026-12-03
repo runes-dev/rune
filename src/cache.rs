@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const VERSION: &str = "rune-0.2.1";
+const VERSION: &str = "rune-0.3.0";
 
 static BUILD_ID: AtomicU64 = AtomicU64::new(0);
 

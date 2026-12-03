@@ -26,7 +26,7 @@ rune lock --check
 
 ```text
 version = 1
-compiler = "0.2.1"
+compiler = "0.3.0"
 source = "pyproject.toml"
 sha256 = "6d3c..."
 uv_lock_sha256 = "a91f..."
