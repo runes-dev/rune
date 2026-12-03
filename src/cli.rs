@@ -79,6 +79,7 @@ struct VenvFlags {
 struct RunOptions {
     path: PathBuf,
     fallback: bool,
+    cpython: bool,
     no_cache: bool,
     emit_ir: bool,
     watch: bool,
@@ -406,6 +407,7 @@ fn parse_shorthand(args: Vec<String>) -> Result<Command, String> {
 fn parse_run_command(args: Vec<String>, shorthand: bool) -> Result<Command, String> {
     let mut path = None;
     let mut fallback = false;
+    let mut cpython = false;
     let mut no_cache = false;
     let mut emit_ir = false;
     let mut watch = false;
@@ -414,6 +416,7 @@ fn parse_run_command(args: Vec<String>, shorthand: bool) -> Result<Command, Stri
             "--help" | "-h" => return Ok(Command::Help),
             "--version" | "-V" => return Ok(Command::Version),
             "--fallback" => fallback = true,
+            "--cpython" => cpython = true,
             "--no-cache" => no_cache = true,
             "--emit-ir" => emit_ir = true,
             "--watch" => watch = true,
@@ -425,6 +428,7 @@ fn parse_run_command(args: Vec<String>, shorthand: bool) -> Result<Command, Stri
     let options = RunOptions {
         path: path.ok_or_else(usage)?,
         fallback,
+        cpython,
         no_cache,
         emit_ir,
         watch,
@@ -441,8 +445,8 @@ fn usage() -> String {
         "rune - ahead of time Python compiler and runtime",
         "",
         "Usage:",
-        "  rune <file.py> [--watch|--fallback|--no-cache|--emit-ir]",
-        "  rune run <file.py> [--watch|--fallback|--no-cache|--emit-ir]",
+        "  rune <file.py> [--watch|--fallback|--cpython|--no-cache|--emit-ir]",
+        "  rune run <file.py> [--watch|--fallback|--cpython|--no-cache|--emit-ir]",
         "  rune build <file.py>",
         "  rune task [name] [args...]",
         "  rune <script>",
@@ -510,6 +514,9 @@ fn child_arguments(options: &RunOptions) -> Vec<String> {
     let mut arguments = vec![options.path.to_string_lossy().into_owned()];
     if options.fallback {
         arguments.push("--fallback".to_string());
+    }
+    if options.cpython {
+        arguments.push("--cpython".to_string());
     }
     if options.no_cache {
         arguments.push("--no-cache".to_string());
@@ -640,7 +647,7 @@ fn run_shorthand(options: &RunOptions) -> Result<ExitCode, String> {
 }
 
 fn has_run_flags(options: &RunOptions) -> bool {
-    options.fallback || options.no_cache || options.emit_ir
+    options.fallback || options.cpython || options.no_cache || options.emit_ir
 }
 
 fn run_file(options: &RunOptions) -> Result<ExitCode, String> {
@@ -653,6 +660,9 @@ fn run_file(options: &RunOptions) -> Result<ExitCode, String> {
             }
             Err(_) => run_with_cpython(&options.path),
         };
+    }
+    if options.cpython {
+        return run_with_cpython(&options.path);
     }
     if options.fallback {
         return fallback(&options.path, &source);
@@ -879,6 +889,14 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_run_accepts_the_cpython_flag() {
+        let Command::Shorthand(options) = command(&["fib.py", "--cpython"]).unwrap() else {
+            panic!("expected a shorthand command");
+        };
+        assert!(options.cpython);
+    }
+
+    #[test]
     fn test_parse_run_rejects_an_unknown_flag() {
         assert!(command(&["fib.py", "--jit"]).is_err());
     }
@@ -912,13 +930,20 @@ mod tests {
         let options = RunOptions {
             path: PathBuf::from("fib.py"),
             fallback: true,
+            cpython: true,
             no_cache: true,
             emit_ir: true,
             watch: true,
         };
         assert_eq!(
             child_arguments(&options),
-            vec!["fib.py", "--fallback", "--no-cache", "--emit-ir"]
+            vec![
+                "fib.py",
+                "--fallback",
+                "--cpython",
+                "--no-cache",
+                "--emit-ir"
+            ]
         );
     }
 
