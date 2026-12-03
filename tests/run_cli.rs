@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 
+mod support;
+
 fn execution_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
@@ -92,6 +94,7 @@ fn isolated_rune(directory: &Path) -> PathBuf {
     let temporary = executable.with_extension("tmp");
     std::fs::copy(env!("CARGO_BIN_EXE_rune"), &temporary).unwrap();
     std::fs::rename(&temporary, &executable).unwrap();
+    support::link_runtime(directory);
     executable
 }
 
