@@ -73,7 +73,7 @@ pub fn run(strict: bool, paths: &[PathBuf]) -> Result<(), String> {
         paths.to_vec()
     };
     let files = python_files(&paths);
-    let interpreter = crate::test_command::interpreter(std::env::var("RUNE_PYTHON").ok());
+    let interpreter = crate::runtime::interpreter()?;
     let status = ProcessCommand::new(interpreter)
         .args(arguments(strict, &files))
         .status()
