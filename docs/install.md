@@ -48,6 +48,16 @@ To pin a version and a different root:
 $env:RUNE_VERSION="0.2.1"; $env:RUNE_INSTALL_DIR="C:\tools\rune"; irm https://runes-dev.github.io/rune/install.ps1 | iex
 ```
 
+## Upgrading an existing install
+
+An install created by `install.sh` or `install.ps1` moves to the latest release with:
+
+```bash
+rune upgrade
+```
+
+The command verifies the SHA256 of the new archive before it replaces anything, installs under `versions/<version>/` and repoints `bin/rune` and `bin/rx`. Set `RUNE_VERSION` to pin a version. A package manager install lives outside that root, so `rune upgrade` refuses it and names the command to run instead. See [the upgrade page](upgrade.md).
+
 ## Linux with apt
 
 Each release publishes a Debian package for Linux x86_64 with a `.deb.sha256` checksum. On Debian or Ubuntu, install the package directly:
