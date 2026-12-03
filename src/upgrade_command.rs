@@ -254,11 +254,14 @@ fn download(url: &str, destination: &Path) -> Result<(), String> {
             .env("RUNE_UPGRADE_URL", url)
             .env("RUNE_UPGRADE_DEST", destination),
     )
-    .map(|_| ())
     .map_err(|error| {
         let detail = error.strip_prefix("rune upgrade: ").unwrap_or(&error);
         format!("rune upgrade: download failed: {detail}")
-    })
+    })?;
+    if destination.is_file() {
+        return Ok(());
+    }
+    Err(format!("rune upgrade: download failed: {url}"))
 }
 
 #[cfg(not(windows))]
