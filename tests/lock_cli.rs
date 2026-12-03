@@ -65,6 +65,37 @@ fn test_lock_writes_the_compiler_version_and_hash() {
 }
 
 #[test]
+fn test_lock_records_the_python_runtime() {
+    let directory = project("python-runtime");
+    let uv = stub_uv(&directory);
+    assert!(run(&directory, &uv, &["lock"]).status.success());
+    let text = std::fs::read_to_string(directory.join("rune.lock")).unwrap();
+    assert!(text.contains("python = \""));
+}
+
+#[test]
+fn test_lock_check_rejects_a_changed_python_runtime() {
+    let directory = project("python-runtime-changed");
+    let uv = stub_uv(&directory);
+    assert!(run(&directory, &uv, &["lock"]).status.success());
+    let text = std::fs::read_to_string(directory.join("rune.lock")).unwrap();
+    let changed: Vec<String> = text
+        .lines()
+        .map(|line| {
+            if line.starts_with("python = ") {
+                "python = \"0.0.1\"".to_string()
+            } else {
+                line.to_string()
+            }
+        })
+        .collect();
+    std::fs::write(directory.join("rune.lock"), changed.join("\n") + "\n").unwrap();
+    let output = run(&directory, &uv, &["lock", "--check"]);
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("Python runtime changed"));
+}
+
+#[test]
 fn test_lock_check_accepts_an_untouched_lock() {
     let directory = project("check");
     let uv = stub_uv(&directory);
