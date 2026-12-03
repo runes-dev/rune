@@ -1,6 +1,6 @@
 use pyo3::exceptions::{PyKeyboardInterrupt, PySystemExit};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PyModule};
+use pyo3::types::{PyDict, PyList, PyModule, PyTuple};
 use std::ffi::CString;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -43,6 +43,24 @@ impl Bridge {
     pub fn run_source(&self, path: &Path, arguments: &[String]) -> Result<i32, String> {
         let _guard = lock();
         Python::attach(|py| self.run_source_locked(py, path, arguments))
+    }
+
+    /// Run an importable module as `__main__` and return its exit code.
+    pub fn run_module(&self, module: &str, arguments: &[String]) -> Result<i32, String> {
+        let _guard = lock();
+        Python::attach(|py| self.run_module_locked(py, module, arguments))
+    }
+
+    /// Call `module.function` with a JSON array of positional arguments and
+    /// return the result as JSON.
+    pub fn call_function(
+        &self,
+        module: &str,
+        function: &str,
+        arguments: &str,
+    ) -> Result<String, String> {
+        let _guard = lock();
+        Python::attach(|py| self.call_function_locked(py, module, function, arguments))
     }
 
     fn run_source_locked(
@@ -92,8 +110,78 @@ impl Bridge {
         Ok(0)
     }
 
+    fn run_module_locked(
+        &self,
+        py: Python<'_>,
+        module: &str,
+        arguments: &[String],
+    ) -> Result<i32, String> {
+        let sys = py.import("sys").map_err(py_error)?;
+        set_argv(&sys, module, arguments).map_err(py_error)?;
+        let directory = std::env::current_dir().map_err(|error| error.to_string())?;
+        set_first_path(&sys, &directory).map_err(py_error)?;
+        let options = PyDict::new(py);
+        options.set_item("run_name", "__main__").map_err(py_error)?;
+        options.set_item("alter_sys", true).map_err(py_error)?;
+        let runpy = py.import("runpy").map_err(py_error)?;
+        match runpy.call_method("run_module", (module,), Some(&options)) {
+            Ok(_) => {
+                flush(py);
+                Ok(0)
+            }
+            Err(error) => {
+                flush(py);
+                exit_code(py, error)
+            }
+        }
+    }
+
+    fn call_function_locked(
+        &self,
+        py: Python<'_>,
+        module: &str,
+        function: &str,
+        arguments: &str,
+    ) -> Result<String, String> {
+        let json = py.import("json").map_err(py_error)?;
+        let parsed = json.call_method1("loads", (arguments,)).map_err(py_error)?;
+        let list = parsed
+            .cast::<PyList>()
+            .map_err(|_| "the arguments must be a JSON array".to_string())?;
+        let tuple = PyTuple::new(py, list.iter()).map_err(py_error)?;
+        let target = py
+            .import(module)
+            .and_then(|module| module.getattr(function))
+            .map_err(py_error)?;
+        let result = target.call1(tuple).map_err(py_error)?;
+        json.call_method1("dumps", (result,))
+            .and_then(|text| text.extract::<String>())
+            .map_err(py_error)
+    }
+
     #[cfg(test)]
-    fn capture(&self, path: &Path, arguments: &[String]) -> Result<(i32, String, String), String> {
+    fn capture_source(
+        &self,
+        path: &Path,
+        arguments: &[String],
+    ) -> Result<(i32, String, String), String> {
+        self.capture_run(|py| self.run_source_locked(py, path, arguments))
+    }
+
+    #[cfg(test)]
+    fn capture_module(
+        &self,
+        module: &str,
+        arguments: &[String],
+    ) -> Result<(i32, String, String), String> {
+        self.capture_run(|py| self.run_module_locked(py, module, arguments))
+    }
+
+    #[cfg(test)]
+    fn capture_run<F>(&self, action: F) -> Result<(i32, String, String), String>
+    where
+        F: for<'py> FnOnce(Python<'py>) -> Result<i32, String>,
+    {
         let _guard = lock();
         Python::attach(|py| {
             let sys = py.import("sys").map_err(py_error)?;
@@ -104,7 +192,7 @@ impl Bridge {
             let previous_stderr = sys.getattr("stderr").map_err(py_error)?;
             sys.setattr("stdout", &stdout).map_err(py_error)?;
             sys.setattr("stderr", &stderr).map_err(py_error)?;
-            let result = self.run_source_locked(py, path, arguments);
+            let result = action(py);
             let _ = sys.setattr("stdout", &previous_stdout);
             let _ = sys.setattr("stderr", &previous_stderr);
             let code = result?;
@@ -223,21 +311,24 @@ fn prepare_main<'py>(
     dict.set_item("__package__", py.None())?;
     dict.set_item("__builtins__", py.import("builtins")?)?;
     modules.set_item("__main__", &module)?;
-    let mut argv = Vec::with_capacity(arguments.len() + 1);
-    argv.push(argv0.to_string_lossy().into_owned());
-    argv.extend(arguments.iter().cloned());
-    sys.setattr("argv", PyList::new(py, argv)?)?;
-    set_path(&sys, file)?;
+    set_argv(&sys, &argv0.to_string_lossy(), arguments)?;
+    set_first_path(&sys, file.parent().unwrap_or_else(|| Path::new("")))?;
     Ok(module)
 }
 
-fn set_path(sys: &Bound<'_, PyModule>, file: &Path) -> PyResult<()> {
-    let parent = file.parent().unwrap_or_else(|| Path::new(""));
+fn set_argv(sys: &Bound<'_, PyModule>, argv0: &str, arguments: &[String]) -> PyResult<()> {
+    let mut argv = Vec::with_capacity(arguments.len() + 1);
+    argv.push(argv0.to_string());
+    argv.extend(arguments.iter().cloned());
+    sys.setattr("argv", PyList::new(sys.py(), argv)?)
+}
+
+fn set_first_path(sys: &Bound<'_, PyModule>, directory: &Path) -> PyResult<()> {
     let path = sys.getattr("path")?.cast_into::<PyList>()?;
     if path.is_empty() {
-        path.append(parent.to_string_lossy().as_ref())?;
+        path.append(directory.to_string_lossy().as_ref())?;
     } else {
-        path.set_item(0, parent.to_string_lossy().as_ref())?;
+        path.set_item(0, directory.to_string_lossy().as_ref())?;
     }
     Ok(())
 }
@@ -332,7 +423,7 @@ mod tests {
 
     fn run(bridge: &Bridge, path: &Path, arguments: &[&str]) -> (i32, String, String) {
         let arguments: Vec<String> = arguments.iter().map(|value| value.to_string()).collect();
-        bridge.capture(path, &arguments).unwrap()
+        bridge.capture_source(path, &arguments).unwrap()
     }
 
     #[test]
@@ -484,6 +575,33 @@ mod tests {
     }
 
     #[test]
+    fn test_run_module_prints_the_module_output() {
+        let (code, stdout, stderr) = bridge().capture_module("this", &[]).unwrap();
+        assert_eq!(
+            (
+                code,
+                stdout.starts_with("The Zen of Python, by Tim Peters\n\n"),
+                stderr.as_str()
+            ),
+            (0, true, "")
+        );
+    }
+
+    #[test]
+    fn test_run_module_returns_zero_for_a_silent_module() {
+        let (code, stdout, stderr) = bridge().capture_module("token", &[]).unwrap();
+        assert_eq!((code, stdout.as_str(), stderr.as_str()), (0, "", ""));
+    }
+
+    #[test]
+    fn test_run_module_reports_a_missing_module() {
+        let (code, _, stderr) = bridge()
+            .capture_module("bridge_missing_module", &[])
+            .unwrap();
+        assert_eq!((code, stderr.contains("ImportError")), (1, true));
+    }
+
+    #[test]
     fn test_run_source_starts_with_a_fresh_main_module() {
         let workspace = Workspace::new("fresh-main");
         let first = workspace.write("first.py", "leaked = 1\n");
@@ -492,6 +610,38 @@ mod tests {
         run(&bridge, &first, &[]);
         let (code, stdout, _) = run(&bridge, &second, &[]);
         assert_eq!((code, stdout.as_str()), (0, "False\n"));
+    }
+
+    #[test]
+    fn test_call_function_returns_json() {
+        let value = bridge().call_function("math", "sqrt", "[9.0]").unwrap();
+        assert_eq!(value, "3.0");
+    }
+
+    #[test]
+    fn test_call_function_passes_a_structure() {
+        let value = bridge()
+            .call_function("json", "loads", "[\"[1, 2]\"]")
+            .unwrap();
+        assert_eq!(value, "[1, 2]");
+    }
+
+    #[test]
+    fn test_call_function_reports_a_python_error() {
+        let error = bridge().call_function("math", "sqrt", "[-1]").unwrap_err();
+        assert!(error.contains("ValueError"), "{error}");
+    }
+
+    #[test]
+    fn test_call_function_reports_a_missing_function() {
+        let error = bridge().call_function("math", "missing", "[]").unwrap_err();
+        assert!(error.contains("AttributeError"), "{error}");
+    }
+
+    #[test]
+    fn test_call_function_rejects_arguments_that_are_not_a_list() {
+        let error = bridge().call_function("math", "sqrt", "9").unwrap_err();
+        assert_eq!(error, "the arguments must be a JSON array");
     }
 
     #[test]
