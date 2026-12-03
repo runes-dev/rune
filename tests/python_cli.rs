@@ -1,15 +1,45 @@
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::{Mutex, OnceLock};
 
-fn project(label: &str) -> PathBuf {
+struct Project(PathBuf);
+
+impl Deref for Project {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for Project {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn project(label: &str) -> Project {
     let directory =
         std::env::temp_dir().join(format!("rune-python-cli-{label}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&directory);
     std::fs::create_dir_all(&directory).unwrap();
-    directory
+    Project(directory)
+}
+
+fn execution_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
 }
 
 fn write_executable(path: &Path, body: &str) {
+    let _guard = execution_lock().lock().unwrap();
     let temporary = path.with_extension("tmp");
     std::fs::write(&temporary, body).unwrap();
     #[cfg(unix)]
@@ -53,6 +83,7 @@ fn run_executable(
     arguments: &[&str],
     rune_python: Option<&Path>,
 ) -> Output {
+    let _guard = execution_lock().lock().unwrap();
     let mut command = Command::new(executable);
     command.args(arguments).current_dir(directory);
     match rune_python {
@@ -66,7 +97,10 @@ fn copy_rune(directory: &Path) -> PathBuf {
     let name = if cfg!(windows) { "rune.exe" } else { "rune" };
     let executable = directory.join("bin").join(name);
     std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
-    std::fs::copy(env!("CARGO_BIN_EXE_rune"), &executable).unwrap();
+    let _guard = execution_lock().lock().unwrap();
+    let temporary = executable.with_extension("tmp");
+    std::fs::copy(env!("CARGO_BIN_EXE_rune"), &temporary).unwrap();
+    std::fs::rename(&temporary, &executable).unwrap();
     executable
 }
 
