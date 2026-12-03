@@ -26,9 +26,17 @@ pub fn exit(result: Result<ExitCode, String>) -> ExitCode {
     match result {
         Ok(code) => code,
         Err(error) => {
-            eprintln!("rune: {error}");
+            eprintln!("{}", error_line(&error));
             ExitCode::FAILURE
         }
+    }
+}
+
+fn error_line(error: &str) -> String {
+    if error.starts_with("rune ") {
+        error.to_string()
+    } else {
+        format!("rune: {error}")
     }
 }
 
@@ -44,5 +52,15 @@ mod tests {
     #[test]
     fn test_exit_propagates_a_code() {
         assert_eq!(exit(Ok(ExitCode::from(7))), ExitCode::from(7));
+    }
+
+    #[test]
+    fn test_error_line_adds_the_rune_prefix() {
+        assert_eq!(error_line("plain"), "rune: plain");
+    }
+
+    #[test]
+    fn test_error_line_keeps_a_command_prefix() {
+        assert_eq!(error_line("rune build: failed"), "rune build: failed");
     }
 }
