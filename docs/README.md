@@ -33,6 +33,7 @@ Decisions are recorded once and never rewritten in place. A replacement decision
 A proposal names the problem, the source form, the lowering and the tests that would prove it.
 
 - [RFC-0001: Template syntax with Python blocks](rfc/0001-template-syntax.md)
+- [RFC-0002: PyO3 bridge for unsupported Python](rfc/0002-pyo3-bridge.md)
 
 ## Design work in progress
 
