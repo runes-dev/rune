@@ -31,15 +31,22 @@ pub fn embedded_runtime() -> Option<PathBuf> {
     embedded_runtime_at(&std::env::current_exe().ok()?)
 }
 
+/// The archive and installer layouts keep the runtime next to the binary. The
+/// Debian package installs it under `/usr/lib/rune`, so `/usr/bin/rune` reads
+/// `/usr/lib/rune/runtime`.
 pub fn embedded_runtime_at(executable: &Path) -> Option<PathBuf> {
     let root = executable.parent()?.parent()?;
-    runtime_executable(&root.join("runtime")).or_else(|| {
-        let versioned = root
-            .join("versions")
-            .join(env!("CARGO_PKG_VERSION"))
-            .join("runtime");
-        runtime_executable(&versioned)
-    })
+    let versioned = root
+        .join("versions")
+        .join(env!("CARGO_PKG_VERSION"))
+        .join("runtime");
+    [
+        root.join("runtime"),
+        versioned,
+        root.join("lib").join("rune").join("runtime"),
+    ]
+    .iter()
+    .find_map(|directory| runtime_executable(directory))
 }
 
 fn runtime_executable(root: &Path) -> Option<PathBuf> {
@@ -304,6 +311,22 @@ mod tests {
             std::fs::write(python, b"binary").unwrap();
         }
         assert_eq!(embedded_runtime_at(&executable), Some(sibling_python));
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn test_embedded_runtime_uses_the_debian_layout() {
+        let directory = temporary_dir("embedded-debian-layout");
+        let executable = directory.join("bin").join("rune");
+        let runtime = directory.join("lib").join("rune").join("runtime");
+        let python = if cfg!(windows) {
+            runtime.join("python.exe")
+        } else {
+            runtime.join("bin").join("python3")
+        };
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+        std::fs::write(&python, b"binary").unwrap();
+        assert_eq!(embedded_runtime_at(&executable), Some(python));
         let _ = std::fs::remove_dir_all(&directory);
     }
 
