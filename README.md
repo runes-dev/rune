@@ -27,6 +27,7 @@ cargo build --release
 ./target/release/rune examples/fib.py
 ./target/release/rune examples/fib.py --fallback
 ./target/release/rune examples/fib.py --emit-ir
+./target/release/rune build examples/fib.py
 ./target/release/rune --watch examples/fib.py
 ./target/release/rune test
 ./target/release/rune venv
@@ -34,7 +35,7 @@ eval "$(./target/release/rune venv --active)"
 eval "$(./target/release/rune venv --desactive)"
 ```
 
-The supported source today is integer literals, one parameter functions with annotations, `if` and `else`, `return`, addition, subtraction, `<`, recursion and `print`. Rust emits LLVM IR as text, clang compiles it with `-O2`, and the cache key hashes the source and the compiler version. `--fallback` evaluates the same AST in Rust and prints the same output. `--no-cache` forces a rebuild. Timings go to stderr, program output goes to stdout.
+The supported source today is integer literals, one parameter functions with annotations, `if` and `else`, `return`, addition, subtraction, `<`, recursion and `print`. Rust emits LLVM IR as text, clang compiles it with `-O2`, and the cache key hashes the source and the compiler version. `--fallback` evaluates the same AST in Rust and prints the same output. `--no-cache` forces a rebuild. Program output goes to stdout.
 
 The source file stays valid Python and still runs with `python3 examples/fib.py`. The measured numbers are in [benchmarks/README.md](benchmarks/README.md). `rune venv` creates the project environment `@rune`. `rune venv --active` and `rune venv --desactive` print shell commands for the caller to evaluate. See [docs/venv.md](docs/venv.md).
 
