@@ -1,6 +1,6 @@
 # RFC-0002: PyO3 bridge for unsupported Python
 
-Status: draft. Tracked by [issue #98](https://github.com/runes-dev/rune/issues/98).
+Status: in progress. Tracked by [issue #98](https://github.com/runes-dev/rune/issues/98).
 
 ## Question
 
@@ -71,7 +71,7 @@ Exit status:
 
 ## Migration
 
-1. Land the build plumbing and `run_source` behind the feature, with the parity fixture on one target.
+1. Land the build plumbing and `run_source` behind the feature, with the parity fixture on one target. Done on Linux.
 2. Add `run_module` and `call_function`.
 3. Route `run_with_cpython` through the bridge on all four targets.
 4. Remove the subprocess call from the embedded path; keep it for `RUNE_PYTHON` and the host fallback.
