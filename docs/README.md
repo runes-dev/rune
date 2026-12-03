@@ -16,6 +16,7 @@
 - [How do I manage packages with rune?](packages.md): add, remove, sync, publish, search and the rune.lock file.
 - [How do I serve a Python app with rune?](serve.md): the HTTP server, routes, static files and watch mode.
 - [The @rune environment](venv.md): create and activate the project virtual environment.
+- [How do I upgrade rune?](upgrade.md): `rune upgrade`, the version pin and the package manager paths.
 - [Install](install.md): how to verify and install a release on each supported platform.
 - [Issue #1](https://github.com/runes-dev/rune/issues/1): syntax and neutral element IR.
 - [Issue #6](https://github.com/runes-dev/rune/issues/6): north star and compatibility contract.
