@@ -27,7 +27,8 @@ fn normalize_rune_stderr(stderr: &[u8]) -> Vec<u8> {
             !(line.starts_with("compile: ")
                 || line.starts_with("cache: ")
                 || line.starts_with("run: ")
-                || line.starts_with("fallback: "))
+                || line.starts_with("fallback: ")
+                || line.starts_with("rune: using the host Python"))
         })
         .collect();
     if filtered.is_empty() {
