@@ -1,0 +1,330 @@
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Once;
+
+pub const VERSION_SCRIPT: &str =
+    "import sys; print('.'.join(str(part) for part in sys.version_info[:3]))";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    Override,
+    Embedded,
+    Host,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Runtime {
+    pub path: PathBuf,
+    pub origin: Origin,
+    pub version: String,
+}
+
+pub fn host_python() -> &'static str {
+    if cfg!(windows) {
+        "python"
+    } else {
+        "python3"
+    }
+}
+
+pub fn embedded_runtime() -> Option<PathBuf> {
+    embedded_runtime_at(&std::env::current_exe().ok()?)
+}
+
+pub fn embedded_runtime_at(executable: &Path) -> Option<PathBuf> {
+    let root = executable.parent()?.parent()?.join("runtime");
+    let candidate = if cfg!(windows) {
+        root.join("python.exe")
+    } else {
+        root.join("bin").join("python3")
+    };
+    candidate.is_file().then_some(candidate)
+}
+
+pub fn resolve() -> Result<Runtime, String> {
+    resolve_from(
+        std::env::var("RUNE_PYTHON").ok(),
+        embedded_runtime(),
+        Path::new(host_python()),
+    )
+}
+
+pub fn resolve_from(
+    override_value: Option<String>,
+    embedded: Option<PathBuf>,
+    host: &Path,
+) -> Result<Runtime, String> {
+    if let Some(value) = override_value.filter(|value| !value.trim().is_empty()) {
+        return runtime(PathBuf::from(value), Origin::Override);
+    }
+    if let Some(path) = embedded {
+        return runtime(path, Origin::Embedded);
+    }
+    runtime(host.to_path_buf(), Origin::Host)
+}
+
+fn runtime(path: PathBuf, origin: Origin) -> Result<Runtime, String> {
+    let version = version_of(&path)?;
+    Ok(Runtime {
+        path,
+        origin,
+        version,
+    })
+}
+
+pub fn version_of(path: &Path) -> Result<String, String> {
+    let output = Command::new(path)
+        .args(["-c", VERSION_SCRIPT])
+        .output()
+        .map_err(|error| format!("rune: cannot start Python at {}: {error}", path.display()))?;
+    if !output.status.success() {
+        return Err(format!(
+            "rune: {} is not a usable Python interpreter",
+            path.display()
+        ));
+    }
+    let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if !valid_version(&version) {
+        return Err(format!(
+            "rune: {} printed no valid Python version",
+            path.display()
+        ));
+    }
+    Ok(version)
+}
+
+pub fn valid_version(value: &str) -> bool {
+    let parts: Vec<&str> = value.split('.').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.chars().all(|ch| ch.is_ascii_digit()))
+}
+
+pub fn interpreter() -> Result<PathBuf, String> {
+    resolve().map(|runtime| runtime.path)
+}
+
+pub fn cache_version() -> String {
+    resolve()
+        .map(|runtime| runtime.version)
+        .unwrap_or_else(|_| "unresolved".to_string())
+}
+
+pub fn fallback_warning(runtime: &Runtime) -> Option<String> {
+    if runtime.origin != Origin::Host {
+        return None;
+    }
+    Some(format!(
+        "rune: using the host Python {} at {}; set RUNE_PYTHON to pin a runtime",
+        runtime.version,
+        runtime.path.display()
+    ))
+}
+
+pub fn warn_fallback(runtime: &Runtime) {
+    let Some(message) = fallback_warning(runtime) else {
+        return;
+    };
+    static WARNING: Once = Once::new();
+    WARNING.call_once(|| eprintln!("{message}"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temporary_dir(label: &str) -> PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("rune-runtime-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    fn write_executable(path: &Path, body: &str) {
+        let temporary = path.with_extension("tmp");
+        std::fs::write(&temporary, body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::rename(&temporary, path).unwrap();
+    }
+
+    fn stub(directory: &Path, name: &str, version: &str) -> PathBuf {
+        if cfg!(windows) {
+            let path = directory.join(format!("{name}.bat"));
+            write_executable(&path, &format!("@echo {version}\r\n"));
+            path
+        } else {
+            let path = directory.join(name);
+            write_executable(&path, &format!("#!/bin/sh\necho {version}\n"));
+            path
+        }
+    }
+
+    fn failing_stub(directory: &Path, name: &str) -> PathBuf {
+        if cfg!(windows) {
+            let path = directory.join(format!("{name}.bat"));
+            write_executable(&path, "@exit /b 1\r\n");
+            path
+        } else {
+            let path = directory.join(name);
+            write_executable(&path, "#!/bin/sh\nexit 1\n");
+            path
+        }
+    }
+
+    #[test]
+    fn test_resolve_prefers_the_override() {
+        let directory = temporary_dir("override");
+        let override_path = stub(&directory, "override-python", "3.11.9");
+        let embedded = stub(&directory, "embedded-python", "3.12.7");
+        let host = stub(&directory, "host-python", "3.13.0");
+        let runtime = resolve_from(
+            Some(override_path.to_string_lossy().into_owned()),
+            Some(embedded),
+            &host,
+        )
+        .unwrap();
+        assert_eq!(runtime.origin, Origin::Override);
+        assert_eq!(runtime.version, "3.11.9");
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn test_resolve_uses_the_embedded_runtime_without_an_override() {
+        let directory = temporary_dir("embedded");
+        let embedded = stub(&directory, "embedded-python", "3.12.7");
+        let host = stub(&directory, "host-python", "3.13.0");
+        let runtime = resolve_from(None, Some(embedded), &host).unwrap();
+        assert_eq!(runtime.origin, Origin::Embedded);
+        assert_eq!(runtime.version, "3.12.7");
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn test_resolve_falls_back_to_the_host() {
+        let directory = temporary_dir("host");
+        let host = stub(&directory, "host-python", "3.13.0");
+        let runtime = resolve_from(None, None, &host).unwrap();
+        assert_eq!(runtime.origin, Origin::Host);
+        assert_eq!(runtime.version, "3.13.0");
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn test_resolve_ignores_an_empty_override() {
+        let directory = temporary_dir("empty-override");
+        let embedded = stub(&directory, "embedded-python", "3.12.7");
+        let host = stub(&directory, "host-python", "3.13.0");
+        let runtime = resolve_from(Some("  ".to_string()), Some(embedded), &host).unwrap();
+        assert_eq!(runtime.origin, Origin::Embedded);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn test_resolve_reports_a_missing_override() {
+        let directory = temporary_dir("missing-override");
+        let missing = directory.join("missing-python");
+        let host = stub(&directory, "host-python", "3.13.0");
+        let error =
+            resolve_from(Some(missing.to_string_lossy().into_owned()), None, &host).unwrap_err();
+        assert!(error.contains("cannot start Python"));
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn test_embedded_runtime_uses_the_sibling_runtime_directory() {
+        let directory = temporary_dir("embedded-layout");
+        let executable = directory.join("bin").join("rune");
+        let runtime = if cfg!(windows) {
+            directory.join("runtime").join("python.exe")
+        } else {
+            directory.join("runtime").join("bin").join("python3")
+        };
+        std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
+        std::fs::write(&runtime, b"binary").unwrap();
+        assert_eq!(embedded_runtime_at(&executable), Some(runtime));
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn test_embedded_runtime_is_absent_without_the_file() {
+        let directory = temporary_dir("embedded-absent");
+        let executable = directory.join("bin").join("rune");
+        assert_eq!(embedded_runtime_at(&executable), None);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn test_version_of_reads_the_runtime_version() {
+        let directory = temporary_dir("version");
+        let python = stub(&directory, "python", "3.12.7");
+        assert_eq!(version_of(&python).unwrap(), "3.12.7");
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn test_version_of_rejects_a_failing_runtime() {
+        let directory = temporary_dir("version-failing");
+        let python = failing_stub(&directory, "python");
+        assert!(version_of(&python).is_err());
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn test_version_of_rejects_a_missing_runtime() {
+        let directory = temporary_dir("version-missing");
+        assert!(version_of(&directory.join("missing")).is_err());
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn test_valid_version_accepts_a_release_triple() {
+        assert!(valid_version("3.12.7"));
+    }
+
+    #[test]
+    fn test_valid_version_rejects_a_short_value() {
+        assert!(!valid_version("3.12"));
+    }
+
+    #[test]
+    fn test_valid_version_rejects_a_suffix() {
+        assert!(!valid_version("3.12.7rc1"));
+    }
+
+    #[test]
+    fn test_fallback_warning_names_the_host_runtime() {
+        let runtime = Runtime {
+            path: PathBuf::from("python3"),
+            origin: Origin::Host,
+            version: "3.13.0".to_string(),
+        };
+        let message = fallback_warning(&runtime).unwrap();
+        assert!(message.contains("using the host Python 3.13.0"));
+    }
+
+    #[test]
+    fn test_fallback_warning_is_silent_for_the_embedded_runtime() {
+        let runtime = Runtime {
+            path: PathBuf::from("runtime/bin/python3"),
+            origin: Origin::Embedded,
+            version: "3.12.7".to_string(),
+        };
+        assert_eq!(fallback_warning(&runtime), None);
+    }
+
+    #[test]
+    fn test_fallback_warning_is_silent_for_the_override() {
+        let runtime = Runtime {
+            path: PathBuf::from("python3"),
+            origin: Origin::Override,
+            version: "3.12.7".to_string(),
+        };
+        assert_eq!(fallback_warning(&runtime), None);
+    }
+}
