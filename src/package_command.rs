@@ -34,11 +34,37 @@ fn uv_project_environment() -> String {
     std::env::var("UV_PROJECT_ENVIRONMENT").unwrap_or_else(|_| crate::venv::ENV_NAME.to_string())
 }
 
+fn is_dev_fetch(command: &str, values: &[String]) -> bool {
+    if command == "sync" {
+        return values.iter().any(|v| v == "--dev");
+    }
+    if command == "add" {
+        if values.iter().any(|v| v == "--dev") {
+            return true;
+        }
+        let mut i = 0;
+        while i < values.len() {
+            if values[i] == "--group" {
+                if let Some(group) = values.get(i + 1) {
+                    if group == "dev" || group == "test" {
+                        return true;
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    false
+}
+
 pub fn run(command: &str, values: &[String]) -> Result<(), String> {
     crate::init_command::reject_legacy_rune_toml(std::path::Path::new("."))
         .map_err(|e| format!("rune {command}: {e}"))?;
     if command == "sync" {
         crate::lock_command::verify_if_present()?;
+    }
+    if is_dev_fetch(command, values) {
+        crate::manifest::ensure_dev_fetch_net_allowed(std::path::Path::new("pyproject.toml"))?;
     }
     let uv = uv(std::env::var("RUNE_UV").ok());
     let status = ProcessCommand::new(uv)
