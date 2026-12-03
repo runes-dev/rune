@@ -24,6 +24,7 @@ enum Command {
     Serve(ServeOptions),
     Venv(VenvAction),
     Upgrade,
+    Python(Vec<String>),
     Help,
     Version,
 }
@@ -108,6 +109,7 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<ExitCode, String> {
         Command::Venv(VenvAction::Active(shell)) => ok(activate(shell)),
         Command::Venv(VenvAction::Desactive(shell)) => ok(desactivate(shell)),
         Command::Upgrade => ok(upgrade_command::run()),
+        Command::Python(arguments) => run_python(&arguments),
         Command::Help => {
             println!("{}", usage());
             Ok(ExitCode::SUCCESS)
@@ -193,6 +195,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Command, String> {
         "format" | "fmt" => parse_format(arguments.into_iter().skip(1)),
         "venv" => parse_venv(arguments.into_iter().skip(1)),
         "upgrade" => parse_upgrade(arguments.into_iter().skip(1)),
+        "python" => Ok(Command::Python(arguments.into_iter().skip(1).collect())),
         "activate" => Err("rune activate was removed, use rune venv --active".to_string()),
         _ => parse_shorthand(arguments),
     }
@@ -456,6 +459,7 @@ fn usage() -> String {
         "  rune serve <file.py> [--host h] [--port p] [--watch] [--fallback]",
         "  rune publish [args...]",
         "  rune venv [--active|--desactive] [--shell name]",
+        "  rune python [args...]",
         "  rune upgrade",
         "",
         "Run 'rune <command> --help' for command details (not yet available for all commands).",
@@ -690,9 +694,24 @@ fn compiled(options: &RunOptions, source: &str) -> Result<ExitCode, String> {
 }
 
 fn run_with_cpython(path: &PathBuf) -> Result<ExitCode, String> {
-    let interpreter = crate::test_command::interpreter(std::env::var("RUNE_PYTHON").ok());
-    let status = ProcessCommand::new(interpreter)
+    let runtime = crate::runtime::resolve()?;
+    crate::runtime::warn_fallback(&runtime);
+    let status = ProcessCommand::new(&runtime.path)
         .arg(path)
+        .status()
+        .map_err(|error| error.to_string())?;
+    Ok(exit_code_from_status(status))
+}
+
+fn run_python(arguments: &[String]) -> Result<ExitCode, String> {
+    let runtime = crate::runtime::resolve()?;
+    crate::runtime::warn_fallback(&runtime);
+    if arguments.is_empty() {
+        println!("{}", runtime.path.display());
+        return Ok(ExitCode::SUCCESS);
+    }
+    let status = ProcessCommand::new(&runtime.path)
+        .args(arguments)
         .status()
         .map_err(|error| error.to_string())?;
     Ok(exit_code_from_status(status))
@@ -894,6 +913,19 @@ mod tests {
         assert_eq!(command(&["--version"]), Ok(Command::Version));
         assert_eq!(command(&["-V"]), Ok(Command::Version));
         assert_eq!(command(&["version"]), Ok(Command::Version));
+    }
+
+    #[test]
+    fn test_parse_python_accepts_no_argument() {
+        assert_eq!(command(&["python"]), Ok(Command::Python(Vec::new())));
+    }
+
+    #[test]
+    fn test_parse_python_forwards_every_argument() {
+        assert_eq!(
+            command(&["python", "--version"]),
+            Ok(Command::Python(vec!["--version".to_string()]))
+        );
     }
 
     #[test]
