@@ -48,10 +48,5 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: Add-Content -Path $env:GITHUB_PATH -Value "${{ github.workspace }}\target\runtime"
-      - name: Test the bridge
-        run: cargo test --features python-bridge --lib bridge
-      - name: Test the bridge command
-        if: runner.os != 'Windows'
-        run: cargo test --features python-bridge --test bridge_cli
-      - name: Build the binary with the bridge
-        run: cargo build --features python-bridge
+      - name: Test the workspace with the bridge
+        run: cargo test --features python-bridge
