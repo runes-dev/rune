@@ -7,7 +7,7 @@ rune test
 rune test tests/unit
 ```
 
-The command uses `python3` on Linux and macOS and `python` on Windows. Set `RUNE_PYTHON` to use another interpreter, for example the one from an activated `@rune` environment. rune downloads nothing and installs nothing.
+The command resolves the interpreter as [the python command](python.md) does: `RUNE_PYTHON` first, then the runtime shipped with rune, then the host `python3` on Linux and macOS or `python` on Windows. Set `RUNE_PYTHON` to use another interpreter, for example the one from an activated `@rune` environment. rune downloads nothing and installs nothing.
 
 Test output goes straight to stdout and stderr. A failing suite makes rune exit non-zero and print `rune: tests failed` on stderr. A missing interpreter does the same.
 
