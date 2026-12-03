@@ -140,3 +140,53 @@ fn test_sync_dev_forwards_flag_to_uv() {
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     assert!(String::from_utf8_lossy(&output.stdout).contains("UV sync --dev"));
 }
+
+#[test]
+fn test_sync_dev_rejected_when_capabilities_net_empty() {
+    let directory = project("sync-dev-no-net");
+    std::fs::write(
+        directory.join("pyproject.toml"),
+        "[project]\nname = \"demo\"\n\n[tool.rune.capabilities]\nnet = []\n",
+    )
+    .unwrap();
+    let uv = passing_uv(&directory);
+    let output = run(&directory, &uv, &["sync", "--dev"]);
+    assert!(!output.status.success());
+    let err = stderr(&output);
+    assert!(
+        err.contains("[tool.rune.capabilities].net"),
+        "stderr: {err}"
+    );
+}
+
+#[test]
+fn test_sync_dev_allowed_when_capabilities_net_granted() {
+    let directory = project("sync-dev-net-ok");
+    std::fs::write(
+        directory.join("pyproject.toml"),
+        "[project]\nname = \"demo\"\n\n[tool.rune.capabilities]\nnet = [\"pypi.org\"]\n",
+    )
+    .unwrap();
+    let uv = passing_uv(&directory);
+    let output = run(&directory, &uv, &["sync", "--dev"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("UV sync --dev"));
+}
+
+#[test]
+fn test_add_dev_rejected_when_capabilities_net_empty() {
+    let directory = project("add-dev-no-net");
+    std::fs::write(
+        directory.join("pyproject.toml"),
+        "[project]\nname = \"demo\"\n\n[tool.rune.capabilities]\nnet = []\n",
+    )
+    .unwrap();
+    let uv = passing_uv(&directory);
+    let output = run(&directory, &uv, &["add", "--dev", "pytest"]);
+    assert!(!output.status.success());
+    let err = stderr(&output);
+    assert!(
+        err.contains("[tool.rune.capabilities].net"),
+        "stderr: {err}"
+    );
+}
