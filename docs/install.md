@@ -1,6 +1,6 @@
 # How do I install rune?
 
-Install rune with one command. The command downloads the published installer, which verifies the release archive SHA256, extracts it into a user owned directory and adds the binaries to `PATH` for new shells. A release publishes archives for Linux x86_64, macOS x86_64, macOS arm64 and Windows x86_64, each with a `.sha256` file. Every archive contains both executables, `rune` and `rx`, with `.exe` on Windows.
+Install rune with one command. The command downloads the published installer, which verifies the release archive SHA256, extracts it into a user owned directory and adds the binaries to `PATH` for new shells. A release publishes archives for Linux x86_64, macOS x86_64, macOS arm64 and Windows x86_64, each with a `.sha256` file. Every archive contains both executables, `rune` and `rx`, with `.exe` on Windows, and the pinned Python 3.14.10 runtime under `runtime/`.
 
 A release does not install clang for you. rune compiles generated LLVM IR with `clang -O2` at compile time, so `clang` must be on `PATH`. Check it before installing:
 
@@ -69,7 +69,7 @@ sha256sum -c rune-0.3.0-linux-x86_64.deb.sha256
 sudo apt-get install -y ./rune-0.3.0-linux-x86_64.deb
 ```
 
-The package installs `/usr/bin/rune` and `/usr/bin/rx`. The version in the file name is the released version, without the `v` prefix of the tag.
+The package installs `/usr/bin/rune` and `/usr/bin/rx`. The version in the file name is the released version, without the `v` prefix of the tag. The Debian package carries the two binaries only, so `rune python` uses the host Python there.
 
 ## Winget, Scoop and Homebrew
 
@@ -104,4 +104,4 @@ python3 -m scripts.release.package --version v0.3.0 --target x86_64-unknown-linu
 python3 -m scripts.release.debian --version v0.3.0 --dist dist --out-dir dist
 ```
 
-`package.py` accepts a tag or a bare version and writes the archive plus its `.sha256` file into `dist`. `debian.py` reads that archive and writes the Debian package with its own checksum.
+`package.py` accepts a tag or a bare version and writes the archive plus its `.sha256` file into `dist`. It fetches the pinned Python runtime for the target, verifies its SHA256 and stages it under `rune/runtime`; the fetched tree is cached in `target/runtime-cache/<triple>`. `debian.py` reads the archive and writes the Debian package with its own checksum.
