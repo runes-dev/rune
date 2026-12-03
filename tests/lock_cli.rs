@@ -153,6 +153,36 @@ fn test_sync_verifies_the_lock_before_calling_uv() {
     assert!(!directory.join("uv-called").exists());
 }
 
+fn stub_uv_sync_dev(directory: &Path) -> PathBuf {
+    if cfg!(windows) {
+        let path = directory.join("fake-uv-sync-dev.bat");
+        let body = "@if \"%1\"==\"lock\" echo version = 1> uv.lock\r\n@if \"%1\"==\"sync\" echo # dev group>> uv.lock\r\n@echo UV %*\r\n";
+        std::fs::write(&path, body).unwrap();
+        path
+    } else {
+        let path = directory.join("fake-uv-sync-dev");
+        let body = "#!/bin/sh\nif [ \"$1\" = \"lock\" ]; then echo \"version = 1\" > uv.lock; fi\nif [ \"$1\" = \"sync\" ]; then echo \"# dev group\" >> uv.lock; fi\necho UV \"$@\"\n";
+        std::fs::write(&path, body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path
+    }
+}
+
+#[test]
+fn test_sync_dev_change_is_detected_by_lock_check() {
+    let directory = project("sync-dev-lock");
+    let uv = stub_uv_sync_dev(&directory);
+    assert!(run(&directory, &uv, &["lock"]).status.success());
+    assert!(run(&directory, &uv, &["sync", "--dev"]).status.success());
+    let output = run(&directory, &uv, &["lock", "--check"]);
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("uv.lock changed"));
+}
+
 fn stub_uv_with_packages(directory: &Path) -> PathBuf {
     let uv_lock = "version = 1\nrequires-python = \">=3.12\"\n\n[[package]]\nname = \"requests\"\nversion = \"2.31.0\"\nsource = { registry = \"https://pypi.org/simple\" }\nsdist = { url = \"https://example.com/requests.tar.gz\", hash = \"sha256:aaa\" }\n";
     if cfg!(windows) {
