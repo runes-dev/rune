@@ -30,6 +30,9 @@ class PackageTest(unittest.TestCase):
         executable.write_bytes(b"python-binary")
         (directory / "lib" / "python3.14").mkdir(parents=True)
         (directory / "lib" / "python3.14/os.py").write_bytes(b"stdlib")
+        if target.os == "windows":
+            for name in ("python3.dll", "python314.dll", "vcruntime140.dll"):
+                (directory / name).write_bytes(b"library")
         return directory
 
     def package_archive(
@@ -97,6 +100,12 @@ class PackageTest(unittest.TestCase):
         with zipfile.ZipFile(archive) as contents:
             names = contents.namelist()
         self.assertIn("rune/runtime/python.exe", names)
+
+    def test_zip_puts_the_python_libraries_next_to_the_binary(self) -> None:
+        archive = self.package_archive(windows_target(self.root), "dist-zip")
+        with zipfile.ZipFile(archive) as contents:
+            names = contents.namelist()
+        self.assertIn("rune/bin/python314.dll", names)
 
     def test_build_rejects_a_missing_binary(self) -> None:
         build.binary_path(self.root, self.target).unlink()

@@ -44,6 +44,8 @@ def stage_tree(
     binary.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(build.binary_path(root, target), binary)
     shutil.copy2(build.alias_path(root, target), stage / build.stage_alias_name(target))
+    for library in runtime.loader_libraries(runtime_dir, target):
+        shutil.copy2(library, binary.parent / library.name)
     for document in ("README.md", "LICENSE"):
         shutil.copy2(root / document, stage / document)
     runtime.stage(runtime_dir, stage / "runtime", target)
