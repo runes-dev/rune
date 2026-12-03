@@ -42,6 +42,10 @@ jobs:
         env:
           PYO3_PYTHON: ${{ github.workspace }}/target/runtime/bin/python3
         run: cargo test --features python-bridge --lib bridge
+      - name: Test the bridge command
+        env:
+          PYO3_PYTHON: ${{ github.workspace }}/target/runtime/bin/python3
+        run: cargo test --features python-bridge --test bridge_cli
       - name: Build the binary with the bridge
         env:
           PYO3_PYTHON: ${{ github.workspace }}/target/runtime/bin/python3
