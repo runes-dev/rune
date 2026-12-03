@@ -1,16 +1,46 @@
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
 
-fn project(label: &str) -> PathBuf {
+fn execution_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+struct Project(PathBuf);
+
+impl Deref for Project {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for Project {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn project(label: &str) -> Project {
     let directory =
         std::env::temp_dir().join(format!("rune-run-cli-{label}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&directory);
     std::fs::create_dir_all(&directory).unwrap();
-    directory
+    Project(directory)
 }
 
 #[test]
 fn test_run_hands_plain_python_to_cpython() {
+    let _guard = execution_lock().lock().unwrap();
     let directory = project("plain");
     let source = directory.join("main.py");
     std::fs::write(&source, "import json\nprint(json.dumps({'ok': True}))\n").unwrap();
@@ -43,12 +73,14 @@ fn run_source(label: &str, source: &str) -> std::process::Output {
 
 #[test]
 fn test_run_hides_native_build_diagnostics() {
+    let _guard = execution_lock().lock().unwrap();
     let output = run_source("pint-noise", "pint(1)\n");
     assert!(!String::from_utf8_lossy(&output.stderr).contains("use of undefined value"));
 }
 
 #[test]
 fn test_run_falls_back_to_cpython_after_a_native_build_error() {
+    let _guard = execution_lock().lock().unwrap();
     let output = run_source("pint-fallback", "pint(1)\n");
     assert!(String::from_utf8_lossy(&output.stderr).contains("NameError"));
 }
@@ -57,12 +89,15 @@ fn isolated_rune(directory: &Path) -> PathBuf {
     let name = if cfg!(windows) { "rune.exe" } else { "rune" };
     let executable = directory.join("bin").join(name);
     std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
-    std::fs::copy(env!("CARGO_BIN_EXE_rune"), &executable).unwrap();
+    let temporary = executable.with_extension("tmp");
+    std::fs::copy(env!("CARGO_BIN_EXE_rune"), &temporary).unwrap();
+    std::fs::rename(&temporary, &executable).unwrap();
     executable
 }
 
 #[test]
 fn test_run_warns_once_when_it_uses_the_host_python() {
+    let _guard = execution_lock().lock().unwrap();
     let directory = project("host-warning");
     let source = directory.join("main.py");
     std::fs::write(&source, "import json\nprint(json.dumps({'ok': True}))\n").unwrap();
@@ -78,6 +113,7 @@ fn test_run_warns_once_when_it_uses_the_host_python() {
 
 #[test]
 fn test_run_compiles_without_a_python_runtime() {
+    let _guard = execution_lock().lock().unwrap();
     let directory = project("no-runtime");
     std::fs::write(
         directory.join("main.py"),
@@ -100,6 +136,7 @@ fn test_run_compiles_without_a_python_runtime() {
 
 #[test]
 fn test_run_reports_a_missing_runtime_on_the_fallback() {
+    let _guard = execution_lock().lock().unwrap();
     let directory = project("fallback-no-runtime");
     std::fs::write(directory.join("main.py"), "import json\n").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_rune"))
@@ -114,6 +151,7 @@ fn test_run_reports_a_missing_runtime_on_the_fallback() {
 
 #[test]
 fn test_run_propagates_cpython_exit_code() {
+    let _guard = execution_lock().lock().unwrap();
     let directory = project("exit");
     let source = directory.join("main.py");
     std::fs::write(&source, "import sys\nsys.exit(7)\n").unwrap();
