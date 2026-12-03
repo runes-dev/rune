@@ -700,6 +700,10 @@ fn compiled(options: &RunOptions, source: &str) -> Result<ExitCode, String> {
 }
 
 fn run_with_cpython(path: &PathBuf) -> Result<ExitCode, String> {
+    #[cfg(feature = "python-bridge")]
+    if let Some(code) = bridge_exit(path)? {
+        return Ok(code);
+    }
     let runtime = crate::runtime::resolve()?;
     crate::runtime::warn_fallback(&runtime);
     let status = ProcessCommand::new(&runtime.path)
@@ -707,6 +711,22 @@ fn run_with_cpython(path: &PathBuf) -> Result<ExitCode, String> {
         .status()
         .map_err(|error| error.to_string())?;
     Ok(exit_code_from_status(status))
+}
+
+#[cfg(feature = "python-bridge")]
+fn bridge_exit(path: &PathBuf) -> Result<Option<ExitCode>, String> {
+    let overridden = std::env::var("RUNE_PYTHON")
+        .ok()
+        .is_some_and(|value| !value.trim().is_empty());
+    if overridden {
+        return Ok(None);
+    }
+    let Some(python) = crate::runtime::embedded_runtime() else {
+        return Ok(None);
+    };
+    let bridge = crate::bridge::Bridge::new(python)?;
+    let code = bridge.run_source(path, &[])?;
+    Ok(Some(ExitCode::from(code as u8)))
 }
 
 fn run_python(arguments: &[String]) -> Result<ExitCode, String> {
