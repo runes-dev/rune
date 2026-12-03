@@ -29,7 +29,13 @@ jobs:
         run: python scripts/verify.py
 
   bridge:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      PYO3_PYTHON: ${{ contains(matrix.os, 'windows') && format('{0}\target\runtime\python.exe', github.workspace) || format('{0}/target/runtime/bin/python3', github.workspace) }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -38,15 +44,14 @@ jobs:
           python-version: '3.12'
       - name: Fetch the pinned runtime
         run: python -m scripts.release.runtime --out-dir target/runtime
+      - name: Put the runtime on the loader path
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Add-Content -Path $env:GITHUB_PATH -Value "${{ github.workspace }}\target\runtime"
       - name: Test the bridge
-        env:
-          PYO3_PYTHON: ${{ github.workspace }}/target/runtime/bin/python3
         run: cargo test --features python-bridge --lib bridge
       - name: Test the bridge command
-        env:
-          PYO3_PYTHON: ${{ github.workspace }}/target/runtime/bin/python3
+        if: runner.os != 'Windows'
         run: cargo test --features python-bridge --test bridge_cli
       - name: Build the binary with the bridge
-        env:
-          PYO3_PYTHON: ${{ github.workspace }}/target/runtime/bin/python3
         run: cargo build --features python-bridge
