@@ -16,7 +16,7 @@ The command resolves the runtime in this order:
 2. The runtime shipped next to the rune executable, at `<root>/runtime/bin/python3` on Linux and macOS or `<root>/runtime/python.exe` on Windows.
 3. The host `python3` on Linux and macOS, or `python` on Windows.
 
-A release archive ships this runtime, so an extracted archive runs without a host Python. An install that carries only the executables falls through to the host.
+A release archive ships this runtime, so an extracted archive runs without a host Python. When rune starts from `<root>/bin`, it also checks the versioned tree `<root>/versions/<version>/runtime`, which is where the Windows installer keeps the runtime. An install that carries only the executables falls through to the host.
 
 The override wins over the shipped runtime, so a script can test against another interpreter without reinstalling rune. When `rune python` or a file run falls back to the host, it prints one warning on stderr. The shipped runtime and the override print none.
 
