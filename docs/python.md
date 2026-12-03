@@ -47,4 +47,6 @@ python3 -m scripts.release.runtime --out-dir target/runtime
 PYO3_PYTHON="$PWD/target/runtime/bin/python3" cargo test --features python-bridge --lib bridge
 ```
 
-`build.rs` adds `<runtime>/lib` to the link search and an rpath relative to the binary, so a release archive finds its runtime without `LD_LIBRARY_PATH`. The Linux CI job runs the bridge tests; the other targets keep testing the default build until `run_with_cpython` routes through the bridge. See [RFC-0002](rfc/0002-pyo3-bridge.md).
+`build.rs` adds `<runtime>/lib` to the link search and an rpath relative to the binary, so a release archive finds its runtime without `LD_LIBRARY_PATH`.
+
+With the feature on, a script that falls back to Python runs in the rune process when the shipped runtime is present. `RUNE_PYTHON` and the host fallback keep the subprocess path, because the linked interpreter is the pinned one. The Linux CI job runs the bridge tests; the other targets keep testing the default build until the bridge is validated there. See [RFC-0002](rfc/0002-pyo3-bridge.md).
