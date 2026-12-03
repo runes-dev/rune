@@ -290,7 +290,7 @@ fn content_type_for(path: &Path) -> &'static str {
 
 fn python_response(request: &HttpRequest, app: &Path, stdlib: &Path) -> Result<Vec<u8>, String> {
     let payload = serde_less_json(request);
-    let interpreter = crate::test_command::interpreter(std::env::var("RUNE_PYTHON").ok());
+    let interpreter = crate::runtime::interpreter()?;
     let mut command = ProcessCommand::new(interpreter);
     command
         .arg("-c")
