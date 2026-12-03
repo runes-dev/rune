@@ -4,6 +4,19 @@ use std::ops::Deref;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::{Mutex, MutexGuard};
+
+/// Linux fails an exec with ETXTBSY while any process holds a writable
+/// descriptor to the same inode, including a child forked by another test
+/// thread during the copy of this file's binary. Every copy and every spawn
+/// takes this lock, so no fork can overlap a copy.
+static SPAWN: Mutex<()> = Mutex::new(());
+
+fn spawning() -> MutexGuard<'static, ()> {
+    SPAWN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 struct Workspace(PathBuf);
 
@@ -27,7 +40,24 @@ impl Workspace {
             std::env::temp_dir().join(format!("rune-bridge-cli-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).unwrap();
-        Workspace(directory)
+        let workspace = Workspace(directory);
+        workspace.install();
+        workspace
+    }
+
+    /// Copy the rune binary and link the runtime where its rpath looks for it.
+    fn install(&self) {
+        let _guard = spawning();
+        let executable = self.rune();
+        std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        let temporary = executable.with_extension("tmp");
+        std::fs::copy(env!("CARGO_BIN_EXE_rune"), &temporary).unwrap();
+        std::fs::rename(&temporary, &executable).unwrap();
+        symlink(runtime_root(), self.join("runtime")).unwrap();
+    }
+
+    fn rune(&self) -> PathBuf {
+        self.join("bin").join("rune")
     }
 
     fn write(&self, name: &str, source: &str) -> PathBuf {
@@ -42,23 +72,82 @@ fn runtime_root() -> PathBuf {
     python.parent().unwrap().parent().unwrap().to_path_buf()
 }
 
-fn rune(workspace: &Workspace) -> PathBuf {
-    let executable = workspace.join("bin").join("rune");
-    std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
-    let temporary = executable.with_extension("tmp");
-    std::fs::copy(env!("CARGO_BIN_EXE_rune"), &temporary).unwrap();
-    std::fs::rename(&temporary, &executable).unwrap();
-    symlink(runtime_root(), workspace.join("runtime")).unwrap();
-    executable
-}
-
 fn run(workspace: &Workspace, script: &Path) -> Output {
-    Command::new(rune(workspace))
+    let _guard = spawning();
+    Command::new(workspace.rune())
         .arg("--fallback")
         .arg(script)
         .env_remove("RUNE_PYTHON")
         .output()
         .unwrap()
+}
+
+fn cpython(script: &Path) -> Output {
+    let _guard = spawning();
+    Command::new(rune::test_command::interpreter(None))
+        .arg(script)
+        .output()
+        .unwrap()
+}
+
+/// Run a fixture through the bridge and through the host CPython, then compare
+/// the exit status, stdout and stderr byte for byte.
+fn assert_matches_cpython(workspace: &Workspace, name: &str, source: &str) {
+    let script = workspace.write(name, source);
+    let bridge = run(workspace, &script);
+    let host = cpython(&script);
+    assert_eq!(
+        (bridge.status.code(), &bridge.stdout, &bridge.stderr),
+        (host.status.code(), &host.stdout, &host.stderr),
+        "{name} differs from CPython"
+    );
+}
+
+#[test]
+fn test_bridge_matches_cpython_for_a_plain_print() {
+    let workspace = Workspace::new("parity-print");
+    assert_matches_cpython(&workspace, "print.py", "print(\"Hello\")\n");
+}
+
+#[test]
+fn test_bridge_matches_cpython_for_eval() {
+    let workspace = Workspace::new("parity-eval");
+    assert_matches_cpython(
+        &workspace,
+        "dynamic.py",
+        "code = compile(\"value * 2\", \"<string>\", \"eval\")\nprint(eval(code, {\"value\": 21}))\n",
+    );
+}
+
+#[test]
+fn test_bridge_matches_cpython_for_importlib() {
+    let workspace = Workspace::new("parity-importlib");
+    workspace.write("helper.py", "VALUE = 42\n");
+    assert_matches_cpython(
+        &workspace,
+        "dynamic.py",
+        "import importlib\nprint(importlib.import_module(\"helper\").VALUE)\n",
+    );
+}
+
+#[test]
+fn test_bridge_matches_cpython_for_a_metaclass() {
+    let workspace = Workspace::new("parity-metaclass");
+    assert_matches_cpython(
+        &workspace,
+        "meta.py",
+        concat!(
+            "class Mark(type):\n",
+            "    def __new__(cls, name, bases, namespace):\n",
+            "        namespace[\"marked\"] = True\n",
+            "        return super().__new__(cls, name, bases, namespace)\n",
+            "\n",
+            "class Shaped(metaclass=Mark):\n",
+            "    pass\n",
+            "\n",
+            "print(Shaped.marked)\n",
+        ),
+    );
 }
 
 #[test]
@@ -153,12 +242,15 @@ fn test_python_override_keeps_the_subprocess() {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
     let script = workspace.write("main.py", "import os\nprint(\"hello\")\n");
-    let output = Command::new(rune(&workspace))
-        .arg("--fallback")
-        .arg(&script)
-        .env("RUNE_PYTHON", &stub)
-        .output()
-        .unwrap();
+    let output = {
+        let _guard = spawning();
+        Command::new(workspace.rune())
+            .arg("--fallback")
+            .arg(&script)
+            .env("RUNE_PYTHON", &stub)
+            .output()
+            .unwrap()
+    };
     let called = std::fs::read_to_string(marker).unwrap();
     assert_eq!(
         (output.status.code(), called.trim()),
