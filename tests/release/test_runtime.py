@@ -66,6 +66,20 @@ class RuntimeTest(unittest.TestCase):
     def test_python_path_uses_python_exe_on_windows(self) -> None:
         self.assertEqual(runtime.python_path(WINDOWS), pathlib.Path("python.exe"))
 
+    def test_loader_libraries_are_the_windows_shared_objects(self) -> None:
+        directory = self.root / "runtime"
+        directory.mkdir()
+        for name in ("python3.dll", "python314.dll", "python.exe", "notes.txt"):
+            (directory / name).write_bytes(b"payload")
+        self.assertEqual(
+            runtime.loader_libraries(directory, WINDOWS),
+            [directory / "python3.dll", directory / "python314.dll"],
+        )
+
+    def test_loader_libraries_are_empty_on_unix(self) -> None:
+        self.assertEqual(runtime.loader_libraries(self.root, LINUX), [])
+
+
     def test_install_verifies_and_extracts_the_runtime(self) -> None:
         digest = self.publish(
             "fake-runtime.tar.gz", {"python/bin/python3": b"python-binary"}

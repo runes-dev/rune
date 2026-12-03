@@ -133,6 +133,13 @@ def install(bundle: Bundle, base_url: str, destination: pathlib.Path) -> None:
         shutil.rmtree(temporary, ignore_errors=True)
 
 
+def loader_libraries(directory: pathlib.Path, target: targets.Target) -> list[pathlib.Path]:
+    """The shared libraries the Windows loader must find next to the binary."""
+    if target.os != "windows":
+        return []
+    return sorted(pathlib.Path(directory).glob("*.dll"))
+
+
 def stage(source: pathlib.Path, destination: pathlib.Path, target: targets.Target) -> None:
     source = pathlib.Path(source)
     executable = source / python_path(target)
