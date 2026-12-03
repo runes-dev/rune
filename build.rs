@@ -27,13 +27,15 @@ fn main() {
     println!("cargo:rustc-env=RUNE_BUILD_PYTHON={}", python.display());
 }
 
-/// The runtime library sits next to the release binary and above the Cargo
-/// artifact directory, which nests one level deeper on recent Cargo versions.
-fn runtime_paths(origin: &str) -> [String; 3] {
+/// The runtime library sits next to the release binary, above the Cargo
+/// artifact directory on recent Cargo versions, and under `/usr/lib/rune` in
+/// the Debian package.
+fn runtime_paths(origin: &str) -> [String; 4] {
     [
         format!("{origin}/../runtime/lib"),
         format!("{origin}/../../runtime/lib"),
         format!("{origin}/../../../../../runtime/lib"),
+        format!("{origin}/../lib/rune/runtime/lib"),
     ]
 }
 

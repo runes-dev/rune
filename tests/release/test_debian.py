@@ -7,6 +7,8 @@ import unittest
 
 from scripts.release import debian
 
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+
 
 class DebianTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -53,6 +55,10 @@ class DebianTest(unittest.TestCase):
 
     def test_package_is_deterministic(self) -> None:
         self.assertEqual(self.package(), self.package())
+
+    def test_binary_searches_the_debian_runtime_library(self) -> None:
+        build_script = (ROOT / "build.rs").read_text(encoding="utf-8")
+        self.assertIn("{origin}/../lib/rune/runtime/lib", build_script)
 
     def test_build_deb_from_a_release_archive(self) -> None:
         payload = self.root / "payload"
