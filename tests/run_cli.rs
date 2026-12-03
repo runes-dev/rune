@@ -30,6 +30,29 @@ fn test_run_hands_plain_python_to_cpython() {
     );
 }
 
+fn run_source(label: &str, source: &str) -> std::process::Output {
+    let directory = project(label);
+    let path = directory.join("main.py");
+    std::fs::write(&path, source).unwrap();
+    Command::new(env!("CARGO_BIN_EXE_rune"))
+        .arg("main.py")
+        .current_dir(&directory)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn test_run_hides_native_build_diagnostics() {
+    let output = run_source("pint-noise", "pint(1)\n");
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("use of undefined value"));
+}
+
+#[test]
+fn test_run_falls_back_to_cpython_after_a_native_build_error() {
+    let output = run_source("pint-fallback", "pint(1)\n");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("NameError"));
+}
+
 #[test]
 fn test_run_propagates_cpython_exit_code() {
     let directory = project("exit");

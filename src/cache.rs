@@ -59,16 +59,22 @@ pub fn build(source: &str, cache_dir: &Path, no_cache: bool) -> Result<Build, St
     std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
     let ir_path = directory.join("program.ll");
     std::fs::write(&ir_path, &ir).map_err(|error| error.to_string())?;
-    let status = Command::new("clang")
+    let output = Command::new("clang")
         .arg("-O2")
         .arg("-Wno-override-module")
         .arg("-o")
         .arg(&binary)
         .arg(&ir_path)
-        .status()
+        .output()
         .map_err(|error| format!("cannot run clang: {error}"))?;
-    if !status.success() {
-        return Err("clang failed to compile the generated IR".to_string());
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = stderr
+            .lines()
+            .find(|line| line.contains("error:"))
+            .unwrap_or("clang failed to compile the generated IR")
+            .trim();
+        return Err(format!("native build failed: {detail}"));
     }
     Ok(Build {
         binary,
@@ -143,6 +149,16 @@ mod tests {
         let source = "print(7)\n";
         assert!(!build(source, &dir, false).unwrap().from_cache);
         assert!(build(source, &dir, false).unwrap().from_cache);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_build_reports_a_native_build_error() {
+        let dir = temporary_dir("native-error");
+        let Err(error) = build("pint(1)\n", &dir, false) else {
+            panic!("expected a native build error");
+        };
+        assert!(error.starts_with("native build failed"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
