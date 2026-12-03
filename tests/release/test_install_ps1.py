@@ -31,6 +31,11 @@ class InstallPs1Test(unittest.TestCase):
     def test_installs_the_rx_alias(self) -> None:
         self.assertIn('Join-Path $binDir "rx.exe"', self.text)
 
+    def test_installs_the_python_libraries_next_to_the_launchers(self) -> None:
+        self.assertIn(
+            'Copy-Item -Path (Join-Path $versionDir "bin\\*.dll") -Destination $binDir', self.text
+        )
+
     def test_updates_the_user_path(self) -> None:
         self.assertIn('[Environment]::SetEnvironmentVariable("Path", $newPath, "User")', self.text)
 

@@ -42,6 +42,7 @@ try {
     Copy-Item -Path (Join-Path $expanded "rune\*") -Destination $versionDir -Recurse -Force
     Copy-Item -Path (Join-Path $versionDir "bin\rune.exe") -Destination (Join-Path $binDir "rune.exe") -Force
     Copy-Item -Path (Join-Path $versionDir "bin\rx.exe") -Destination (Join-Path $binDir "rx.exe") -Force
+    Copy-Item -Path (Join-Path $versionDir "bin\*.dll") -Destination $binDir
 
     $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
     if (-not $userPath) { $userPath = "" }
