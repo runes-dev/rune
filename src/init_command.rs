@@ -40,15 +40,18 @@ pub fn merge_tool_rune(existing: &str, _name: &str) -> String {
     out
 }
 
-pub fn run(name: Option<String>) -> Result<(), String> {
-    let directory = std::env::current_dir().map_err(|error| error.to_string())?;
-    let legacy = directory.join("rune.toml");
-    if legacy.exists() {
+pub fn reject_legacy_rune_toml(directory: &Path) -> Result<(), String> {
+    if directory.join("rune.toml").exists() {
         return Err(
-            "rune init: legacy rune.toml is not supported; use [tool.rune] in pyproject.toml"
-                .to_string(),
+            "legacy rune.toml is not supported; use [tool.rune] in pyproject.toml".to_string(),
         );
     }
+    Ok(())
+}
+
+pub fn run(name: Option<String>) -> Result<(), String> {
+    let directory = std::env::current_dir().map_err(|error| error.to_string())?;
+    reject_legacy_rune_toml(&directory).map_err(|e| format!("rune init: {e}"))?;
     let project = project_name(name, &directory_name(&directory));
     let main_path = directory.join("main.py");
     let pyproject_path = directory.join("pyproject.toml");
@@ -111,5 +114,25 @@ mod tests {
         assert!(config.contains("[project]"));
         assert!(config.contains("name = \"demo\""));
         assert!(config.contains("[tool.rune]"));
+    }
+
+    #[test]
+    fn test_reject_legacy_rune_toml_detects_legacy_file() {
+        let dir = std::env::temp_dir().join(format!("rune-legacy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("rune.toml"), "").unwrap();
+        let err = reject_legacy_rune_toml(&dir).unwrap_err();
+        assert!(err.contains("[tool.rune]"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_reject_legacy_rune_toml_allows_missing_file() {
+        let dir = std::env::temp_dir().join(format!("rune-nolegacy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(reject_legacy_rune_toml(&dir).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
