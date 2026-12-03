@@ -27,6 +27,9 @@ class ReleaseWorkflowTest(unittest.TestCase):
     def test_builds_macos_x86_64_target(self) -> None:
         self.assertIn("x86_64-apple-darwin", self.text)
 
+    def test_builds_macos_x86_64_on_an_intel_runner(self) -> None:
+        self.assertIn("os: macos-15-intel\n            target: x86_64-apple-darwin", self.text)
+
     def test_builds_windows_target(self) -> None:
         self.assertIn("x86_64-pc-windows-msvc", self.text)
 
