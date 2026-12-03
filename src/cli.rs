@@ -1,6 +1,7 @@
 use crate::{
     build_command, cache, check_command, format_command, init_command, interp, lock_command,
-    package_command, parser, prompt, search_command, serve_command, test_command, venv, watch,
+    manifest, package_command, parser, prompt, search_command, serve_command, task_command,
+    test_command, venv, watch,
 };
 use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, ExitCode};
@@ -10,6 +11,8 @@ use std::time::Duration;
 #[derive(Debug, PartialEq)]
 enum Command {
     Run(RunOptions),
+    Shorthand(RunOptions),
+    Task(TaskOptions),
     Build(PathBuf),
     Init(Option<String>),
     Test(Option<PathBuf>),
@@ -22,6 +25,12 @@ enum Command {
     Venv(VenvAction),
     Help,
     Version,
+}
+
+#[derive(Debug, PartialEq)]
+struct TaskOptions {
+    name: Option<String>,
+    arguments: Vec<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -77,6 +86,8 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<ExitCode, String> {
     match parse(args)? {
         Command::Run(options) if options.watch => watch_mode(&options),
         Command::Run(options) => run_file(&options),
+        Command::Shorthand(options) => run_shorthand(&options),
+        Command::Task(options) => task_command::run(options.name.as_deref(), &options.arguments),
         Command::Build(path) => ok(build_command::run(&path)),
         Command::Init(name) => ok(init_command::run(name)),
         Command::Test(directory) => ok(test_command::run(directory.as_deref())),
@@ -165,6 +176,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Command, String> {
         "help" | "--help" | "-h" => Ok(Command::Help),
         "version" | "--version" | "-V" => Ok(Command::Version),
         "run" => parse_run(arguments.into_iter().skip(1).collect()),
+        "task" => parse_task(arguments.into_iter().skip(1)),
         "build" => parse_build(arguments.into_iter().skip(1)),
         "init" => parse_init(arguments.into_iter().skip(1)),
         "add" => parse_package("add", arguments.into_iter().skip(1), true),
@@ -179,8 +191,29 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Command, String> {
         "format" | "fmt" => parse_format(arguments.into_iter().skip(1)),
         "venv" => parse_venv(arguments.into_iter().skip(1)),
         "activate" => Err("rune activate was removed, use rune venv --active".to_string()),
-        _ => parse_run(arguments),
+        _ => parse_shorthand(arguments),
     }
+}
+
+fn parse_task(args: impl Iterator<Item = String>) -> Result<Command, String> {
+    let mut name = None;
+    let mut arguments = Vec::new();
+    let mut forwarded = false;
+    for argument in args {
+        if forwarded {
+            arguments.push(argument);
+        } else if argument == "--" {
+            forwarded = true;
+        } else if name.is_none() {
+            if argument.starts_with('-') {
+                return Err(format!("unknown flag: {argument}"));
+            }
+            name = Some(argument);
+        } else {
+            arguments.push(argument);
+        }
+    }
+    Ok(Command::Task(TaskOptions { name, arguments }))
 }
 
 fn parse_build(args: impl Iterator<Item = String>) -> Result<Command, String> {
@@ -350,6 +383,14 @@ fn parse_venv_flags(args: impl Iterator<Item = String>) -> Result<VenvFlags, Str
 }
 
 fn parse_run(args: Vec<String>) -> Result<Command, String> {
+    parse_run_command(args, false)
+}
+
+fn parse_shorthand(args: Vec<String>) -> Result<Command, String> {
+    parse_run_command(args, true)
+}
+
+fn parse_run_command(args: Vec<String>, shorthand: bool) -> Result<Command, String> {
     let mut path = None;
     let mut fallback = false;
     let mut no_cache = false;
@@ -368,13 +409,18 @@ fn parse_run(args: Vec<String>) -> Result<Command, String> {
             value => return Err(format!("unexpected argument: {value}")),
         }
     }
-    Ok(Command::Run(RunOptions {
+    let options = RunOptions {
         path: path.ok_or_else(usage)?,
         fallback,
         no_cache,
         emit_ir,
         watch,
-    }))
+    };
+    if shorthand {
+        Ok(Command::Shorthand(options))
+    } else {
+        Ok(Command::Run(options))
+    }
 }
 
 fn usage() -> String {
@@ -385,6 +431,8 @@ fn usage() -> String {
         "  rune <file.py> [--watch|--fallback|--no-cache|--emit-ir]",
         "  rune run <file.py> [--watch|--fallback|--no-cache|--emit-ir]",
         "  rune build <file.py>",
+        "  rune task [name] [args...]",
+        "  rune <script>",
         "  rune --version",
         "  rune init [name]",
         "  rune test [directory]",
@@ -555,6 +603,31 @@ fn venv_directory() -> Result<PathBuf, String> {
     Ok(directory)
 }
 
+fn run_shorthand(options: &RunOptions) -> Result<ExitCode, String> {
+    if options.watch {
+        return watch_mode(options);
+    }
+    if options.path.exists() || has_run_flags(options) {
+        return run_file(options);
+    }
+    let directory = std::env::current_dir().map_err(|error| error.to_string())?;
+    let Some(manifest_path) = manifest::find_project_manifest(&directory) else {
+        return run_file(options);
+    };
+    let scripts = manifest::load_scripts(&manifest_path)?;
+    let Some(name) = options.path.to_str() else {
+        return run_file(options);
+    };
+    if scripts.contains_key(name) {
+        return task_command::run(Some(name), &[]);
+    }
+    run_file(options)
+}
+
+fn has_run_flags(options: &RunOptions) -> bool {
+    options.fallback || options.no_cache || options.emit_ir
+}
+
 fn run_file(options: &RunOptions) -> Result<ExitCode, String> {
     let source = std::fs::read_to_string(&options.path).map_err(|error| error.to_string())?;
     if options.emit_ir {
@@ -633,10 +706,71 @@ mod tests {
 
     #[test]
     fn test_parse_run_accepts_the_source_path() {
-        let Command::Run(options) = command(&["examples/fib.py"]).unwrap() else {
-            panic!("expected a run command");
+        let Command::Shorthand(options) = command(&["examples/fib.py"]).unwrap() else {
+            panic!("expected a shorthand command");
         };
         assert_eq!(options.path, PathBuf::from("examples/fib.py"));
+    }
+
+    #[test]
+    fn test_parse_shorthand_is_distinct_from_the_run_alias() {
+        assert!(matches!(
+            command(&["examples/fib.py"]).unwrap(),
+            Command::Shorthand(_)
+        ));
+        assert!(matches!(
+            command(&["run", "examples/fib.py"]).unwrap(),
+            Command::Run(_)
+        ));
+    }
+
+    #[test]
+    fn test_parse_task_accepts_a_name() {
+        assert_eq!(
+            command(&["task", "dev"]),
+            Ok(Command::Task(TaskOptions {
+                name: Some("dev".to_string()),
+                arguments: Vec::new(),
+            }))
+        );
+    }
+
+    #[test]
+    fn test_parse_task_accepts_no_name() {
+        assert_eq!(
+            command(&["task"]),
+            Ok(Command::Task(TaskOptions {
+                name: None,
+                arguments: Vec::new(),
+            }))
+        );
+    }
+
+    #[test]
+    fn test_parse_task_forwards_arguments_after_the_name() {
+        assert_eq!(
+            command(&["task", "dev", "one", "--port", "3000"]),
+            Ok(Command::Task(TaskOptions {
+                name: Some("dev".to_string()),
+                arguments: vec!["one".to_string(), "--port".to_string(), "3000".to_string()],
+            }))
+        );
+    }
+
+    #[test]
+    fn test_parse_task_drops_the_separator() {
+        assert_eq!(
+            command(&["task", "dev", "--", "--watch"]),
+            Ok(Command::Task(TaskOptions {
+                name: Some("dev".to_string()),
+                arguments: vec!["--watch".to_string()],
+            }))
+        );
+    }
+
+    #[test]
+    fn test_parse_task_rejects_a_flag_before_the_name() {
+        assert!(command(&["task", "--list"]).is_err());
     }
 
     #[test]
@@ -682,8 +816,8 @@ mod tests {
 
     #[test]
     fn test_parse_run_accepts_the_fallback_flag() {
-        let Command::Run(options) = command(&["fib.py", "--fallback"]).unwrap() else {
-            panic!("expected a run command");
+        let Command::Shorthand(options) = command(&["fib.py", "--fallback"]).unwrap() else {
+            panic!("expected a shorthand command");
         };
         assert!(options.fallback);
     }
@@ -695,24 +829,24 @@ mod tests {
 
     #[test]
     fn test_parse_watch_accepts_the_flag_before_the_path() {
-        let Command::Run(options) = command(&["--watch", "fib.py"]).unwrap() else {
-            panic!("expected a run command");
+        let Command::Shorthand(options) = command(&["--watch", "fib.py"]).unwrap() else {
+            panic!("expected a shorthand command");
         };
         assert!(options.watch);
     }
 
     #[test]
     fn test_parse_watch_accepts_the_flag_after_the_path() {
-        let Command::Run(options) = command(&["fib.py", "--watch"]).unwrap() else {
-            panic!("expected a run command");
+        let Command::Shorthand(options) = command(&["fib.py", "--watch"]).unwrap() else {
+            panic!("expected a shorthand command");
         };
         assert!(options.watch);
     }
 
     #[test]
     fn test_parse_run_disables_watch_by_default() {
-        let Command::Run(options) = command(&["fib.py"]).unwrap() else {
-            panic!("expected a run command");
+        let Command::Shorthand(options) = command(&["fib.py"]).unwrap() else {
+            panic!("expected a shorthand command");
         };
         assert!(!options.watch);
     }
