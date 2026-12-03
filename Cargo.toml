@@ -13,5 +13,10 @@ path = "src/main.rs"
 name = "rx"
 path = "src/rx.rs"
 
+[features]
+python-bridge = ["dep:libc", "dep:pyo3"]
+
 [dependencies]
 toml_edit = "0.22"
+libc = { version = "0.2", optional = true }
+pyo3 = { version = "0.30.1", optional = true }
