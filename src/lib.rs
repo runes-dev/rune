@@ -15,6 +15,7 @@ pub mod parser;
 pub mod prompt;
 pub mod search_command;
 pub mod serve_command;
+pub mod task_command;
 pub mod test_command;
 pub mod tui;
 pub mod venv;
