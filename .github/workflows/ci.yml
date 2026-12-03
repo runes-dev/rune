@@ -27,3 +27,22 @@ jobs:
         run: clang --version
       - name: Run gates
         run: python scripts/verify.py
+
+  bridge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Fetch the pinned runtime
+        run: python -m scripts.release.runtime --out-dir target/runtime
+      - name: Test the bridge
+        env:
+          PYO3_PYTHON: ${{ github.workspace }}/target/runtime/bin/python3
+        run: cargo test --features python-bridge --lib bridge
+      - name: Build the binary with the bridge
+        env:
+          PYO3_PYTHON: ${{ github.workspace }}/target/runtime/bin/python3
+        run: cargo build --features python-bridge
