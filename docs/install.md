@@ -16,7 +16,7 @@ Run one command:
 curl -fsSL https://runes-dev.github.io/rune/install.sh | sh
 ```
 
-Open a new terminal before running `rune` or `rx`. The installer changes the files read by new shells, not the environment of the shell that ran it.
+Open a new terminal before running `rune` or `rx`. The installer changes the files read by new shells, not the environment of the shell that ran it. When the install directory is already on `PATH`, as in a reinstall, the installer says so and prints no activation command.
 
 The installer installs into `$HOME/.rune` by default:
 
