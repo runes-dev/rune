@@ -62,11 +62,17 @@ fn run_executable(
     command.output().unwrap()
 }
 
-#[cfg(unix)]
-fn embedded_rune(directory: &Path, version: &str) -> PathBuf {
-    let executable = directory.join("bin").join("rune");
+fn copy_rune(directory: &Path) -> PathBuf {
+    let name = if cfg!(windows) { "rune.exe" } else { "rune" };
+    let executable = directory.join("bin").join(name);
     std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
     std::fs::copy(env!("CARGO_BIN_EXE_rune"), &executable).unwrap();
+    executable
+}
+
+#[cfg(unix)]
+fn embedded_rune(directory: &Path, version: &str) -> PathBuf {
+    let executable = copy_rune(directory);
     let python = directory.join("runtime").join("bin").join("python3");
     std::fs::create_dir_all(python.parent().unwrap()).unwrap();
     write_executable(
@@ -113,7 +119,8 @@ fn test_python_returns_the_runtime_exit_code() {
 #[test]
 fn test_python_falls_back_to_the_host_with_one_warning() {
     let directory = project("fallback");
-    let output = run(&directory, &["python"], None);
+    let executable = copy_rune(&directory);
+    let output = run_executable(&executable, &directory, &["python"], None);
     assert!(
         output.status.success(),
         "stderr: {}",
