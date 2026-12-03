@@ -279,11 +279,6 @@ fn wide(path: &Path) -> Result<Vec<libc::wchar_t>, String> {
         .collect())
 }
 
-fn c_string(path: &Path) -> Result<CString, String> {
-    CString::new(path.to_string_lossy().as_bytes())
-        .map_err(|_| format!("the Python path contains a null byte: {}", path.display()))
-}
-
 fn status_message(status: &pyo3::ffi::PyStatus) -> String {
     if status.err_msg.is_null() {
         return format!("exit code {}", status.exitcode);
