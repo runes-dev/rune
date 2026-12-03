@@ -1,6 +1,6 @@
 use crate::{
-    cache, check_command, format_command, init_command, interp, lock_command, package_command,
-    parser, prompt, search_command, serve_command, test_command, venv, watch,
+    build_command, cache, check_command, format_command, init_command, interp, lock_command,
+    package_command, parser, prompt, search_command, serve_command, test_command, venv, watch,
 };
 use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, ExitCode};
@@ -10,6 +10,7 @@ use std::time::Duration;
 #[derive(Debug, PartialEq)]
 enum Command {
     Run(RunOptions),
+    Build(PathBuf),
     Init(Option<String>),
     Test(Option<PathBuf>),
     Check(CheckOptions),
@@ -76,6 +77,7 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<ExitCode, String> {
     match parse(args)? {
         Command::Run(options) if options.watch => watch_mode(&options),
         Command::Run(options) => run_file(&options),
+        Command::Build(path) => ok(build_command::run(&path)),
         Command::Init(name) => ok(init_command::run(name)),
         Command::Test(directory) => ok(test_command::run(directory.as_deref())),
         Command::Check(options) => ok(check_command::run(options.strict, &options.paths)),
@@ -163,6 +165,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Command, String> {
         "help" | "--help" | "-h" => Ok(Command::Help),
         "version" | "--version" | "-V" => Ok(Command::Version),
         "run" => parse_run(arguments.into_iter().skip(1).collect()),
+        "build" => parse_build(arguments.into_iter().skip(1)),
         "init" => parse_init(arguments.into_iter().skip(1)),
         "add" => parse_package("add", arguments.into_iter().skip(1), true),
         "remove" => parse_package("remove", arguments.into_iter().skip(1), true),
@@ -178,6 +181,19 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Command, String> {
         "activate" => Err("rune activate was removed, use rune venv --active".to_string()),
         _ => parse_run(arguments),
     }
+}
+
+fn parse_build(args: impl Iterator<Item = String>) -> Result<Command, String> {
+    let mut path = None;
+    for argument in args {
+        match argument.as_str() {
+            value if value.starts_with('-') => return Err(format!("unknown flag: {value}")),
+            value if path.is_none() => path = Some(PathBuf::from(value)),
+            value => return Err(format!("unexpected argument: {value}")),
+        }
+    }
+    let path = path.ok_or("rune build: needs a source file")?;
+    Ok(Command::Build(path))
 }
 
 fn parse_lock(args: impl Iterator<Item = String>) -> Result<Command, String> {
@@ -368,6 +384,7 @@ fn usage() -> String {
         "Usage:",
         "  rune <file.py> [--watch|--fallback|--no-cache|--emit-ir]",
         "  rune run <file.py> [--watch|--fallback|--no-cache|--emit-ir]",
+        "  rune build <file.py>",
         "  rune --version",
         "  rune init [name]",
         "  rune test [directory]",
@@ -620,6 +637,24 @@ mod tests {
             panic!("expected a run command");
         };
         assert_eq!(options.path, PathBuf::from("examples/fib.py"));
+    }
+
+    #[test]
+    fn test_parse_build_accepts_the_source_path() {
+        let Command::Build(path) = command(&["build", "main.py"]).unwrap() else {
+            panic!("expected a build command");
+        };
+        assert_eq!(path, PathBuf::from("main.py"));
+    }
+
+    #[test]
+    fn test_parse_build_requires_a_source_path() {
+        assert!(command(&["build"]).is_err());
+    }
+
+    #[test]
+    fn test_parse_build_rejects_an_unknown_flag() {
+        assert!(command(&["build", "main.py", "--bogus"]).is_err());
     }
 
     #[test]
