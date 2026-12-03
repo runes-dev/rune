@@ -30,4 +30,4 @@ A handler receives a `Request` with `method`, `path`, `headers`, `body` and `que
 
 `--watch` restarts the server when the source file changes. `--host` and `--port` control the bind address. A port already in use makes the command fail with a clear error.
 
-Handlers run through the Python interpreter. The current native compiler subset does not cover HTTP handlers, so compiled handler execution is not part of this first slice. The `--fallback` flag is accepted for compatibility with the run command. See [Issue #15](https://github.com/runes-dev/rune/issues/15).
+Handlers run through the Python runtime resolved by [the python command](python.md). The current native compiler subset does not cover HTTP handlers, so compiled handler execution is not part of this first slice. The `--fallback` flag is accepted for compatibility with the run command. See [Issue #15](https://github.com/runes-dev/rune/issues/15).
