@@ -1,9 +1,11 @@
 # How do I manage packages with rune?
 
-`rune add`, `rune remove`, `rune sync` and `rune publish` delegate to uv with the same arguments. rune uses an installed `uv` binary and never installs or downloads a package by itself. `rune search <query>` looks up a package name on PyPI through the standard library of the active interpreter.
+`rune add`, `rune remove`, `rune sync`, `rune lock` and `rune publish` delegate to uv with the same arguments. rune uses an installed `uv` binary and never installs or downloads a package by itself. `rune search <query>` looks up a package name on PyPI through the standard library of the active interpreter.
 
 ```bash
 rune add requests
+rune add --dev pytest
+rune add --group build cffi
 rune remove requests
 rune sync
 rune publish --dry-run
@@ -12,19 +14,42 @@ rune lock
 rune lock --check
 ```
 
-`RUNE_UV` overrides the uv binary, for example the uv of an activated `@rune` environment. uv output goes straight to stdout and stderr. rune exits non-zero when uv fails or cannot be started.
+`rune add --dev pytest` passes `--group dev` to uv and writes to `[dependency-groups].dev`. `rune add --group build cffi` passes the named group. Without a flag, `rune add` writes to `[project.dependencies]`.
+
+`RUNE_UV` overrides the uv binary, for example the uv of an activated `@rune` environment. uv runs with `UV_PROJECT_ENVIRONMENT=@rune` unless that variable is already set; see [the @rune environment](venv.md). uv output goes straight to stdout and stderr. rune exits non-zero when uv fails or cannot be started.
 
 `rune search` prints one plain line with the package name, its latest version and its summary. It does not change the project or its environment. `RUNE_PYTHON` selects the interpreter used for the lookup. For offline tests, `RUNE_SEARCH_JSON` points to a local PyPI JSON fixture instead of calling the network.
+
+## The rune.lock file
 
 `rune lock` runs `uv lock`, then writes a `rune.lock` file next to `uv.lock`:
 
 ```text
 version = 1
-compiler = 0.2.1
-source = uv.lock
-sha256 = 6d3c...
+compiler = "0.2.1"
+source = "pyproject.toml"
+sha256 = "6d3c..."
+uv_lock_sha256 = "a91f..."
+
+[[package]]
+name = "requests"
+version = "2.32.3"
+hash = "sha256:..."
+kind = "runtime"
 ```
 
-`version` is the lock file format. `compiler` is the exact rune version that produced the file. `sha256` is the hash of `uv.lock` as it was at that moment. `rune lock --check` verifies that hash without writing and prints `rune.lock: ok`. When `rune.lock` exists, `rune sync` verifies it first and stops before calling uv if `uv.lock` changed, so the environment cannot drift from the recorded compiler version.
+`version` is the lock file format. `compiler` is the exact rune version that produced the file. `source` is always `pyproject.toml`. `sha256` is the hash of `pyproject.toml` as it was at that moment. `uv_lock_sha256` is the hash of the imported `uv.lock` when it exists.
+
+Each `[[package]]` entry records a resolved package and tags it `runtime`, `dev` or `build`. Runtime roots come from `[project.dependencies]`, build roots come from the `build` group, and every other `[dependency-groups]` group is dev. Transitive dependencies take the kind of the root that pulls them in, with runtime winning over build and build winning over dev.
+
+`rune lock --check` verifies both hashes without writing and prints `rune.lock: ok`. When `rune.lock` exists, `rune sync` verifies it first and stops before calling uv if `pyproject.toml` or `uv.lock` changed. A `rune sync --dev` that updates `uv.lock` is therefore reported by the next `rune lock --check`.
+
+## Dev packages and capabilities
+
+When `pyproject.toml` declares `[tool.rune.capabilities]` with an empty `net` list, `rune sync --dev`, `rune add --dev`, `rune add --group dev` and `rune add --group test` fail before uv runs. Fetching a dev package needs network access at sync time only. A production build expects the cache to be populated and does not need `net`.
+
+## Migrate from rune.toml
+
+A legacy `rune.toml` is never imported. `rune init`, `rune lock` and the package commands stop with a message that points to `[tool.rune]` in `pyproject.toml`.
 
 The commands use standard Python wheels and the `uv.lock` file of the project. Replacing uv behind the same command names comes later, after compatibility and speed budgets pass. See [Issue #7](https://github.com/runes-dev/rune/issues/7).

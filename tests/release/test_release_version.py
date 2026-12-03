@@ -46,7 +46,7 @@ class ReleaseVersionTest(unittest.TestCase):
 
     def test_packages_guide_uses_the_cargo_version(self) -> None:
         text = PACKAGES.read_text(encoding="utf-8")
-        self.assertIn(f"compiler = {cargo_version()}", text)
+        self.assertIn(f'compiler = "{cargo_version()}"', text)
 
 
 if __name__ == "__main__":
