@@ -32,7 +32,17 @@ pub fn embedded_runtime() -> Option<PathBuf> {
 }
 
 pub fn embedded_runtime_at(executable: &Path) -> Option<PathBuf> {
-    let root = executable.parent()?.parent()?.join("runtime");
+    let root = executable.parent()?.parent()?;
+    runtime_executable(&root.join("runtime")).or_else(|| {
+        let versioned = root
+            .join("versions")
+            .join(env!("CARGO_PKG_VERSION"))
+            .join("runtime");
+        runtime_executable(&versioned)
+    })
+}
+
+fn runtime_executable(root: &Path) -> Option<PathBuf> {
     let candidate = if cfg!(windows) {
         root.join("python.exe")
     } else {
@@ -248,6 +258,52 @@ mod tests {
         std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
         std::fs::write(&runtime, b"binary").unwrap();
         assert_eq!(embedded_runtime_at(&executable), Some(runtime));
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn test_embedded_runtime_uses_the_versioned_layout_under_bin() {
+        let directory = temporary_dir("embedded-versioned-layout");
+        let executable = directory.join("bin").join("rune");
+        let runtime = directory
+            .join("versions")
+            .join(env!("CARGO_PKG_VERSION"))
+            .join("runtime");
+        let python = if cfg!(windows) {
+            runtime.join("python.exe")
+        } else {
+            runtime.join("bin").join("python3")
+        };
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+        std::fs::write(&python, b"binary").unwrap();
+        assert_eq!(embedded_runtime_at(&executable), Some(python));
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn test_embedded_runtime_prefers_the_sibling_layout() {
+        let directory = temporary_dir("embedded-sibling-first");
+        let executable = directory.join("bin").join("rune");
+        let sibling = directory.join("runtime");
+        let versioned = directory
+            .join("versions")
+            .join(env!("CARGO_PKG_VERSION"))
+            .join("runtime");
+        let sibling_python = if cfg!(windows) {
+            sibling.join("python.exe")
+        } else {
+            sibling.join("bin").join("python3")
+        };
+        let versioned_python = if cfg!(windows) {
+            versioned.join("python.exe")
+        } else {
+            versioned.join("bin").join("python3")
+        };
+        for python in [&sibling_python, &versioned_python] {
+            std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+            std::fs::write(python, b"binary").unwrap();
+        }
+        assert_eq!(embedded_runtime_at(&executable), Some(sibling_python));
         let _ = std::fs::remove_dir_all(&directory);
     }
 
