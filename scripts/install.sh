@@ -76,8 +76,16 @@ done
 
 info "rune $version installed to $bin_dir/rune"
 info "rx $version installed to $bin_dir/rx"
-info ""
-info "To activate now, run:"
-info "  source \"$env_file\""
-info ""
-info "New shells will pick it up automatically."
+case ":$PATH:" in
+    *":$bin_dir:"*)
+        info ""
+        info "rune is already on PATH in this shell."
+        ;;
+    *)
+        info ""
+        info "To activate now, run:"
+        info "  source \"$env_file\""
+        info ""
+        info "New shells will pick it up automatically."
+        ;;
+esac

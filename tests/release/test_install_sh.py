@@ -128,6 +128,14 @@ class InstallShTest(unittest.TestCase):
         result = subprocess.run([str(INSTALLER)], env=self.environment(), capture_output=True, text=True, check=True)
         self.assertIn(f'source "{self.install / "env"}"', result.stdout)
 
+    def test_install_skips_the_activation_command_when_the_bin_directory_is_on_path(self) -> None:
+        digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        self.write_checksum(digest)
+        environment = self.environment()
+        environment["PATH"] = str(self.install / "bin") + os.pathsep + environment["PATH"]
+        result = subprocess.run([str(INSTALLER)], env=environment, capture_output=True, text=True, check=True)
+        self.assertNotIn("source ", result.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
