@@ -73,6 +73,7 @@ jobs:
           printf 'print(7)\n' > hello.py
           rune hello.py --fallback
           rx hello.py --fallback
+          rune python --version
 
   powershell-install:
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'

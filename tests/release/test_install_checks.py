@@ -30,6 +30,9 @@ class InstallChecksTest(unittest.TestCase):
     def test_apt_installs_the_deb(self) -> None:
         self.assertIn("apt-get install", self.checks)
 
+    def test_apt_runs_the_packaged_runtime(self) -> None:
+        self.assertIn("rune python --version", self.checks)
+
     def test_windows_installer_runs_on_windows(self) -> None:
         self.assertIn("windows-latest", self.checks)
         self.assertIn("scripts/install.ps1", self.checks)
