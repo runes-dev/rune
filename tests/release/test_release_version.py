@@ -2,6 +2,8 @@ import pathlib
 import re
 import unittest
 
+from scripts.release import runtime
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CARGO = ROOT / "Cargo.toml"
 CACHE = ROOT / "src" / "cache.rs"
@@ -10,6 +12,7 @@ POWERSHELL_INSTALLER = ROOT / "scripts" / "install.ps1"
 README = ROOT / "README.md"
 INSTALL = ROOT / "docs" / "install.md"
 PACKAGES = ROOT / "docs" / "packages.md"
+PYTHON_GUIDE = ROOT / "docs" / "python.md"
 EXPECTED_VERSION = "0.3.0"
 
 
@@ -47,6 +50,18 @@ class ReleaseVersionTest(unittest.TestCase):
     def test_packages_guide_uses_the_cargo_version(self) -> None:
         text = PACKAGES.read_text(encoding="utf-8")
         self.assertIn(f'compiler = "{cargo_version()}"', text)
+
+    def test_python_guide_names_the_pinned_runtime(self) -> None:
+        text = PYTHON_GUIDE.read_text(encoding="utf-8")
+        self.assertIn(f"Python {runtime.VERSION}", text)
+
+    def test_python_guide_names_the_runtime_release(self) -> None:
+        text = PYTHON_GUIDE.read_text(encoding="utf-8")
+        self.assertIn(f"release {runtime.RELEASE}", text)
+
+    def test_readme_names_the_pinned_runtime(self) -> None:
+        text = README.read_text(encoding="utf-8")
+        self.assertIn(f"Python {runtime.VERSION}", text)
 
 
 if __name__ == "__main__":
