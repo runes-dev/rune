@@ -22,12 +22,12 @@ JSON is the first value format for `call_function`. A typed value bridge can rep
 
 ## Build and discovery
 
-- Add `pyo3` 0.30 as a dependency. During bring-up it sits behind a `python-bridge` feature; release builds enable it once all four targets pass.
-- The build reads `PYO3_PYTHON` and requires the pinned runtime. `scripts/release/runtime.py` already stages that tree at `target/runtime`.
+- Add `pyo3` 0.30 as a dependency. It sits behind a `python-bridge` feature; release builds enable it now that all four targets pass and every artifact carries the runtime.
+- The build reads `PYO3_PYTHON` and requires the pinned runtime. `scripts/release/runtime.py` fetches that tree, and `scripts/release/build.py` sets `PYO3_PYTHON` from it.
 - A `build.rs` emits `cargo:rustc-link-search=native=<runtime>/lib`, because the standalone runtime reports its relocatable prefix as `/install`.
-- Unix links with the rpath `$ORIGIN/../runtime/lib`, plus `$ORIGIN/../../runtime/lib` for test binaries under `target/debug/deps`. macOS uses `@loader_path`.
+- Unix links with the rpath `$ORIGIN/../runtime/lib`, plus `$ORIGIN/../../runtime/lib` for test binaries under `target/debug/deps` and `$ORIGIN/../lib/rune/runtime/lib` for the Debian package. macOS uses `@loader_path`.
 - Windows copies every DLL of the runtime root into `rune/bin` when packaging and when installing. The loader finds `python314.dll` and its C runtime next to `rune.exe`. The standard library path comes from `PyConfig.home`, not from the DLL.
-- Release builds fetch the runtime for the target before `cargo build`. The macOS x86_64 job runs on `macos-15-intel`, because PyO3 cannot use an arm64 interpreter to configure an x86_64 build.
+- Release builds fetch the runtime for the target with `runtime.ensure` before `cargo build`. The macOS x86_64 job runs on `macos-15-intel`, because PyO3 cannot use an arm64 interpreter to configure an x86_64 build.
 
 ## Initialization
 
@@ -77,7 +77,7 @@ Exit status:
 2. Add `run_module` and `call_function`. Done.
 3. Route `run_with_cpython` through the bridge on all four targets. Done for the embedded runtime on all four targets, and `rune --cpython <file>` forces that path.
 4. Remove the subprocess call from the embedded path; keep it for `RUNE_PYTHON` and the host fallback.
-5. Remove the `python-bridge` feature once CI builds and tests it on every target and every artifact carries the runtime. Linux, macOS x86_64, macOS arm64 and Windows build and test it today; the Debian package has no runtime yet, so release builds keep the feature off until it does.
+5. Bake the bridge in. Every release build enables the `python-bridge` feature and every artifact carries the runtime, including `/usr/lib/rune/runtime` in the Debian package. The feature stays as the build switch, because a build without a staged runtime has no `PYO3_PYTHON` to link against.
 
 ## Open questions
 
