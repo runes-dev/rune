@@ -23,15 +23,17 @@ class BuildTest(unittest.TestCase):
 
     def test_environment_points_pyo3_at_the_runtime(self) -> None:
         target = targets.by_triple("x86_64-unknown-linux-gnu")
-        with mock.patch.object(build.runtime, "ensure", return_value=pathlib.Path("/cache")):
+        runtime_dir = pathlib.Path("/cache")
+        with mock.patch.object(build.runtime, "ensure", return_value=runtime_dir):
             environment = build.environment("/project", target)
-        self.assertEqual(environment, {"PYO3_PYTHON": "/cache/bin/python3"})
+        self.assertEqual(environment, {"PYO3_PYTHON": str(runtime_dir / "bin" / "python3")})
 
     def test_environment_points_pyo3_at_python_exe_on_windows(self) -> None:
         target = targets.by_triple("x86_64-pc-windows-msvc")
-        with mock.patch.object(build.runtime, "ensure", return_value=pathlib.Path("C:/cache")):
+        runtime_dir = pathlib.Path("C:/cache")
+        with mock.patch.object(build.runtime, "ensure", return_value=runtime_dir):
             environment = build.environment("C:/project", target)
-        self.assertEqual(environment, {"PYO3_PYTHON": "C:/cache/python.exe"})
+        self.assertEqual(environment, {"PYO3_PYTHON": str(runtime_dir / "python.exe")})
 
     def test_binary_path_on_linux(self) -> None:
         target = targets.by_triple("x86_64-unknown-linux-gnu")
