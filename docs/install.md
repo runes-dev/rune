@@ -69,7 +69,7 @@ sha256sum -c rune-0.3.0-linux-x86_64.deb.sha256
 sudo apt-get install -y ./rune-0.3.0-linux-x86_64.deb
 ```
 
-The package installs `/usr/bin/rune` and `/usr/bin/rx`. The version in the file name is the released version, without the `v` prefix of the tag. The Debian package carries the two binaries only, so `rune python` uses the host Python there.
+The package installs `/usr/bin/rune`, `/usr/bin/rx` and the pinned Python runtime under `/usr/lib/rune/runtime`, so `rune python` needs no host Python. The version in the file name is the released version, without the `v` prefix of the tag.
 
 ## Winget, Scoop and Homebrew
 
@@ -104,4 +104,4 @@ python3 -m scripts.release.package --version v0.3.0 --target x86_64-unknown-linu
 python3 -m scripts.release.debian --version v0.3.0 --dist dist --out-dir dist
 ```
 
-`package.py` accepts a tag or a bare version and writes the archive plus its `.sha256` file into `dist`. It fetches the pinned Python runtime for the target, verifies its SHA256 and stages it under `rune/runtime`; the fetched tree is cached in `target/runtime-cache/<triple>`. `debian.py` reads the archive and writes the Debian package with its own checksum.
+`build.py` fetches the pinned Python runtime for the target, verifies its SHA256, points `PYO3_PYTHON` at it and builds with the `python-bridge` feature. The fetched tree is cached in `target/runtime-cache/<triple>`, so `package.py` stages the same tree under `rune/runtime` without a second download. `package.py` accepts a tag or a bare version and writes the archive plus its `.sha256` file into `dist`. `debian.py` reads the archive and writes the Debian package with its own checksum, with the runtime under `/usr/lib/rune/runtime`.
