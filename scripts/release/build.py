@@ -1,14 +1,28 @@
 import argparse
+import os
 import pathlib
 import subprocess
 
-from . import installer, targets
+from . import installer, runtime, targets
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 
 def command(target: targets.Target) -> list[str]:
-    return ["cargo", "build", "--release", "--target", target.triple]
+    return [
+        "cargo",
+        "build",
+        "--release",
+        "--target",
+        target.triple,
+        "--features",
+        "python-bridge",
+    ]
+
+
+def environment(root: pathlib.Path, target: targets.Target) -> dict[str, str]:
+    python = runtime.ensure(root, target) / runtime.python_path(target)
+    return {"PYO3_PYTHON": str(python)}
 
 
 def binary_path(root: pathlib.Path, target: targets.Target) -> pathlib.Path:
@@ -33,7 +47,8 @@ def main() -> None:
     parser.add_argument("--target", required=True)
     arguments = parser.parse_args()
     target = targets.by_triple(arguments.target)
-    subprocess.run(command(target), cwd=ROOT, check=True)
+    build_environment = {**os.environ, **environment(ROOT, target)}
+    subprocess.run(command(target), cwd=ROOT, env=build_environment, check=True)
     print(f"built {target.triple}")
 
 
