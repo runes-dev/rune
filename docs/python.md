@@ -13,7 +13,7 @@ rune python -c "import sys; print(sys.executable)"
 The command resolves the runtime in this order:
 
 1. `RUNE_PYTHON`, an explicit override for development and CI.
-2. The runtime shipped next to the rune executable, at `<root>/runtime/bin/python3` on Linux and macOS or `<root>/runtime/python.exe` on Windows.
+2. The runtime shipped next to the rune executable, at `<root>/runtime/bin/python3` on Linux and macOS or `<root>/runtime/python.exe` on Windows. The Debian package installs it under `/usr/lib/rune`, so `/usr/bin/rune` reads `/usr/lib/rune/runtime`.
 3. The host `python3` on Linux and macOS, or `python` on Windows.
 
 A release archive ships this runtime, so an extracted archive runs without a host Python. When rune starts from `<root>/bin`, it also checks the versioned tree `<root>/versions/<version>/runtime`, which is where the Windows installer keeps the runtime. An install that carries only the executables falls through to the host.
@@ -40,15 +40,15 @@ The resolved version is recorded in `rune.lock` as `python = "..."`, and the nat
 
 ## The in process bridge
 
-The `python-bridge` feature links the pinned runtime into rune. It is off by default until the bridge runs on all four targets. Building it needs the staged runtime and `PYO3_PYTHON`:
+The `python-bridge` feature links the pinned runtime into rune. Release builds enable it, and every artifact carries the runtime: the archives under `rune/runtime`, the Debian package under `/usr/lib/rune/runtime`, and the Windows install next to `rune.exe`. Building it locally needs the staged runtime and `PYO3_PYTHON`:
 
 ```bash
 python3 -m scripts.release.runtime --out-dir target/runtime
 PYO3_PYTHON="$PWD/target/runtime/bin/python3" cargo test --features python-bridge --lib bridge
 ```
 
-`build.rs` adds `<runtime>/lib` to the link search and an rpath relative to the binary, so a release archive finds its runtime without `LD_LIBRARY_PATH`. Windows has no rpath: the packaging step and the installer copy every DLL of the runtime root into the directory that holds `rune.exe`, and the loader finds `python314.dll` there.
+`build.rs` adds `<runtime>/lib` to the link search and rpaths relative to the binary, including `$ORIGIN/../lib/rune/runtime/lib` for the Debian package, so a release archive finds its runtime without `LD_LIBRARY_PATH`. `scripts/release/build.py` fetches the runtime for the target and sets `PYO3_PYTHON` before `cargo build`. Windows has no rpath: the packaging step and the installer copy every DLL of the runtime root into the directory that holds `rune.exe`, and the loader finds `python314.dll` there.
 
 With the feature on, a script that falls back to Python runs in the rune process when the shipped runtime is present. `RUNE_PYTHON` and the host fallback keep the subprocess path, because the linked interpreter is the pinned one. `rune --cpython main.py` forces that path, so a file rune could interpret or compile still reaches it.
 
-On a Ryzen 5 4500U with rustc 1.100.0, a `print("Hello")` file takes 13.5 ms through the bridge and 28.5 ms through the subprocess that `RUNE_PYTHON` forces, against 13.4 ms for the runtime on its own (30 runs each, median, `taskset -c 0`, `--release` with `--features python-bridge`). The CI job `bridge` builds and tests the feature on Linux x86_64, macOS x86_64, macOS arm64 and Windows x86_64. See [RFC-0002](rfc/0002-pyo3-bridge.md).
+On a Ryzen 5 4500U with rustc 1.100.0, a `print("Hello")` file takes 13.5 ms through the bridge and 28.5 ms through the subprocess that `RUNE_PYTHON` forces, against 13.4 ms for the runtime on its own (30 runs each, median, `taskset -c 0`, `--release` with `--features python-bridge`). The CI job `bridge` builds and tests the feature on Linux x86_64, macOS x86_64, macOS arm64 and Windows x86_64, and every release build enables it. See [RFC-0002](rfc/0002-pyo3-bridge.md).
