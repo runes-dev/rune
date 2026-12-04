@@ -514,8 +514,31 @@ fn publish(version: &Path, root: &Path) -> Result<(), String> {
     fs::create_dir_all(&bin)
         .map_err(|error| format!("rune upgrade: cannot create {}: {error}", bin.display()))?;
     cleanup_old_binaries(&bin);
+    copy_libraries(&version.join("bin"), &bin)?;
     replace_binary(&version.join("bin").join("rune.exe"), &bin.join("rune.exe"))?;
     replace_binary(&version.join("bin").join("rx.exe"), &bin.join("rx.exe"))
+}
+
+/// The launcher in `bin` loads python314.dll from its own directory, so an
+/// upgrade copies the runtime DLLs of the new version next to it.
+#[cfg(windows)]
+fn copy_libraries(source: &Path, destination: &Path) -> Result<(), String> {
+    let entries = fs::read_dir(source)
+        .map_err(|error| format!("rune upgrade: cannot read {}: {error}", source.display()))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|value| value.to_str()) != Some("dll") {
+            continue;
+        }
+        let target = destination.join(entry.file_name());
+        fs::copy(&path, &target).map_err(|error| {
+            format!(
+                "rune upgrade: close other rune processes and retry: {}: {error}",
+                target.display()
+            )
+        })?;
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -693,6 +716,19 @@ mod tests {
         let root = temporary("windows-no-versions");
         let executable = root.join("bin").join("rune.exe");
         assert!(windows_install_root(&executable).is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_copy_libraries_puts_the_runtime_next_to_the_launcher() {
+        let root = temporary("windows-libraries");
+        let source = root.join("versions").join("0.3.0").join("bin");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("python314.dll"), b"library").unwrap();
+        fs::create_dir_all(root.join("bin")).unwrap();
+        copy_libraries(&source, &root.join("bin")).unwrap();
+        assert!(root.join("bin").join("python314.dll").is_file());
         let _ = fs::remove_dir_all(&root);
     }
 
