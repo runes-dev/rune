@@ -107,6 +107,22 @@ fn copy_rune(directory: &Path) -> PathBuf {
     executable
 }
 
+#[cfg(all(feature = "python-bridge", unix))]
+fn versioned_rune(directory: &Path) -> PathBuf {
+    let version_dir = directory.join("versions").join(env!("CARGO_PKG_VERSION"));
+    let executable = version_dir.join("bin").join("rune");
+    std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+    let _guard = execution_lock().lock().unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_rune"), &executable).unwrap();
+    let python = PathBuf::from(env!("RUNE_BUILD_PYTHON"));
+    let runtime = python.parent().and_then(Path::parent).unwrap();
+    std::os::unix::fs::symlink(runtime, version_dir.join("runtime")).unwrap();
+    let launcher = directory.join("bin").join("rune");
+    std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&executable, &launcher).unwrap();
+    launcher
+}
+
 #[cfg(unix)]
 fn embedded_rune(directory: &Path, version: &str) -> PathBuf {
     let executable = copy_rune(directory);
@@ -237,6 +253,23 @@ fn test_python_uses_the_versioned_runtime_under_bin() {
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).trim(),
         "Python 3.14.10"
+    );
+}
+
+#[cfg(all(feature = "python-bridge", unix))]
+#[test]
+fn test_python_runs_from_a_versioned_install_through_the_bin_symlink() {
+    let directory = project("versioned-install");
+    let launcher = versioned_rune(&directory);
+    let output = run_executable(&launcher, &directory, &["python", "--version"], None);
+    let runtime = PathBuf::from(env!("RUNE_BUILD_PYTHON"));
+    let expected = Command::new(&runtime).arg("--version").output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stdout, expected.stdout);
+    assert!(
+        !String::from_utf8_lossy(&output.stderr).contains("using the host Python"),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
     );
 }
 
