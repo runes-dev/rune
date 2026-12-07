@@ -11,4 +11,4 @@ rune main.py
 
 The generated `main.py` is valid Python and runs under CPython. It stays inside the supported subset of the rune compiler, so the first run produces a native binary in the user cache. See [docs/run.md](run.md).
 
-`rune init` never overwrites an existing file. If `main.py` or `pyproject.toml` already exists, the command fails before writing anything. It downloads nothing and creates no virtual environment; see [docs/venv.md](venv.md) for that.
+`rune init` never overwrites an existing `main.py`. If `main.py` exists, the command fails before writing anything. An existing `pyproject.toml` is updated by adding `[tool.rune]` when it is missing; unknown sections are preserved. It downloads nothing and creates no virtual environment; see [docs/venv.md](venv.md) for that.

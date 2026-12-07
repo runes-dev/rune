@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command as ProcessCommand;
 
@@ -120,15 +121,69 @@ fn dependency_names(table: &toml_edit::Item, key: &str) -> Vec<String> {
         .map(|arr| {
             arr.iter()
                 .filter_map(|v| v.as_str())
-                .map(|s| {
-                    s.split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_' && c != '.')
-                        .next()
-                        .unwrap_or(s)
-                        .to_ascii_lowercase()
-                })
+                .map(requirement_name)
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn requirement_name(value: &str) -> String {
+    value
+        .split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_' && c != '.')
+        .next()
+        .unwrap_or(value)
+        .to_ascii_lowercase()
+}
+
+fn normalize_group_name(name: &str) -> String {
+    let mut normalized = String::new();
+    let mut separator = false;
+    for ch in name.chars() {
+        if ch == '-' || ch == '_' || ch == '.' {
+            if !separator {
+                normalized.push('-');
+            }
+            separator = true;
+        } else {
+            normalized.push(ch.to_ascii_lowercase());
+            separator = false;
+        }
+    }
+    normalized
+}
+
+fn group_requirements(item: &toml_edit::Item) -> (Vec<String>, Vec<String>) {
+    let mut packages = Vec::new();
+    let mut includes = Vec::new();
+    let Some(array) = item.as_array() else {
+        return (packages, includes);
+    };
+    for value in array.iter() {
+        if let Some(value) = value.as_str() {
+            packages.push(requirement_name(value));
+        } else if let Some(table) = value.as_inline_table() {
+            if let Some(name) = table.get("include-group").and_then(|v| v.as_str()) {
+                includes.push(normalize_group_name(name));
+            }
+        }
+    }
+    (packages, includes)
+}
+
+fn expand_group(
+    name: &str,
+    packages: &BTreeMap<String, Vec<String>>,
+    includes: &BTreeMap<String, Vec<String>>,
+    seen: &mut std::collections::HashSet<String>,
+) -> Vec<String> {
+    if !seen.insert(name.to_string()) {
+        return Vec::new();
+    }
+    let mut expanded = packages.get(name).cloned().unwrap_or_default();
+    for include in includes.get(name).cloned().unwrap_or_default() {
+        expanded.extend(expand_group(&include, packages, includes, seen));
+    }
+    expanded
 }
 
 fn group_kind(name: &str) -> &str {
@@ -178,24 +233,18 @@ pub fn entries_from_uv_lock(uv_lock_text: &str, pyproject_text: &str) -> Vec<Loc
         runtime.extend(dependency_names(project, "dependencies"));
     }
     if let Some(groups) = py_doc.get("dependency-groups").and_then(|g| g.as_table()) {
+        let mut packages_by_group = BTreeMap::new();
+        let mut includes_by_group = BTreeMap::new();
         for (name, item) in groups.iter() {
-            let names: Vec<String> = item
-                .as_array()
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str())
-                        .map(|s| {
-                            s.split(|c: char| {
-                                !c.is_alphanumeric() && c != '-' && c != '_' && c != '.'
-                            })
-                            .next()
-                            .unwrap_or(s)
-                            .to_ascii_lowercase()
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            if group_kind(name) == "build" {
+            let (packages, includes) = group_requirements(item);
+            packages_by_group.insert(normalize_group_name(name), packages);
+            includes_by_group.insert(normalize_group_name(name), includes);
+        }
+        let group_names: Vec<String> = packages_by_group.keys().cloned().collect();
+        for name in group_names {
+            let mut seen = std::collections::HashSet::new();
+            let names = expand_group(&name, &packages_by_group, &includes_by_group, &mut seen);
+            if group_kind(&name) == "build" {
                 build.extend(names);
             } else {
                 dev.extend(names);
@@ -407,6 +456,55 @@ mod tests {
     #[test]
     fn test_hash_file_rejects_a_missing_source() {
         assert!(hash_file(Path::new("no-such-uv.lock")).is_err());
+    }
+
+    #[test]
+    fn test_entries_resolves_pep735_include_groups() {
+        let pyproject = "[project]\nname = \"demo\"\n\n[dependency-groups]\nbuild = [{ include-group = \"build-common\" }]\nbuild-common = [\"cffi\"]\n";
+        let uv_lock = "version = 1\n\n[[package]]\nname = \"cffi\"\nversion = \"2.0.0\"\nsdist = { url = \"https://x\", hash = \"sha256:aaa\" }\n";
+        let entries = entries_from_uv_lock(uv_lock, pyproject);
+        let kind = entries
+            .iter()
+            .find(|e| e.name == "cffi")
+            .unwrap()
+            .kind
+            .as_str();
+        assert_eq!(kind, "build");
+    }
+
+    #[test]
+    fn test_entries_normalizes_pep735_group_names() {
+        let pyproject = "[project]\nname = \"demo\"\n\n[dependency-groups]\nbuild = [{ include-group = \"Build_Common\" }]\nBuild-Common = [\"cffi\"]\n";
+        let uv_lock = "version = 1\n\n[[package]]\nname = \"cffi\"\nversion = \"2.0.0\"\nsdist = { url = \"https://x\", hash = \"sha256:aaa\" }\n";
+        let entries = entries_from_uv_lock(uv_lock, pyproject);
+        let kind = entries
+            .iter()
+            .find(|e| e.name == "cffi")
+            .unwrap()
+            .kind
+            .as_str();
+        assert_eq!(kind, "build");
+    }
+
+    #[test]
+    fn test_entries_ignores_invalid_dependency_group() {
+        let pyproject = "[project]\nname = \"demo\"\n\n[dependency-groups]\ndev = \"pytest\"\n";
+        let entries = entries_from_uv_lock("version = 1\n", pyproject);
+        assert!(entries.is_empty());
+    }
+
+    #[test]
+    fn test_entries_terminates_on_pep735_include_group_cycles() {
+        let pyproject = "[project]\nname = \"demo\"\n\n[dependency-groups]\nbuild = [{ include-group = \"build-common\" }]\nbuild-common = [{ include-group = \"build\" }, \"cffi\"]\n";
+        let uv_lock = "version = 1\n\n[[package]]\nname = \"cffi\"\nversion = \"2.0.0\"\nsdist = { url = \"https://x\", hash = \"sha256:aaa\" }\n";
+        let entries = entries_from_uv_lock(uv_lock, pyproject);
+        let kind = entries
+            .iter()
+            .find(|e| e.name == "cffi")
+            .unwrap()
+            .kind
+            .as_str();
+        assert_eq!(kind, "build");
     }
 
     #[test]
