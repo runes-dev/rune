@@ -28,7 +28,7 @@ pub fn tool_rune_section() -> String {
 }
 
 pub fn merge_tool_rune(existing: &str, _name: &str) -> String {
-    if existing.find("[tool.rune]").is_some() {
+    if has_tool_rune_table(existing) {
         return existing.to_string();
     }
     let section = tool_rune_section();
@@ -38,6 +38,16 @@ pub fn merge_tool_rune(existing: &str, _name: &str) -> String {
     }
     out.push_str(&section);
     out
+}
+
+fn has_tool_rune_table(existing: &str) -> bool {
+    let Ok(document) = existing.parse::<toml_edit::DocumentMut>() else {
+        return false;
+    };
+    document
+        .get("tool")
+        .and_then(|tool| tool.get("rune"))
+        .is_some()
 }
 
 pub fn reject_legacy_rune_toml(directory: &Path) -> Result<(), String> {
@@ -114,6 +124,45 @@ mod tests {
         assert!(config.contains("[project]"));
         assert!(config.contains("name = \"demo\""));
         assert!(config.contains("[tool.rune]"));
+    }
+
+    #[test]
+    fn test_merge_tool_rune_ignores_tool_rune_in_comments() {
+        let existing = "[project]\nname = \"demo\"\n# [tool.rune]\n";
+        let merged = merge_tool_rune(existing, "demo");
+        assert!(merged.lines().any(|line| line.trim() == "[tool.rune]"));
+    }
+
+    #[test]
+    fn test_merge_tool_rune_keeps_parent_for_subtables() {
+        let existing = "[project]\nname = \"demo\"\n\n[tool.rune.scripts]\ntest = \"rune test\"\n";
+        assert!(has_tool_rune_table(existing));
+        let merged = merge_tool_rune(existing, "demo");
+        assert_eq!(merged, existing);
+    }
+
+    #[test]
+    fn test_merge_tool_rune_does_not_duplicate_dotted_key() {
+        let existing = "[project]\nname = \"demo\"\n\n[tool]\nrune.python = \"3.12\"\n";
+        let merged = merge_tool_rune(existing, "demo");
+        assert_eq!(merged, existing);
+        let document = merged.parse::<toml_edit::DocumentMut>().unwrap();
+        let rune = document
+            .get("tool")
+            .and_then(|tool| tool.get("rune"))
+            .unwrap();
+        assert_eq!(
+            rune.get("python").and_then(|value| value.as_str()),
+            Some("3.12")
+        );
+    }
+
+    #[test]
+    fn test_merge_tool_rune_ignores_tool_rune_in_multiline_strings() {
+        let existing = "[project]\nname = \"demo\"\ndescription = \"\"\"\n[tool.rune]\n\"\"\"\n";
+        assert!(!has_tool_rune_table(existing));
+        let merged = merge_tool_rune(existing, "demo");
+        assert!(has_tool_rune_table(&merged));
     }
 
     #[test]
