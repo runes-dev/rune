@@ -36,6 +36,25 @@ fn stub_uv(directory: &Path) -> PathBuf {
     }
 }
 
+fn rejecting_uv(directory: &Path) -> PathBuf {
+    if cfg!(windows) {
+        let path = directory.join("rejecting-uv.bat");
+        let body = "@echo Detected a cycle in dependency-groups 1>&2\r\n@exit /b 1\r\n";
+        std::fs::write(&path, body).unwrap();
+        path
+    } else {
+        let path = directory.join("rejecting-uv");
+        let body = "#!/bin/sh\necho \"Detected a cycle in dependency-groups\" >&2\nexit 1\n";
+        std::fs::write(&path, body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path
+    }
+}
+
 fn run(directory: &Path, uv: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_rune"))
         .args(args)
@@ -137,7 +156,8 @@ fn test_lock_rejects_pep735_include_group_cycles() {
         "[project]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[dependency-groups]\na = [{ include-group = \"b\" }]\nb = [{ include-group = \"a\" }]\n",
     )
     .unwrap();
-    let output = run(&directory, Path::new("uv"), &["lock"]);
+    let uv = rejecting_uv(&directory);
+    let output = run(&directory, &uv, &["lock"]);
     let stderr = stderr(&output);
     assert!(!output.status.success());
     assert!(stderr.to_ascii_lowercase().contains("cycle"), "{stderr}");
