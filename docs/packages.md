@@ -41,7 +41,7 @@ kind = "runtime"
 
 `version` is the lock file format. `compiler` is the exact rune version that produced the file. `python` is the version of the Python runtime that rune resolved when it wrote the file. `source` is always `pyproject.toml`. `sha256` is the hash of `pyproject.toml` as it was at that moment. `uv_lock_sha256` is the hash of the imported `uv.lock` when it exists.
 
-Each `[[package]]` entry records a resolved package and tags it `runtime`, `dev` or `build`. Runtime roots come from `[project].dependencies`, build roots come from the `build` group, and every other `[dependency-groups]` group is dev. PEP 735 `include-group` entries are expanded before classification. Transitive dependencies take the kind of the root that pulls them in, with runtime winning over build and build winning over dev.
+Each `[[package]]` entry records a resolved package and tags it `runtime`, `dev` or `build`. Runtime roots come from `[project].dependencies` and `[project.optional-dependencies]`, build roots come from the `build` group, and every other `[dependency-groups]` group is dev. PEP 735 `include-group` entries are expanded before classification. Transitive dependencies take the kind of the root that pulls them in, with runtime winning over build and build winning over dev.
 
 `rune lock --check` verifies both hashes and the recorded Python runtime without writing and prints `rune.lock: ok`. A lock written before the `python` field existed stays valid until the next `rune lock`. When `rune.lock` exists, `rune sync` verifies it first and stops before calling uv if `pyproject.toml` or `uv.lock` changed. A `rune sync --dev` that updates `uv.lock` is therefore reported by the next `rune lock --check`.
 
