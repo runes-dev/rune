@@ -92,7 +92,7 @@ impl Lexer {
                 ',' => self.tokens.push(Token::Comma),
                 ':' => self.tokens.push(Token::Colon),
                 '"' | '\'' => self.push_string(ch, &mut chars, number, index)?,
-                c if c.is_ascii_digit() => self.push_int(c, &mut chars),
+                c if c.is_ascii_digit() => self.push_int(c, &mut chars, number, index)?,
                 c if c.is_ascii_alphabetic() || c == '_' => self.push_word(c, &mut chars),
                 c => return Err(format!("line {number}, byte {index}: unexpected '{c}'")),
             }
@@ -146,17 +146,26 @@ impl Lexer {
         &mut self,
         first: char,
         chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
-    ) {
+        number: usize,
+        byte_index: usize,
+    ) -> Result<(), String> {
         let mut value = i64::from(first as u8 - b'0');
         while let Some((_, ch)) = chars.peek() {
             if ch.is_ascii_digit() {
-                value = value * 10 + i64::from(*ch as u8 - b'0');
+                let digit = i64::from(*ch as u8 - b'0');
+                value = value
+                    .checked_mul(10)
+                    .and_then(|value| value.checked_add(digit))
+                    .ok_or_else(|| {
+                        format!("line {number}, byte {byte_index}: integer literal overflow")
+                    })?;
                 chars.next();
             } else {
                 break;
             }
         }
         self.tokens.push(Token::Int(value));
+        Ok(())
     }
 
     fn push_word(
@@ -237,6 +246,17 @@ mod tests {
     #[test]
     fn test_tokenize_rejects_inconsistent_indent() {
         assert!(tokenize("if x:\n    return 1\n  return 2\n").is_err());
+    }
+
+    #[test]
+    fn test_tokenize_accepts_i64_max() {
+        let tokens = tokenize("print(9223372036854775807)\n").unwrap();
+        assert!(tokens.contains(&Token::Int(i64::MAX)));
+    }
+
+    #[test]
+    fn test_tokenize_rejects_integer_literal_overflow() {
+        assert!(tokenize("print(92233720368547758080)\n").is_err());
     }
 
     #[test]

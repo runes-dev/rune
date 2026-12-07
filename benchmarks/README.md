@@ -34,6 +34,43 @@ The script clears the cache, builds the release binary, runs each workload three
 
 For `plain.py`, the rune column is the native compiled path (cache hit median; the first of the three runs includes compilation). For `http-loopback.py` and `stream-scan.py`, the rune column currently reflects the CPython fallback path because those workloads are outside the compiled subset. The `rustc -O` number is limited by the 10 ms resolution of `/usr/bin/time`.
 
+## Checked integer-literal lexing run (2026-12-07, 3 runs, median)
+
+Source change: `src/lexer.rs::push_int` uses checked accumulation for integer literals; out-of-`i64` literals use CPython instead of silently wrapping. This is not a speed claim.
+
+### Machine and toolchain
+
+| Item | Value |
+| --- | --- |
+| Date | 2026-12-07 |
+| CPU | AMD Ryzen 5 4500U with Radeon Graphics |
+| Logical CPUs | 6 |
+| System | Linux 7.0.0-44-generic x86_64 |
+| Rust | rustc 1.100.0, cargo 1.100.0 |
+| C compiler | Ubuntu clang version 21.1.8 |
+| Python | Python 3.14.4 |
+| Pinning | `taskset -c 0` for every measured command |
+
+### Command
+
+```bash
+TMPDIR=/tmp/opencode ./benchmarks/run.sh
+```
+
+### `fib.py`
+
+| Workload | Cold compile wall | Cache hit wall | Rune/fallback wall | CPython wall | `rustc -O` wall | Bridge | Parity |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| fib.py | 0.10 s | 0.04 s | 26.75 s (fallback) | 1.25 s | 0.02 s | n/a | ok |
+
+### Other workloads
+
+| Workload | Rune wall | CPython wall | Parity |
+| --- | --- | --- | --- |
+| plain.py | 0.01 s | 0.01 s | ok |
+| http-loopback.py | 0.07 s | 0.05 s | ok |
+| stream-scan.py | 0.59 s | 0.56 s | ok |
+
 ## Parity
 
 The script compares stdout from the native binary and CPython for each workload. For fib, it also compares the interpreter fallback. The 2026-12-03 run reported parity ok for all four workloads.

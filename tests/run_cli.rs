@@ -74,6 +74,52 @@ fn run_source(label: &str, source: &str) -> std::process::Output {
 }
 
 #[test]
+fn test_int_literal_overflow_matches_cpython() {
+    let _guard = execution_lock().lock().unwrap();
+    let directory = project("int-literal-overflow");
+    let source = directory.join("main.py");
+    std::fs::write(&source, "print(9223372036854775808)\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rune"))
+        .arg("main.py")
+        .arg("--no-cache")
+        .current_dir(&directory)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "9223372036854775808"
+    );
+}
+
+#[test]
+fn test_int_literal_overflow_matches_cpython_fallback() {
+    let _guard = execution_lock().lock().unwrap();
+    let directory = project("int-literal-overflow-fallback");
+    let source = directory.join("main.py");
+    std::fs::write(&source, "print(9223372036854775808)\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rune"))
+        .arg("main.py")
+        .arg("--fallback")
+        .current_dir(&directory)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "9223372036854775808"
+    );
+}
+
+#[test]
 fn test_run_hides_native_build_diagnostics() {
     let _guard = execution_lock().lock().unwrap();
     let output = run_source("pint-noise", "pint(1)\n");
