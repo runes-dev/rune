@@ -34,6 +34,7 @@ A proposal names the problem, the source form, the lowering and the tests that w
 
 - [RFC-0001: Template syntax with Python blocks](rfc/0001-template-syntax.md)
 - [RFC-0002: PyO3 bridge for unsupported Python](rfc/0002-pyo3-bridge.md)
+- [RFC-0003: Integer semantics and the role of the fallback](rfc/0003-integer-semantics-and-fallback.md)
 
 ## Design work in progress
 
