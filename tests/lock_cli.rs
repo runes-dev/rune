@@ -130,6 +130,21 @@ fn test_lock_check_rejects_a_changed_pyproject() {
 }
 
 #[test]
+fn test_lock_rejects_pep735_include_group_cycles() {
+    let directory = project("pep735-cycle");
+    std::fs::write(
+        directory.join("pyproject.toml"),
+        "[project]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[dependency-groups]\na = [{ include-group = \"b\" }]\nb = [{ include-group = \"a\" }]\n",
+    )
+    .unwrap();
+    let output = run(&directory, Path::new("uv"), &["lock"]);
+    let stderr = stderr(&output);
+    assert!(!output.status.success());
+    assert!(stderr.to_ascii_lowercase().contains("cycle"), "{stderr}");
+    assert!(!directory.join("rune.lock").exists());
+}
+
+#[test]
 fn test_lock_check_requires_a_lock_file() {
     let directory = project("nolock");
     let uv = stub_uv(&directory);

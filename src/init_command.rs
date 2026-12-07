@@ -44,16 +44,10 @@ fn has_tool_rune_table(existing: &str) -> bool {
     let Ok(document) = existing.parse::<toml_edit::DocumentMut>() else {
         return false;
     };
-    let Some(rune) = document.get("tool").and_then(|tool| tool.get("rune")) else {
-        return false;
-    };
-    if rune.is_inline_table() {
-        return true;
-    }
-    let Some(table) = rune.as_table() else {
-        return false;
-    };
-    !table.is_implicit()
+    document
+        .get("tool")
+        .and_then(|tool| tool.get("rune"))
+        .is_some()
 }
 
 pub fn reject_legacy_rune_toml(directory: &Path) -> Result<(), String> {
@@ -140,11 +134,27 @@ mod tests {
     }
 
     #[test]
-    fn test_merge_tool_rune_adds_parent_for_subtables() {
+    fn test_merge_tool_rune_keeps_parent_for_subtables() {
         let existing = "[project]\nname = \"demo\"\n\n[tool.rune.scripts]\ntest = \"rune test\"\n";
-        assert!(!has_tool_rune_table(existing));
+        assert!(has_tool_rune_table(existing));
         let merged = merge_tool_rune(existing, "demo");
-        assert!(has_tool_rune_table(&merged));
+        assert_eq!(merged, existing);
+    }
+
+    #[test]
+    fn test_merge_tool_rune_does_not_duplicate_dotted_key() {
+        let existing = "[project]\nname = \"demo\"\n\n[tool]\nrune.python = \"3.12\"\n";
+        let merged = merge_tool_rune(existing, "demo");
+        assert_eq!(merged, existing);
+        let document = merged.parse::<toml_edit::DocumentMut>().unwrap();
+        let rune = document
+            .get("tool")
+            .and_then(|tool| tool.get("rune"))
+            .unwrap();
+        assert_eq!(
+            rune.get("python").and_then(|value| value.as_str()),
+            Some("3.12")
+        );
     }
 
     #[test]
