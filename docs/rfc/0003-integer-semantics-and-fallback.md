@@ -8,9 +8,11 @@ What does an `int` mean on the compiled, Rust fallback and CPython paths, and ho
 
 ## Why this blocks other work
 
-The README promises the same observable result on the compiled path and on the fallback, and a plain `.py` file that still runs under CPython. One fact breaks that promise today.
+The README promises the same observable result on the compiled path and on the fallback, and a plain `.py` file that still runs under CPython. Several integer overflow paths break that promise today.
 
-- CPython integers are unbounded. The compiled path uses LLVM `i64`, and `src/codegen.rs` emits unchecked `add` and `sub`. The Rust interpreter in `src/interp.rs` also uses `i64`. Overflow can therefore wrap or fail instead of matching CPython.
+- CPython integers are unbounded. The compiled path uses LLVM `i64`, and `src/codegen.rs` emits unchecked `add` and `sub`. The Rust interpreter in `src/interp.rs` also uses `i64`. Overflow in explicit arithmetic can therefore wrap or fail instead of matching CPython.
+- `src/lexer.rs::push_int` accumulates integer literals into `i64` with unchecked `value * 10 + digit`. A literal outside `i64` can wrap or fail before LLVM runs. This is independent of checked arithmetic on values already read.
+- `sum` in `src/codegen.rs` accumulates with unchecked `add`. Whether it belongs in the first overflow change must be decided explicitly.
 
 The fallback routing is already distinct. `--fallback` runs the Rust interpreter for the supported subset. `--cpython` runs CPython. Source outside the supported subset and native build failures run CPython. RFC-0002 tracks running that CPython fallback in process. Source outside the supported subset still works on CPython without needing integer overflow checks in rune's native subset.
 
@@ -36,6 +38,14 @@ print(a)"
 
 prints `354224848179261915075`, which is larger than `i64::MAX`. That source uses constructs outside rune's compiled subset, so it does not measure native `i64` overflow in rune.
 
+A separate check on the current release build uses:
+
+```python
+print(9223372036854775808)
+```
+
+CPython prints `9223372036854775808`; rune prints `-9223372036854775808`. This checks integer-literal accumulation, not overflow from `i64::MAX + 1`.
+
 ## Part 1: integer semantics
 
 Options.
@@ -51,7 +61,11 @@ Recommendation: option 2 now, option 3 or 4 later.
 - Option 4 is the real answer for a Python compiler, but it is a runtime design, not a patch. It should have its own RFC once lists, strings and loops compile.
 - Option 1 is rejected because it violates rule 4.
 
-The interpreter in `src/interp.rs` must follow the same rule: use `checked_add`, `checked_sub` and report the same error, so the two paths still agree. The current `fallback()` in `src/cli.rs` re-runs CPython when `Interpreter::run` returns `Err`. A documented overflow error must not be swallowed by that infrastructure fallback.
+The interpreter in `src/interp.rs` must follow the same rule: use `checked_add`, `checked_sub` and report the same error, so the two paths still agree. The current `fallback()` in `src/cli.rs` re-runs CPython when `Interpreter::run` returns `Err`. There are two `Err(_)` re-runs: one for parse failure and one for interpreter failure. A documented overflow error must not be swallowed by either infrastructure fallback.
+
+If checked arithmetic returns `Err`, `fallback()` must be changed as part of the implementation. Use a distinct integer-overflow error kind, or another check that runs before the current `Err(_)` arm. Re-run CPython for parse failure or source outside the compiled subset, but return `rune: integer overflow` with the same failure exit code as the compiled path for integer overflow; do not call `run_with_cpython`. `test_add_overflow_aborts_fallback` must verify that CPython was not invoked, not merely inspect output, because CPython would print the correct unbounded result.
+
+Scope for option 2: checked explicit `+` and `-`, checked fallback arithmetic, and a separate decision for integer literals, `sum`, and any other integer operations. Simply adding `checked_add` / `checked_sub` does not cover those paths.
 
 ## Part 2: what the fallback is
 
@@ -84,7 +98,8 @@ One behavior per test, named `test_<thing>_<scenario>`.
 - `test_add_overflow_aborts_compiled`: `print(9223372036854775807 + 1)` exits with failure and the message above.
 - `test_add_overflow_aborts_fallback`: the same source on the Rust interpreter gives the same message and exit code, not a CPython re-run.
 - `test_sub_overflow_aborts_compiled` and `test_sub_overflow_aborts_fallback`.
-- `test_fib_100_matches_cpython_or_reports_overflow`: the output either equals CPython or is the documented overflow error, never a different number.
+- `test_fib_35_matches_cpython`: ordinary recursive Fibonacci below overflow prints what CPython prints; keep this separate from overflow tests. Do not use recursive `fib(100)` as a bounded overflow test because it requires exponential runtime.
+- `test_int_literal_overflow_aborts_compiled`: `print(9223372036854775808)` rejects or reports documented integer overflow instead of printing `-9223372036854775808`; add it only after choosing literal handling. An alternative test name is `test_int_literal_overflow_matches_cpython` if big integers are chosen. A third valid scenario is clean rejection rather than aborting with `rune: integer overflow`.
 - `test_unsupported_source_runs_on_cpython`: a file with a `for` loop prints what CPython prints.
 - The parity harness in `tests/parity_harness.rs` already compares native output with CPython. Add a Rust `--fallback` column for sources inside the compiled subset, and keep unsupported source on the CPython path.
 
@@ -92,7 +107,8 @@ One behavior per test, named `test_<thing>_<scenario>`.
 
 - The README sentence "same output" becomes "same output, or the documented overflow error".
 - The README fallback sentence names CPython as the fallback for unsupported source and native build failures, and the Rust interpreter as the parity reference.
-- Every new compiled arithmetic operation uses an overflow intrinsic.
+- If option 2 is accepted for explicit arithmetic, emitted `+` and `-` operations use overflow intrinsics; `checked_add` / `checked_sub` covers the Rust interpreter. The current `fallback()` `Err(_)` re-runs must distinguish integer overflow from parse or unsupported-source re-runs.
+- Integer-literal lexing, `sum`, and other integer operations need explicit scope; they are not covered merely by checking explicit `+` and `-`.
 - A later RFC covers big integers.
 
 ## Open questions for the owner
