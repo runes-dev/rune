@@ -1,7 +1,6 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::Command as ProcessCommand;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -291,7 +290,7 @@ fn content_type_for(path: &Path) -> &'static str {
 fn python_response(request: &HttpRequest, app: &Path, stdlib: &Path) -> Result<Vec<u8>, String> {
     let payload = serde_less_json(request);
     let interpreter = crate::runtime::interpreter()?;
-    let mut command = ProcessCommand::new(interpreter);
+    let mut command = crate::python_cache::command(interpreter);
     command
         .arg("-c")
         .arg(BOOTSTRAP_PY)

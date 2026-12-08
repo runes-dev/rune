@@ -53,6 +53,14 @@ int main(int argc, char **argv) {
     if (python == NULL || python[0] == '\0') {
         python = @PYTHON@;
     }
+    const char *pycache = getenv("PYTHONPYCACHEPREFIX");
+    if (pycache == NULL || pycache[0] == '\0') {
+#ifdef _WIN32
+        _putenv_s("PYTHONPYCACHEPREFIX", @PYCACHE@);
+#else
+        setenv("PYTHONPYCACHEPREFIX", @PYCACHE@, 1);
+#endif
+    }
     char **args = (char **)calloc((size_t)argc + 2, sizeof(char *));
     if (args == NULL) return 1;
     args[0] = (char *)python;
@@ -78,9 +86,11 @@ fn build_cpython_launcher(source: &Path, output: &Path) -> Result<(), String> {
     let python = crate::runtime::resolve()
         .map(|runtime| runtime.path.to_string_lossy().into_owned())
         .unwrap_or_else(|_| crate::runtime::host_python().to_string());
+    let pycache = crate::python_cache::directory();
     let launcher = CPYTHON_LAUNCHER
         .replace("@SOURCE@", &c_string_literal(&source.to_string_lossy()))
-        .replace("@PYTHON@", &c_string_literal(&python));
+        .replace("@PYTHON@", &c_string_literal(&python))
+        .replace("@PYCACHE@", &c_string_literal(&pycache.to_string_lossy()));
     compile_launcher(&launcher, output)
 }
 

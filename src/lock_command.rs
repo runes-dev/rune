@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::process::Command as ProcessCommand;
 
 const HASH_SCRIPT: &str = r#"import hashlib, sys
 with open(sys.argv[1], "rb") as handle:
@@ -84,7 +83,7 @@ pub fn hash_file(path: &Path) -> Result<String, String> {
         HASH_SCRIPT.to_string(),
         path.to_string_lossy().into_owned(),
     ];
-    let output = ProcessCommand::new(interpreter)
+    let output = crate::python_cache::command(interpreter)
         .args(arguments)
         .output()
         .map_err(|error| error.to_string())?;

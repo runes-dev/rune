@@ -1,5 +1,4 @@
 use std::path::Path;
-use std::process::Command as ProcessCommand;
 
 pub fn interpreter(override_value: Option<String>) -> String {
     override_value.unwrap_or_else(|| crate::runtime::host_python().to_string())
@@ -20,7 +19,7 @@ pub fn arguments(directory: Option<&Path>) -> Vec<String> {
 
 pub fn run(directory: Option<&Path>) -> Result<(), String> {
     let interpreter = crate::runtime::interpreter()?;
-    let status = ProcessCommand::new(interpreter)
+    let status = crate::python_cache::command(interpreter)
         .args(arguments(directory))
         .status()
         .map_err(|error| error.to_string())?;

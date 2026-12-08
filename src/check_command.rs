@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::process::Command as ProcessCommand;
 
 const SCRIPT: &str = r#"import ast, sys
 mode = sys.argv[1]
@@ -121,7 +120,7 @@ pub fn dev_imports(path: &Path) -> Result<Vec<String>, String> {
         return Ok(Vec::new());
     }
     let interpreter = crate::runtime::interpreter()?;
-    let output = ProcessCommand::new(interpreter)
+    let output = crate::python_cache::command(interpreter)
         .args(arguments("dev", true, &dev, &[path.to_path_buf()]))
         .output()
         .map_err(|error| error.to_string())?;
@@ -152,7 +151,7 @@ pub fn run(strict: bool, paths: &[PathBuf]) -> Result<(), String> {
     let files = python_files(&paths);
     let dev = dev_import_names()?.join(",");
     let interpreter = crate::runtime::interpreter()?;
-    let status = ProcessCommand::new(interpreter)
+    let status = crate::python_cache::command(interpreter)
         .args(arguments("all", strict, &dev, &files))
         .status()
         .map_err(|error| error.to_string())?;

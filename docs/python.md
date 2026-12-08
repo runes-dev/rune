@@ -38,6 +38,10 @@ The packaging step caches a fetched tree in `target/runtime-cache/<triple>`.
 
 The resolved version is recorded in `rune.lock` as `python = "..."`, and the native cache key includes it, so a runtime change does not reuse a binary built for another Python. See [the lock file](packages.md) and [the run command](run.md).
 
+## Bytecode cache
+
+CPython processes started by rune itself, and the in process bridge, use `PYTHONPYCACHEPREFIX` when it is already set and not empty. Otherwise rune points it at `pycache` under its user cache directory, so no `__pycache__` directory appears next to source. The cache is disposable and can be removed. `PYTHONDONTWRITEBYTECODE=1` disables bytecode writes entirely. Rune's native compiled path does not need Python bytecode.
+
 ## The in process bridge
 
 The `python-bridge` feature links the pinned runtime into rune. Release builds enable it, and every artifact carries the runtime: the archives under `rune/runtime`, the Debian package under `/usr/lib/rune/runtime`, and the Windows install next to `rune.exe`. Building it locally needs the staged runtime and `PYO3_PYTHON`:

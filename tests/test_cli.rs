@@ -54,6 +54,29 @@ fn test_rune_test_fails_a_failing_suite() {
 }
 
 #[test]
+fn test_rune_test_does_not_write_pycache_next_to_imports() {
+    let directory = project("pycache");
+    let tests = directory.join("tests");
+    std::fs::create_dir_all(&tests).unwrap();
+    std::fs::write(tests.join("__init__.py"), "").unwrap();
+    std::fs::write(tests.join("helper.py"), "VALUE = 1\n").unwrap();
+    std::fs::write(
+        tests.join("test_example.py"),
+        "import unittest\nfrom tests.helper import VALUE\n\nclass T(unittest.TestCase):\n    def test_value(self):\n        self.assertEqual(VALUE, 1)\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rune"))
+        .arg("test")
+        .current_dir(&directory)
+        .env_remove("PYTHONPYCACHEPREFIX")
+        .env_remove("PYTHONDONTWRITEBYTECODE")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(!tests.join("__pycache__").exists());
+}
+
+#[test]
 fn test_rune_test_accepts_a_directory() {
     let directory = project("directory");
     suite(&directory.join("chosen"), "1, 1");

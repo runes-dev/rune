@@ -74,6 +74,31 @@ fn run_source(label: &str, source: &str) -> std::process::Output {
 }
 
 #[test]
+fn test_run_does_not_write_pycache_next_to_imports() {
+    let _guard = execution_lock().lock().unwrap();
+    let directory = project("pycache");
+    std::fs::write(directory.join("helper.py"), "value = 41\n").unwrap();
+    std::fs::write(
+        directory.join("main.py"),
+        "from helper import value\nprint(value + 1)\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rune"))
+        .arg("main.py")
+        .current_dir(&directory)
+        .env_remove("PYTHONPYCACHEPREFIX")
+        .env_remove("PYTHONDONTWRITEBYTECODE")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!directory.join("__pycache__").exists());
+}
+
+#[test]
 fn test_run_hides_native_build_diagnostics() {
     let _guard = execution_lock().lock().unwrap();
     let output = run_source("pint-noise", "pint(1)\n");
