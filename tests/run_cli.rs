@@ -313,10 +313,8 @@ fn test_run_def_main_with_existing_rune_original_main() {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout).trim(),
-        "original helper\nmain called"
-    );
+    let stdout = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
+    assert_eq!(stdout.trim(), "original helper\nmain called");
 }
 
 #[test]
