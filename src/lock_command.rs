@@ -118,13 +118,16 @@ fn dependency_names(table: &toml_edit::Item, key: &str) -> Vec<String> {
     table
         .get(key)
         .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str())
-                .map(requirement_name)
-                .collect()
-        })
+        .map(array_dependency_names)
         .unwrap_or_default()
+}
+
+fn array_dependency_names(array: &toml_edit::Array) -> Vec<String> {
+    array
+        .iter()
+        .filter_map(|v| v.as_str())
+        .map(requirement_name)
+        .collect()
 }
 
 fn requirement_name(value: &str) -> String {
@@ -231,6 +234,16 @@ pub fn entries_from_uv_lock(uv_lock_text: &str, pyproject_text: &str) -> Vec<Loc
 
     if let Some(project) = py_doc.get("project") {
         runtime.extend(dependency_names(project, "dependencies"));
+        if let Some(optional) = project
+            .get("optional-dependencies")
+            .and_then(|value| value.as_table())
+        {
+            for (_, item) in optional.iter() {
+                if let Some(array) = item.as_array() {
+                    runtime.extend(array_dependency_names(array));
+                }
+            }
+        }
     }
     if let Some(groups) = py_doc.get("dependency-groups").and_then(|g| g.as_table()) {
         let mut packages_by_group = BTreeMap::new();
@@ -505,6 +518,20 @@ mod tests {
             .kind
             .as_str();
         assert_eq!(kind, "build");
+    }
+
+    #[test]
+    fn test_entries_classify_project_optional_dependencies_as_runtime() {
+        let pyproject = "[project]\nname = \"demo\"\n\n[project.optional-dependencies]\ndocs = [\"sphinx\"]\n\n[dependency-groups]\ndev = [\"sphinx\"]\n";
+        let uv_lock = "version = 1\n\n[[package]]\nname = \"sphinx\"\nversion = \"9.0.0\"\nsdist = { url = \"https://x\", hash = \"sha256:aaa\" }\n";
+        let entries = entries_from_uv_lock(uv_lock, pyproject);
+        let kind = entries
+            .iter()
+            .find(|e| e.name == "sphinx")
+            .unwrap()
+            .kind
+            .as_str();
+        assert_eq!(kind, "runtime");
     }
 
     #[test]
