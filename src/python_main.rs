@@ -1,4 +1,5 @@
 pub const CPYTHON_RUNNER: &str = r#"import ast
+import functools
 import importlib.machinery
 import os
 import re
@@ -40,8 +41,10 @@ else:
     main_node = main_nodes[0]
     called_name = fresh_name(source, "_rune_main_called")
     original_name = fresh_name(source, "_rune_original_main")
+    functools_name = fresh_name(source, "_rune_functools")
     main_node.name = original_name
     wrapper = ast.parse(
+        f"@{functools_name}.wraps({original_name})\n"
         f"def main():\n"
         f"    global {called_name}\n"
         f"    {called_name} = True\n"
@@ -49,6 +52,12 @@ else:
     ).body[0]
     main_index = next(index for index, node in enumerate(tree.body) if node is main_node)
     tree.body.insert(main_index + 1, wrapper)
+    if main_node.decorator_list:
+        restore_name = []
+    else:
+        restore_name = ast.parse("main.__name__ = 'main'\nmain.__qualname__ = 'main'").body
+    for index, node in enumerate(restore_name):
+        tree.body.insert(main_index + 2 + index, node)
     tree.body.append(ast.parse(f"if not {called_name}:\n    main()").body[0])
     directory = os.path.dirname(filename)
     if sys.path:
@@ -65,6 +74,7 @@ else:
         "__spec__": None,
     }
     globals_dict[called_name] = False
+    globals_dict[functools_name] = functools
     exec(compile(ast.fix_missing_locations(tree), filename, "exec"), globals_dict)
 "#;
 

@@ -385,6 +385,44 @@ fn test_run_def_main_with_existing_rune_original_main_globals() {
 }
 
 #[test]
+fn test_run_def_main_preserves_function_docstring_and_annotations() {
+    let _guard = execution_lock().lock().unwrap();
+    let output = run_source(
+        "def-main-function-metadata",
+        "def main() -> None:\n    \"\"\"Internal docstring.\"\"\"\n    print(main.__doc__)\n    print(main.__annotations__)\n    print(main.__name__, main.__qualname__, main.__module__)\n",
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let printed = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
+    assert_eq!(
+        printed.trim(),
+        "Internal docstring.\n{'return': None}\nmain main __main__"
+    );
+}
+
+#[test]
+fn test_run_def_main_with_decorator_preserves_metadata() {
+    let _guard = execution_lock().lock().unwrap();
+    let output = run_source(
+        "def-main-decorated-metadata",
+        "def decorator(fn):\n    def wrapped():\n        print(\"wrapped called\")\n        return fn()\n    return wrapped\n\n@decorator\ndef main() -> None:\n    print(\"original called\")\n    print(main.__name__, main.__doc__, main.__annotations__, main.__qualname__)\n",
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let printed = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
+    assert_eq!(
+        printed.trim(),
+        "wrapped called\noriginal called\nwrapped None {} decorator.<locals>.wrapped"
+    );
+}
+
+#[test]
 fn test_run_def_main_preserves_loader_and_module_fields() {
     let _guard = execution_lock().lock().unwrap();
     let directory = project("def-main-loader");
