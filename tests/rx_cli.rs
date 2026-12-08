@@ -28,17 +28,8 @@ fn test_rx_matches_rune_output() {
     assert_eq!(rx(&["--emit-ir"]).stdout, rune.stdout);
 }
 
-#[test]
-fn test_rx_uses_pinned_tool_version() {
-    let directory = std::env::temp_dir().join(format!("rune-rx-cli-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&directory);
-    std::fs::create_dir_all(&directory).unwrap();
-    std::fs::write(
-        directory.join("pyproject.toml"),
-        "[project]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[tool.rune.tools]\nnexy = \"0.1.0\"\n",
-    )
-    .unwrap();
-    let uvx = if cfg!(windows) {
+fn fake_uvx(directory: &std::path::Path) -> PathBuf {
+    if cfg!(windows) {
         let path = directory.join("fake-uvx.bat");
         std::fs::write(&path, "@echo UVX %*\r\n").unwrap();
         path
@@ -51,7 +42,20 @@ fn test_rx_uses_pinned_tool_version() {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         path
-    };
+    }
+}
+
+#[test]
+fn test_rx_uses_pinned_tool_version() {
+    let directory = std::env::temp_dir().join(format!("rune-rx-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(
+        directory.join("pyproject.toml"),
+        "[project]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[tool.rune.tools]\nnexy = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let uvx = fake_uvx(&directory);
     let output = Command::new(env!("CARGO_BIN_EXE_rx"))
         .args(["nexy", "new"])
         .env("RUNE_UVX", &uvx)
@@ -65,4 +69,29 @@ fn test_rx_uses_pinned_tool_version() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("nexy==0.1.0") || stdout.contains("nexy@0.1.0"));
+}
+
+#[test]
+fn test_rx_rejects_legacy_rune_toml() {
+    let directory = std::env::temp_dir().join(format!("rune-rx-legacy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(
+        directory.join("pyproject.toml"),
+        "[project]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[tool.rune.tools]\nnexy = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(directory.join("rune.toml"), "name = \"demo\"\n").unwrap();
+    let uvx = fake_uvx(&directory);
+    let output = Command::new(env!("CARGO_BIN_EXE_rx"))
+        .args(["nexy", "new"])
+        .env("RUNE_UVX", &uvx)
+        .current_dir(&directory)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(stderr.lines().count(), 1);
+    assert!(stderr.contains("[tool.rune]"));
 }

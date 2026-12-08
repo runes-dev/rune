@@ -86,7 +86,11 @@ struct RunOptions {
 }
 
 pub fn run(args: impl Iterator<Item = String>) -> Result<ExitCode, String> {
-    match parse(args)? {
+    let command = parse(args)?;
+    if is_project_command(&command) {
+        manifest::reject_legacy_manifest(Path::new("."))?;
+    }
+    match command {
         Command::Run(options) if options.watch => watch_mode(&options),
         Command::Run(options) => run_file(&options),
         Command::Shorthand(options) => run_shorthand(&options),
@@ -159,6 +163,7 @@ fn tool_version(tool: &str) -> Result<Option<String>, String> {
 }
 
 fn run_pinned_tool(tool: &str, version: &str, args: &[String]) -> Result<ExitCode, String> {
+    manifest::reject_legacy_manifest(Path::new("."))?;
     crate::lock_command::verify_if_present()?;
     let uvx = std::env::var("RUNE_UVX").unwrap_or_else(|_| "uvx".to_string());
     let mut command = ProcessCommand::new(uvx);
@@ -170,6 +175,24 @@ fn run_pinned_tool(tool: &str, version: &str, args: &[String]) -> Result<ExitCod
 
 fn ok(result: Result<(), String>) -> Result<ExitCode, String> {
     result.map(|()| ExitCode::SUCCESS)
+}
+
+fn is_project_command(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Run(_)
+            | Command::Shorthand(_)
+            | Command::Task(_)
+            | Command::Build(_)
+            | Command::Init(_)
+            | Command::Test(_)
+            | Command::Check(_)
+            | Command::Format(_)
+            | Command::Package(_)
+            | Command::Lock(_)
+            | Command::Serve(_)
+            | Command::Venv(_)
+    )
 }
 
 fn parse(args: impl Iterator<Item = String>) -> Result<Command, String> {
@@ -950,6 +973,43 @@ mod tests {
     #[test]
     fn test_parse_no_args_returns_help() {
         assert_eq!(command(&[]), Ok(Command::Help));
+    }
+
+    #[test]
+    fn test_is_project_command_covers_project_commands() {
+        let arguments = [
+            vec!["fib.py"],
+            vec!["run", "fib.py"],
+            vec!["task"],
+            vec!["build", "fib.py"],
+            vec!["init"],
+            vec!["test"],
+            vec!["check"],
+            vec!["format"],
+            vec!["add", "requests"],
+            vec!["lock"],
+            vec!["serve", "fib.py"],
+            vec!["venv"],
+        ];
+        for arguments in arguments {
+            let command = command(&arguments).unwrap();
+            assert!(is_project_command(&command), "{arguments:?}");
+        }
+    }
+
+    #[test]
+    fn test_is_project_command_excludes_passthrough_commands() {
+        let arguments = [
+            vec!["python", "-c", "print(1)"],
+            vec!["search", "requests"],
+            vec!["upgrade"],
+            vec!["--help"],
+            vec!["--version"],
+        ];
+        for arguments in arguments {
+            let command = command(&arguments).unwrap();
+            assert!(!is_project_command(&command), "{arguments:?}");
+        }
     }
 
     #[test]
