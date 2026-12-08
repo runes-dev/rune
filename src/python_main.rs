@@ -55,7 +55,11 @@ else:
     if main_node.decorator_list:
         restore_name = []
     else:
-        restore_name = ast.parse("main.__name__ = 'main'\nmain.__qualname__ = 'main'").body
+        restore_name = ast.parse(
+            "main.__name__ = 'main'\n"
+            "main.__qualname__ = 'main'\n"
+            "main.__dict__.pop('__wrapped__', None)"
+        ).body
     for index, node in enumerate(restore_name):
         tree.body.insert(main_index + 2 + index, node)
     tree.body.append(ast.parse(f"if not {called_name}:\n    main()").body[0])

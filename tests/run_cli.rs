@@ -404,6 +404,21 @@ fn test_run_def_main_preserves_function_docstring_and_annotations() {
 }
 
 #[test]
+fn test_run_def_main_preserves_empty_function_dict() {
+    let _guard = execution_lock().lock().unwrap();
+    let output = run_source(
+        "def-main-function-dict",
+        "def main() -> None:\n    print(main.__dict__)\n",
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "{}");
+}
+
+#[test]
 fn test_run_def_main_with_decorator_preserves_metadata() {
     let _guard = execution_lock().lock().unwrap();
     let output = run_source(
