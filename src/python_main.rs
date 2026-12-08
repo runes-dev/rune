@@ -65,22 +65,24 @@ if not main_nodes:
 else:
     main_node = main_nodes[0]
     make_main_name = fresh_name(source, "_rune_make_main")
+    make_main_saved_name = fresh_name(source, "_rune_make_main_saved")
     original_decorators = bool(main_node.decorator_list)
     main_node.decorator_list.insert(0, ast.Name(id=make_main_name, ctx=ast.Load()))
     called = [False]
-    tree.body.append(
-        ast.parse(
-            f"if not {make_main_name}.keywords['called'][0]:\n"
-            "    main()"
-        ).body[0]
+    restore_make_main = ast.Assign(
+        targets=[ast.Name(id=make_main_name, ctx=ast.Store())],
+        value=ast.Name(id=make_main_saved_name, ctx=ast.Load()),
     )
+    main_index = next(index for index, node in enumerate(tree.body) if node is main_node)
+    tree.body.insert(main_index, restore_make_main)
     directory = os.path.dirname(filename)
     if sys.path:
         sys.path[0] = directory
     else:
         sys.path.insert(0, directory)
     module_name = "__main__"
-    runner_module = sys.modules.get(module_name)
+    modules = sys.modules
+    runner_module = modules.get(module_name)
     script_module = types.ModuleType(module_name)
     script_globals = script_module.__dict__
     script_globals.update(
@@ -99,19 +101,24 @@ else:
         builtins = runner_module.__dict__.get("__builtins__")
         if builtins is not None:
             script_globals["__builtins__"] = builtins
-    script_globals[make_main_name] = functools.partial(
+    script_globals[make_main_saved_name] = functools.partial(
         _rune_make_main,
         called=called,
         restore_unwrapped=not original_decorators,
     )
-    sys.modules[module_name] = script_module
+    modules[module_name] = script_module
     try:
         exec(compile(ast.fix_missing_locations(tree), filename, "exec"), script_globals)
+        if not called[0]:
+            if "main" not in script_globals:
+                raise NameError("name 'main' is not defined")
+            script_globals["main"]()
     finally:
-        if runner_module is None:
-            del sys.modules[module_name]
-        else:
-            sys.modules[module_name] = runner_module
+        if modules.get(module_name) is script_module:
+            if runner_module is None:
+                modules.pop(module_name, None)
+            else:
+                modules[module_name] = runner_module
 "#;
 
 const DEFINES_MAIN_SCRIPT: &str = r#"import ast

@@ -385,6 +385,24 @@ fn test_run_def_main_with_existing_rune_original_main_globals() {
 }
 
 #[test]
+fn test_run_def_main_with_dynamically_constructed_rune_make_main() {
+    let _guard = execution_lock().lock().unwrap();
+    let output = run_source(
+        "def-main-constructed-make-main",
+        "key = \"_rune\" + \"_make_main\"\nglobals()[key] = None\n\ndef main():\n    print(\"main called\")\n",
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "main called"
+    );
+}
+
+#[test]
 fn test_run_def_main_with_dynamically_constructed_rune_main_called() {
     let _guard = execution_lock().lock().unwrap();
     let output = run_source(
@@ -508,6 +526,54 @@ fn test_run_def_main_with_runner_private_names_not_exposed() {
         String::from_utf8_lossy(&output.stdout).trim(),
         "main called"
     );
+}
+
+#[cfg(not(feature = "python-bridge"))]
+#[test]
+fn test_run_def_main_with_main_module_replacement() {
+    let _guard = execution_lock().lock().unwrap();
+    let output = run_source(
+        "def-main-module-replacement",
+        "import atexit\nimport sys\n\nreplacement = type(sys.modules[__name__])(\"replacement\")\n\ndef check():\n    print(\"preserved\", sys.modules.get(\"__main__\") is replacement)\n\ndef main():\n    pass\n\natexit.register(check)\nsys.modules[__name__] = replacement\n",
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "preserved True"
+    );
+}
+
+#[test]
+fn test_run_def_main_with_main_module_replacement_when_exception() {
+    let _guard = execution_lock().lock().unwrap();
+    let output = run_source(
+        "def-main-module-replacement-exception",
+        "import sys\n\nreplacement = type(sys.modules[__name__])(\"replacement\")\n\ndef main():\n    pass\n\nsys.modules[__name__] = replacement\nraise RuntimeError(\"boom\")\n",
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(stderr.contains("RuntimeError: boom"), "stderr: {stderr}");
+    assert!(
+        !stderr.contains("During handling of the above exception, another exception occurred"),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn test_run_def_main_with_main_removed() {
+    let _guard = execution_lock().lock().unwrap();
+    let output = run_source(
+        "def-main-main-removed",
+        "def main():\n    print(\"main called\")\n\ndel main\n",
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(stderr.contains("NameError"), "stderr: {stderr}");
+    assert!(!stderr.contains("KeyError"), "stderr: {stderr}");
 }
 
 #[test]
