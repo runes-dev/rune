@@ -17,11 +17,14 @@ pub fn command(interpreter: impl AsRef<OsStr>) -> Command {
     command
 }
 
+pub fn project_command(interpreter: impl AsRef<OsStr>) -> Command {
+    let mut command = command(interpreter);
+    command.env_remove("PYTHONHOME");
+    command
+}
+
 pub fn use_default_prefix(inherited: Option<&OsStr>) -> bool {
-    match inherited {
-        Some(value) if !value.is_empty() => false,
-        _ => true,
-    }
+    !matches!(inherited, Some(value) if !value.is_empty())
 }
 
 #[cfg(test)]
@@ -46,5 +49,13 @@ mod tests {
     #[test]
     fn test_keep_an_inherited_prefix() {
         assert!(!use_default_prefix(Some(OsStr::new("elsewhere"))));
+    }
+
+    #[test]
+    fn test_project_command_removes_inherited_python_home() {
+        let command = project_command("python");
+        assert!(command
+            .get_envs()
+            .any(|(key, value)| key == OsStr::new("PYTHONHOME") && value.is_none()));
     }
 }

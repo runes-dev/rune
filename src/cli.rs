@@ -769,7 +769,11 @@ fn run_with_cpython(path: &PathBuf, arguments: &[String]) -> Result<ExitCode, St
     }
     let runtime = crate::runtime::resolve()?;
     crate::runtime::warn_fallback(&runtime);
-    let mut command = crate::python_cache::command(&runtime.path);
+    let mut command = if runtime.origin == crate::runtime::Origin::Project {
+        crate::python_cache::project_command(&runtime.path)
+    } else {
+        crate::python_cache::command(&runtime.path)
+    };
     let source = std::fs::read_to_string(path).unwrap_or_default();
     if crate::python_main::defines_main(&source) {
         command

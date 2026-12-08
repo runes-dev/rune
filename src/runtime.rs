@@ -101,7 +101,7 @@ fn project_python() -> Option<PathBuf> {
 }
 
 fn runtime(path: PathBuf, origin: Origin) -> Result<Runtime, String> {
-    let version = version_of(&path)?;
+    let version = version_of_origin(&path, origin)?;
     Ok(Runtime {
         path,
         origin,
@@ -110,8 +110,16 @@ fn runtime(path: PathBuf, origin: Origin) -> Result<Runtime, String> {
 }
 
 pub fn version_of(path: &Path) -> Result<String, String> {
-    let output = Command::new(path)
-        .args(["-c", VERSION_SCRIPT])
+    version_of_origin(path, Origin::Override)
+}
+
+fn version_of_origin(path: &Path, origin: Origin) -> Result<String, String> {
+    let mut command = Command::new(path);
+    command.args(["-c", VERSION_SCRIPT]);
+    if origin == Origin::Project {
+        command.env_remove("PYTHONHOME");
+    }
+    let output = command
         .output()
         .map_err(|error| format!("rune: cannot start Python at {}: {error}", path.display()))?;
     if !output.status.success() {

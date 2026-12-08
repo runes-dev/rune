@@ -1,9 +1,22 @@
 use std::path::{Path, PathBuf};
 
-const SCRIPT: &str = r#"import ast, sys
+const SCRIPT: &str = r#"import ast, importlib.metadata, re, sys
 mode = sys.argv[1]
 strict = sys.argv[2] == "1"
-dev = {name for name in sys.argv[3].split(",") if name}
+
+def canonical_distribution(name):
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+dev_distributions = {canonical_distribution(name) for name in sys.argv[3].split(",") if name}
+dev = {name.replace("-", "_").replace(".", "_") for name in dev_distributions}
+try:
+    packages_distributions = importlib.metadata.packages_distributions()
+except Exception:
+    packages_distributions = {}
+for module, distributions in packages_distributions.items():
+    for package in distributions:
+        if canonical_distribution(package) in dev_distributions:
+            dev.add(module)
 problems = 0
 syntax = 0
 for path in sys.argv[4:]:
@@ -80,20 +93,6 @@ fn collect(directory: &Path, files: &mut Vec<PathBuf>) {
     }
 }
 
-fn import_name(package: &str) -> String {
-    package
-        .to_ascii_lowercase()
-        .chars()
-        .map(|character| {
-            if character == '-' || character == '.' {
-                '_'
-            } else {
-                character
-            }
-        })
-        .collect()
-}
-
 fn dev_import_names() -> Result<Vec<String>, String> {
     let directory = std::env::current_dir().map_err(|error| error.to_string())?;
     let Some(manifest_path) = crate::manifest::find_project_manifest(&directory) else {
@@ -108,10 +107,10 @@ fn dev_import_names() -> Result<Vec<String>, String> {
         let text = std::fs::read_to_string(&manifest_path).map_err(|error| error.to_string())?;
         crate::lock_command::dev_roots(&text)
     };
-    let mut imports: Vec<String> = names.iter().map(|name| import_name(name)).collect();
-    imports.sort();
-    imports.dedup();
-    Ok(imports)
+    let mut packages = names;
+    packages.sort();
+    packages.dedup();
+    Ok(packages)
 }
 
 pub fn dev_imports(path: &Path) -> Result<Vec<String>, String> {
@@ -196,11 +195,9 @@ mod tests {
     }
 
     #[test]
-    fn test_import_name_normalizes_distribution_names() {
-        assert_eq!(import_name("pytest"), "pytest");
-        assert_eq!(import_name("python-dateutil"), "python_dateutil");
-        assert_eq!(import_name("zope.interface"), "zope_interface");
-        assert_eq!(import_name("Ruff"), "ruff");
+    fn test_script_maps_distribution_names_to_installed_modules() {
+        assert!(SCRIPT.contains("importlib.metadata.packages_distributions()"));
+        assert!(SCRIPT.contains("canonical_distribution(package) in dev_distributions"));
     }
 
     #[test]
@@ -211,7 +208,7 @@ mod tests {
         std::fs::write(directory.join("sub/b.py"), "").unwrap();
         std::fs::write(directory.join("sub/note.txt"), "").unwrap();
         assert_eq!(
-            python_files(&[directory.clone()]),
+            python_files(std::slice::from_ref(&directory)),
             vec![directory.join("a.py"), directory.join("sub/b.py")]
         );
     }
@@ -226,7 +223,7 @@ mod tests {
             std::fs::write(path.join("b.py"), "").unwrap();
         }
         assert_eq!(
-            python_files(&[directory.clone()]),
+            python_files(std::slice::from_ref(&directory)),
             vec![directory.join("a.py")]
         );
     }
@@ -236,7 +233,7 @@ mod tests {
         let directory = project("explicit");
         let path = directory.join("main.txt");
         std::fs::write(&path, "").unwrap();
-        assert_eq!(python_files(&[path.clone()]), vec![path]);
+        assert_eq!(python_files(std::slice::from_ref(&path)), vec![path]);
     }
 
     #[test]

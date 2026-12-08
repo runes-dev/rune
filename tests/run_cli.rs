@@ -140,6 +140,52 @@ fn test_run_calls_def_main_without_duplicate() {
 }
 
 #[test]
+fn test_run_calls_def_main_when_a_conditional_call_did_not_run() {
+    let _guard = execution_lock().lock().unwrap();
+    let directory = project("def-main-conditional-not-called");
+    let source = directory.join("main.py");
+    std::fs::write(
+        &source,
+        "def main():\n    print(\"hello\")\n\nif False:\n    main()\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rune"))
+        .arg("main.py")
+        .current_dir(&directory)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "hello");
+}
+
+#[test]
+fn test_run_calls_def_main_only_once_when_a_conditional_call_ran() {
+    let _guard = execution_lock().lock().unwrap();
+    let directory = project("def-main-conditional-called");
+    let source = directory.join("main.py");
+    std::fs::write(
+        &source,
+        "def main():\n    print(\"hello\")\n\ncondition = True\nif condition:\n    main()\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rune"))
+        .arg("main.py")
+        .current_dir(&directory)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "hello");
+}
+
+#[test]
 fn test_run_calls_def_main_only_once_when_already_called() {
     let _guard = execution_lock().lock().unwrap();
     let directory = project("def-main-called");
@@ -160,6 +206,55 @@ fn test_run_calls_def_main_only_once_when_already_called() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "hello");
+}
+
+#[test]
+fn test_run_def_main_preserves_loader_and_module_fields() {
+    let _guard = execution_lock().lock().unwrap();
+    let directory = project("def-main-loader");
+    let source = directory.join("main.py");
+    std::fs::write(
+        &source,
+        "import importlib.machinery\n\ndef main():\n    print(isinstance(__loader__, importlib.machinery.SourceFileLoader))\n    print(__name__, __package__, __cached__, __spec__)\n    print(__file__.endswith(\"main.py\"))\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rune"))
+        .arg("main.py")
+        .current_dir(&directory)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut lines = stdout.lines();
+    assert_eq!(lines.next(), Some("True"));
+    assert_eq!(lines.next(), Some("__main__ None None None"));
+    assert_eq!(lines.next(), Some("True"));
+}
+
+#[test]
+fn test_run_at_rune_ignores_inherited_python_home() {
+    let _guard = execution_lock().lock().unwrap();
+    let directory = project("at-rune-python-home");
+    rune::venv::create(&directory).unwrap();
+    let source = directory.join("main.py");
+    std::fs::write(&source, "import sys\nprint(\"ok\")\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rune"))
+        .arg("main.py")
+        .current_dir(&directory)
+        .env_remove("RUNE_PYTHON")
+        .env("PYTHONHOME", directory.join("missing-python-home"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "ok");
 }
 
 #[test]

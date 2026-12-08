@@ -1,4 +1,5 @@
 pub const CPYTHON_RUNNER: &str = r#"import ast
+import importlib.machinery
 import os
 import runpy
 import sys
@@ -28,17 +29,18 @@ if not main_nodes:
     runpy.run_path(filename, run_name="__main__")
 else:
     main_node = main_nodes[0]
-    remaining = [node for node in tree.body if node is not main_node]
-    scanned = [node for node in remaining if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
-    called = any(
-        isinstance(call, ast.Call)
-        and isinstance(call.func, ast.Name)
-        and call.func.id == "main"
-        for node in scanned
-        for call in ast.walk(node)
-    )
-    if not called:
-        tree.body.append(ast.Expr(ast.Call(ast.Name("main", ast.Load()), [], [])))
+    main_node.name = "_rune_original_main"
+    called_init = ast.parse("_rune_main_called = False").body[0]
+    wrapper = ast.parse(
+        "def main():\n"
+        "    global _rune_main_called\n"
+        "    _rune_main_called = True\n"
+        "    return _rune_original_main()\n"
+    ).body[0]
+    tree.body.insert(0, called_init)
+    main_index = next(index for index, node in enumerate(tree.body) if node is main_node)
+    tree.body.insert(main_index + 1, wrapper)
+    tree.body.append(ast.parse("if not _rune_main_called:\n    main()").body[0])
     directory = os.path.dirname(filename)
     if sys.path:
         sys.path[0] = directory
@@ -49,17 +51,38 @@ else:
         "__file__": filename,
         "__cached__": None,
         "__package__": None,
-        "__loader__": None,
+        "__loader__": importlib.machinery.SourceFileLoader("__main__", filename),
         "__spec__": None,
     }
     exec(compile(ast.fix_missing_locations(tree), filename, "exec"), globals_dict)
 "#;
 
+fn defines_empty_main(line: &str) -> bool {
+    let line = line.trim_end();
+    if line.chars().next().is_some_and(char::is_whitespace) {
+        return false;
+    }
+    let Some(rest) = line.strip_prefix("def main") else {
+        return false;
+    };
+    let Some(after_open) = rest.trim_start().strip_prefix('(') else {
+        return false;
+    };
+    let Some(after_close) = after_open.trim_start().strip_prefix(')') else {
+        return false;
+    };
+    let after_close = after_close.trim_start();
+    if after_close.starts_with(':') {
+        return true;
+    }
+    let Some(return_type) = after_close.strip_prefix("->") else {
+        return false;
+    };
+    return_type.trim_start().find(':').is_some()
+}
+
 pub fn defines_main(source: &str) -> bool {
-    source.lines().any(|line| {
-        let line = line.trim_end();
-        !line.chars().next().is_some_and(char::is_whitespace) && line.starts_with("def main():")
-    })
+    source.lines().any(defines_empty_main)
 }
 
 #[cfg(test)]
@@ -71,6 +94,10 @@ mod tests {
         assert!(defines_main("def main():\n    print(1)\n"));
         assert!(defines_main("def main(): print(1)\n"));
         assert!(defines_main("def main():  # comment\n    print(1)\n"));
+        assert!(defines_main("def main( ):\n    print(1)\n"));
+        assert!(defines_main("def main( ) -> int:\n    return 0\n"));
+        assert!(defines_main("def main() -> int:\n    return 0\n"));
+        assert!(defines_main("def main() -> int: return 0\n"));
     }
 
     #[test]

@@ -64,21 +64,20 @@ impl Parser {
                 self.end_statement()?;
                 Ok(Stmt::Return(value))
             }
+            Token::Name(_) if self.tokens.get(self.position + 1) == Some(&Token::Eq) => {
+                let Token::Name(name) = self.peek().clone() else {
+                    unreachable!();
+                };
+                self.advance();
+                self.advance();
+                let value = self.expression()?;
+                self.end_statement()?;
+                Ok(Stmt::Assign { name, value })
+            }
             Token::Name(_) => {
-                if self.tokens.get(self.position + 1) == Some(&Token::Eq) {
-                    let Token::Name(name) = self.peek().clone() else {
-                        unreachable!();
-                    };
-                    self.advance();
-                    self.advance();
-                    let value = self.expression()?;
-                    self.end_statement()?;
-                    Ok(Stmt::Assign { name, value })
-                } else {
-                    let value = self.expression()?;
-                    self.end_statement()?;
-                    Ok(Stmt::Expr(value))
-                }
+                let value = self.expression()?;
+                self.end_statement()?;
+                Ok(Stmt::Expr(value))
             }
             _ => {
                 let value = self.expression()?;
