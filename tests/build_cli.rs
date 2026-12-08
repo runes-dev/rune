@@ -172,6 +172,25 @@ fn test_build_cpython_launcher_runs_def_main_with_docstring_and_future() {
 }
 
 #[test]
+fn test_build_cpython_launcher_runs_def_main_with_multiline_return_annotation() {
+    let directory = project("launcher-def-main-multiline-return");
+    std::fs::write(
+        directory.join("main.py"),
+        "def main() -> (\n    None\n):\n    print(\"hello\")\n",
+    )
+    .unwrap();
+    let output = run(&directory, &["build", "main.py"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let output = Command::new(binary(&directory)).output().unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "hello");
+}
+
+#[test]
 fn test_build_cpython_launcher_does_not_call_def_main_twice_when_already_called() {
     let directory = project("launcher-def-main-called");
     std::fs::write(

@@ -68,73 +68,54 @@ else:
     exec(compile(ast.fix_missing_locations(tree), filename, "exec"), globals_dict)
 "#;
 
-fn defines_empty_main(line: &str) -> bool {
-    let line = line.trim_end();
-    if line.chars().next().is_some_and(char::is_whitespace) {
-        return false;
-    }
-    let Some(rest) = line.strip_prefix("def main") else {
-        return false;
-    };
-    let Some(after_open) = rest.trim_start().strip_prefix('(') else {
-        return false;
-    };
-    let Some(after_close) = after_open.trim_start().strip_prefix(')') else {
-        return false;
-    };
-    suffix_is_colon(after_close)
-}
+const DEFINES_MAIN_SCRIPT: &str = r#"import ast
+import sys
 
-fn suffix_is_colon(value: &str) -> bool {
-    let value = value.trim_start();
-    if value.starts_with(':') {
-        return true;
-    }
-    let Some(return_type) = value.strip_prefix("->") else {
-        return false;
-    };
-    return_type.trim_start().find(':').is_some()
-}
+try:
+    tree = ast.parse(sys.stdin.buffer.read().decode("utf-8"))
+except (SyntaxError, ValueError):
+    raise SystemExit(1)
 
-fn def_main_opens_empty_parens(line: &str) -> bool {
-    if line.chars().next().is_some_and(char::is_whitespace) {
-        return false;
-    }
-    let Some(rest) = line.strip_prefix("def main") else {
-        return false;
-    };
-    let Some(after_open) = rest.trim_start().strip_prefix('(') else {
-        return false;
-    };
-    let inside = after_open.trim_start();
-    inside.is_empty() || inside.starts_with('#')
-}
+def no_arguments(node):
+    return (
+        not node.args.posonlyargs
+        and not node.args.args
+        and node.args.vararg is None
+        and not node.args.kwonlyargs
+        and node.args.kwarg is None
+    )
 
-fn has_closing_paren_with_colon(lines: &[&str], start: usize) -> bool {
-    let mut next = start + 1;
-    while next < lines.len() {
-        let trimmed = lines[next].trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            next += 1;
-            continue;
-        }
-        return trimmed.strip_prefix(')').is_some_and(suffix_is_colon);
-    }
-    false
-}
+def is_main_definition(node):
+    return isinstance(node, ast.FunctionDef) and node.name == "main" and no_arguments(node)
 
-fn defines_main_with_multiline_empty_parens(source: &str) -> bool {
-    let lines: Vec<&str> = source.lines().collect();
-    for (index, line) in lines.iter().enumerate() {
-        if def_main_opens_empty_parens(line) && has_closing_paren_with_colon(&lines, index) {
-            return true;
-        }
-    }
-    false
-}
+raise SystemExit(0 if any(is_main_definition(node) for node in tree.body) else 1)
+"#;
 
 pub fn defines_main(source: &str) -> bool {
-    source.lines().any(defines_empty_main) || defines_main_with_multiline_empty_parens(source)
+    let Ok(runtime) = crate::runtime::resolve() else {
+        return false;
+    };
+    let mut command = if runtime.origin == crate::runtime::Origin::Project {
+        crate::python_cache::project_command(&runtime.path)
+    } else {
+        crate::python_cache::command(runtime.path)
+    };
+    let Ok(mut child) = command
+        .arg("-c")
+        .arg(DEFINES_MAIN_SCRIPT)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let Some(mut stdin) = child.stdin.take() else {
+        return false;
+    };
+    let _ = std::io::Write::write_all(&mut stdin, source.as_bytes());
+    drop(stdin);
+    child.wait().is_ok_and(|status| status.success())
 }
 
 #[cfg(test)]
@@ -158,8 +139,10 @@ mod tests {
     }
 
     #[test]
-    fn test_defines_main_with_empty_multiline_parentheses() {
-        assert!(defines_main("def main(\n):\n    print(1)\n"));
+    fn test_defines_main_with_multiline_return_annotation() {
+        assert!(defines_main(
+            "def main() -> (\n    None\n):\n    print(1)\n"
+        ));
     }
 
     #[test]

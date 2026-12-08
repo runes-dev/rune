@@ -284,6 +284,21 @@ fn test_run_def_main_conditional_call_did_not_run_with_docstring_and_future() {
 }
 
 #[test]
+fn test_run_def_main_with_multiline_return_annotation() {
+    let _guard = execution_lock().lock().unwrap();
+    let output = run_source(
+        "def-main-multiline-return",
+        "def main() -> (\n    None\n):\n    print(\"hello\")\n",
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "hello");
+}
+
+#[test]
 fn test_run_def_main_with_existing_rune_main_called() {
     let _guard = execution_lock().lock().unwrap();
     let output = run_source(
