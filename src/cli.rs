@@ -39,6 +39,7 @@ struct TaskOptions {
 struct PackageOptions {
     command: &'static str,
     arguments: Vec<String>,
+    global: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -83,6 +84,7 @@ struct RunOptions {
     no_cache: bool,
     emit_ir: bool,
     watch: bool,
+    program_arguments: Vec<String>,
 }
 
 pub fn run(args: impl Iterator<Item = String>) -> Result<ExitCode, String> {
@@ -100,6 +102,9 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<ExitCode, String> {
         Command::Test(directory) => ok(test_command::run(directory.as_deref())),
         Command::Check(options) => ok(check_command::run(options.strict, &options.paths)),
         Command::Format(options) => ok(format_command::run(&options.paths, options.check)),
+        Command::Package(options) if options.command == "add" => {
+            ok(package_command::run_add(&options.arguments, options.global))
+        }
         Command::Package(options) => ok(package_command::run(options.command, &options.arguments)),
         Command::Lock(check) => ok(lock_command::run(check)),
         Command::Search(query) => ok(search_command::run(&query)),
@@ -319,11 +324,23 @@ fn parse_package(
     args: impl Iterator<Item = String>,
     require_argument: bool,
 ) -> Result<Command, String> {
-    let arguments: Vec<String> = args.collect();
+    let mut arguments = Vec::new();
+    let mut global = false;
+    for argument in args {
+        if command == "add" && (argument == "-g" || argument == "--global") {
+            global = true;
+        } else {
+            arguments.push(argument);
+        }
+    }
     if require_argument && arguments.is_empty() {
         return Err(format!("usage: rune {command} <package>"));
     }
-    Ok(Command::Package(PackageOptions { command, arguments }))
+    Ok(Command::Package(PackageOptions {
+        command,
+        arguments,
+        global,
+    }))
 }
 
 fn parse_init(args: impl Iterator<Item = String>) -> Result<Command, String> {
@@ -434,8 +451,15 @@ fn parse_run_command(args: Vec<String>, shorthand: bool) -> Result<Command, Stri
     let mut no_cache = false;
     let mut emit_ir = false;
     let mut watch = false;
+    let mut program_arguments = Vec::new();
+    let mut forwarded = false;
     for argument in args {
+        if forwarded {
+            program_arguments.push(argument);
+            continue;
+        }
         match argument.as_str() {
+            "--" => forwarded = true,
             "--help" | "-h" => return Ok(Command::Help),
             "--version" | "-V" => return Ok(Command::Version),
             "--fallback" => fallback = true,
@@ -445,7 +469,7 @@ fn parse_run_command(args: Vec<String>, shorthand: bool) -> Result<Command, Stri
             "--watch" => watch = true,
             value if value.starts_with("--") => return Err(format!("unknown flag: {value}")),
             value if path.is_none() => path = Some(PathBuf::from(value)),
-            value => return Err(format!("unexpected argument: {value}")),
+            value => program_arguments.push(value.to_string()),
         }
     }
     let options = RunOptions {
@@ -455,6 +479,7 @@ fn parse_run_command(args: Vec<String>, shorthand: bool) -> Result<Command, Stri
         no_cache,
         emit_ir,
         watch,
+        program_arguments,
     };
     if shorthand {
         Ok(Command::Shorthand(options))
@@ -468,8 +493,8 @@ fn usage() -> String {
         "rune - ahead of time Python compiler and runtime",
         "",
         "Usage:",
-        "  rune <file.py> [--watch|--fallback|--cpython|--no-cache|--emit-ir]",
-        "  rune run <file.py> [--watch|--fallback|--cpython|--no-cache|--emit-ir]",
+        "  rune <file.py> [--watch|--fallback|--cpython|--no-cache|--emit-ir] [args...]",
+        "  rune run <file.py> [--watch|--fallback|--cpython|--no-cache|--emit-ir] [args...]",
         "  rune build <file.py>",
         "  rune task [name] [args...]",
         "  rune <script>",
@@ -478,7 +503,7 @@ fn usage() -> String {
         "  rune test [directory]",
         "  rune check [--strict] [path...]",
         "  rune format [--check] [path...]",
-        "  rune add [--dev|--group <name>] <package>",
+        "  rune add [-g|--dev|--group <name>] <package>",
         "  rune remove <package>",
         "  rune lock [--check]",
         "  rune sync [args...]",
@@ -546,6 +571,10 @@ fn child_arguments(options: &RunOptions) -> Vec<String> {
     }
     if options.emit_ir {
         arguments.push("--emit-ir".to_string());
+    }
+    if !options.program_arguments.is_empty() {
+        arguments.push("--".to_string());
+        arguments.extend(options.program_arguments.iter().cloned());
     }
     arguments
 }
@@ -664,7 +693,7 @@ fn run_shorthand(options: &RunOptions) -> Result<ExitCode, String> {
         return run_file(options);
     };
     if scripts.contains_key(name) {
-        return task_command::run(Some(name), &[]);
+        return task_command::run(Some(name), &options.program_arguments);
     }
     run_file(options)
 }
@@ -681,27 +710,27 @@ fn run_file(options: &RunOptions) -> Result<ExitCode, String> {
                 println!("{}", crate::codegen::emit_ir(&items));
                 Ok(ExitCode::SUCCESS)
             }
-            Err(_) => run_with_cpython(&options.path),
+            Err(_) => run_with_cpython(&options.path, &options.program_arguments),
         };
     }
     if options.cpython {
-        return run_with_cpython(&options.path);
+        return run_with_cpython(&options.path, &options.program_arguments);
     }
     if options.fallback {
-        return fallback(&options.path, &source);
+        return fallback(&options.path, &source, &options.program_arguments);
     }
     compiled(options, &source)
 }
 
-fn fallback(path: &PathBuf, source: &str) -> Result<ExitCode, String> {
+fn fallback(path: &PathBuf, source: &str, arguments: &[String]) -> Result<ExitCode, String> {
     let items = match parser::parse(source) {
         Ok(items) => items,
-        Err(_) => return run_with_cpython(path),
+        Err(_) => return run_with_cpython(path, arguments),
     };
     let mut interpreter = interp::Interpreter::default();
     let lines = match interpreter.run(&items) {
         Ok(lines) => lines,
-        Err(_) => return run_with_cpython(path),
+        Err(_) => return run_with_cpython(path, arguments),
     };
     let color = std::io::IsTerminal::is_terminal(&std::io::stdout());
     let theme = crate::tui::Theme::DARK;
@@ -724,30 +753,39 @@ fn compiled(options: &RunOptions, source: &str) -> Result<ExitCode, String> {
         &runtime_version,
     ) {
         Ok(build) => build,
-        Err(_) => return run_with_cpython(&options.path),
+        Err(_) => return run_with_cpython(&options.path, &options.program_arguments),
     };
     let status = ProcessCommand::new(&build.binary)
+        .args(&options.program_arguments)
         .status()
         .map_err(|error| error.to_string())?;
     Ok(exit_code_from_status(status))
 }
 
-fn run_with_cpython(path: &PathBuf) -> Result<ExitCode, String> {
+fn run_with_cpython(path: &PathBuf, arguments: &[String]) -> Result<ExitCode, String> {
     #[cfg(feature = "python-bridge")]
-    if let Some(code) = bridge_exit(path)? {
+    if let Some(code) = bridge_exit(path, arguments)? {
         return Ok(code);
     }
     let runtime = crate::runtime::resolve()?;
     crate::runtime::warn_fallback(&runtime);
-    let status = crate::python_cache::command(&runtime.path)
-        .arg(path)
-        .status()
-        .map_err(|error| error.to_string())?;
+    let mut command = crate::python_cache::command(&runtime.path);
+    let source = std::fs::read_to_string(path).unwrap_or_default();
+    if crate::python_main::defines_main(&source) {
+        command
+            .arg("-c")
+            .arg(crate::python_main::CPYTHON_RUNNER)
+            .arg(path)
+            .args(arguments);
+    } else {
+        command.arg(path).args(arguments);
+    }
+    let status = command.status().map_err(|error| error.to_string())?;
     Ok(exit_code_from_status(status))
 }
 
 #[cfg(feature = "python-bridge")]
-fn bridge_exit(path: &PathBuf) -> Result<Option<ExitCode>, String> {
+fn bridge_exit(path: &PathBuf, arguments: &[String]) -> Result<Option<ExitCode>, String> {
     let overridden = std::env::var("RUNE_PYTHON")
         .ok()
         .is_some_and(|value| !value.trim().is_empty());
@@ -758,7 +796,7 @@ fn bridge_exit(path: &PathBuf) -> Result<Option<ExitCode>, String> {
         return Ok(None);
     };
     let bridge = crate::bridge::Bridge::new(python)?;
-    let code = bridge.run_source(path, &[])?;
+    let code = bridge.run_source(path, arguments)?;
     Ok(Some(ExitCode::from(code as u8)))
 }
 
@@ -941,6 +979,26 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_run_collects_program_arguments() {
+        let Command::Shorthand(options) = command(&["fib.py", "hello", "world", "a b"]).unwrap()
+        else {
+            panic!("expected a shorthand command");
+        };
+        assert_eq!(options.program_arguments, vec!["hello", "world", "a b"]);
+    }
+
+    #[test]
+    fn test_parse_run_collects_known_flags_after_double_dash_as_program_arguments() {
+        let Command::Shorthand(options) =
+            command(&["fib.py", "--watch", "--", "--watch", "hello"]).unwrap()
+        else {
+            panic!("expected a shorthand command");
+        };
+        assert!(options.watch);
+        assert_eq!(options.program_arguments, vec!["--watch", "hello"]);
+    }
+
+    #[test]
     fn test_parse_run_disables_watch_by_default() {
         let Command::Shorthand(options) = command(&["fib.py"]).unwrap() else {
             panic!("expected a shorthand command");
@@ -957,6 +1015,7 @@ mod tests {
             no_cache: true,
             emit_ir: true,
             watch: true,
+            program_arguments: vec!["hello".to_string(), "world".to_string()],
         };
         assert_eq!(
             child_arguments(&options),
@@ -965,7 +1024,10 @@ mod tests {
                 "--fallback",
                 "--cpython",
                 "--no-cache",
-                "--emit-ir"
+                "--emit-ir",
+                "--",
+                "hello",
+                "world",
             ]
         );
     }
@@ -1162,6 +1224,7 @@ mod tests {
             Ok(Command::Package(PackageOptions {
                 command: "add",
                 arguments: vec!["requests".to_string()],
+                global: false,
             }))
         );
     }
@@ -1173,6 +1236,7 @@ mod tests {
             Ok(Command::Package(PackageOptions {
                 command: "remove",
                 arguments: vec!["requests".to_string()],
+                global: false,
             }))
         );
     }
@@ -1264,6 +1328,7 @@ mod tests {
             Ok(Command::Package(PackageOptions {
                 command: "sync",
                 arguments: vec![],
+                global: false,
             }))
         );
     }
@@ -1275,6 +1340,19 @@ mod tests {
             Ok(Command::Package(PackageOptions {
                 command: "publish",
                 arguments: vec!["--dry-run".to_string()],
+                global: false,
+            }))
+        );
+    }
+
+    #[test]
+    fn test_parse_add_accepts_global_short_flag() {
+        assert_eq!(
+            command(&["add", "-g", "requests"]),
+            Ok(Command::Package(PackageOptions {
+                command: "add",
+                arguments: vec!["requests".to_string()],
+                global: true,
             }))
         );
     }

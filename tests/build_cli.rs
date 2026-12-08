@@ -91,6 +91,28 @@ fn test_build_cpython_launcher_forwards_arguments() {
 }
 
 #[test]
+fn test_build_cpython_launcher_runs_def_main_once() {
+    let directory = project("launcher-def-main");
+    std::fs::write(
+        directory.join("main.py"),
+        "import sys\n\ndef main():\n    print(sys.argv[1])\n",
+    )
+    .unwrap();
+    let output = run(&directory, &["build", "main.py"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let output = Command::new(binary(&directory))
+        .arg("hello")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "hello");
+}
+
+#[test]
 fn test_build_cpython_launcher_does_not_write_pycache_next_to_imports() {
     let directory = project("launcher-pycache");
     std::fs::write(directory.join("helper.py"), "value = 41\n").unwrap();

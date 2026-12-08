@@ -72,6 +72,11 @@ impl Bridge {
         let absolute =
             std::path::absolute(path).map_err(|error| format!("{}: {error}", path.display()))?;
         let filename = absolute.to_string_lossy().into_owned();
+        if std::fs::read_to_string(&absolute)
+            .is_ok_and(|source| crate::python_main::defines_main(&source))
+        {
+            return run_source_main_locked(py, &absolute, path, arguments, &filename);
+        }
         let c_filename = CString::new(filename.as_bytes())
             .map_err(|_| format!("{}: the path contains a null byte", path.display()))?;
         let file = unsafe { libc::fopen(c_filename.as_ptr(), c"r".as_ptr()) };
@@ -201,6 +206,47 @@ impl Bridge {
             Ok((code, out, err))
         })
     }
+}
+
+fn run_source_main_locked(
+    py: Python<'_>,
+    file: &Path,
+    argv0: &Path,
+    arguments: &[String],
+    filename: &str,
+) -> Result<i32, String> {
+    let module = match prepare_main(py, file, argv0, arguments) {
+        Ok(module) => module,
+        Err(error) => return Err(py_error(error)),
+    };
+    let sys = py.import("sys").map_err(py_error)?;
+    let mut runner_arguments = Vec::with_capacity(arguments.len() + 1);
+    runner_arguments.push(filename.to_string());
+    runner_arguments.extend(arguments.iter().cloned());
+    set_argv(&sys, "-c", &runner_arguments).map_err(py_error)?;
+    let runner = CString::new(crate::python_main::CPYTHON_RUNNER)
+        .map_err(|_| "cannot build CPython main runner".to_string())?;
+    let globals = module.dict();
+    let result = unsafe {
+        pyo3::ffi::PyRun_StringFlags(
+            runner.as_ptr(),
+            pyo3::ffi::Py_file_input,
+            globals.as_ptr(),
+            globals.as_ptr(),
+            std::ptr::null_mut(),
+        )
+    };
+    if result.is_null() {
+        let error = PyErr::take(py);
+        flush(py);
+        return match error {
+            Some(error) => exit_code(py, error),
+            None => Ok(1),
+        };
+    }
+    flush(py);
+    unsafe { pyo3::ffi::Py_DECREF(result) };
+    Ok(0)
 }
 
 fn lock() -> MutexGuard<'static, ()> {
@@ -537,6 +583,25 @@ mod tests {
             (code, observed.as_str()),
             (0, std::process::id().to_string().as_str())
         );
+    }
+
+    #[test]
+    fn test_run_source_def_main_is_called_without_duplicate() {
+        let workspace = Workspace::new("def-main");
+        let path = workspace.write(
+            "main.py",
+            "import sys\n\ndef main():\n    print(sys.argv[1])\n",
+        );
+        let (code, stdout, stderr) = run(&bridge(), &path, &["hello"]);
+        assert_eq!((code, stdout.as_str(), stderr.as_str()), (0, "hello\n", ""));
+    }
+
+    #[test]
+    fn test_run_source_def_main_is_called_only_once_when_already_called() {
+        let workspace = Workspace::new("def-main-called");
+        let path = workspace.write("main.py", "def main():\n    print(\"hello\")\n\nmain()\n");
+        let (code, stdout, _) = run(&bridge(), &path, &[]);
+        assert_eq!((code, stdout.as_str()), (0, "hello\n"));
     }
 
     #[test]

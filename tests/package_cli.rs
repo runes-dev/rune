@@ -65,6 +65,39 @@ fn test_add_delegates_to_uv() {
 }
 
 #[test]
+fn test_add_creates_at_rune_and_installs_without_an_active_virtual_environment() {
+    let directory = project("add-creates-at-rune");
+    let uv = passing_uv(&directory);
+    let output = run(&directory, &uv, &["add", "requests"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(directory.join("@rune").join("pyvenv.cfg").is_file());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("UV add requests"), "stdout: {stdout}");
+    let env_line = stdout.lines().find(|l| l.starts_with("UV_ENV=")).unwrap();
+    let value = env_line.trim_start_matches("UV_ENV=");
+    let expected = directory.join("@rune").to_string_lossy().into_owned();
+    assert!(
+        value == "@rune" || value == expected || value.ends_with("@rune"),
+        "UV_ENV={value}"
+    );
+}
+
+#[test]
+fn test_add_global_does_not_create_or_use_at_rune() {
+    let directory = project("add-global");
+    let uv = passing_uv(&directory);
+    let output = run(&directory, &uv, &["add", "-g", "requests"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(!directory.join("@rune").exists());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("UV pip install --system requests"),
+        "stdout: {stdout}"
+    );
+    assert!(!stdout.contains("UV add requests"), "stdout: {stdout}");
+}
+
+#[test]
 fn test_add_dev_translates_to_group_dev() {
     let directory = project("add-dev");
     let uv = passing_uv(&directory);

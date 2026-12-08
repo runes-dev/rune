@@ -21,6 +21,19 @@ pub fn find_root(start: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+pub fn python_executable(root: &Path) -> Option<PathBuf> {
+    let environment = environment_dir(root);
+    let candidates = if cfg!(windows) {
+        vec![environment.join("Scripts").join("python.exe")]
+    } else {
+        vec![
+            environment.join("bin").join("python3"),
+            environment.join("bin").join("python"),
+        ]
+    };
+    candidates.into_iter().find(|candidate| candidate.is_file())
+}
+
 pub fn venv_args(root: &Path) -> Vec<String> {
     vec![
         "-m".to_string(),

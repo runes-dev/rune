@@ -1,11 +1,12 @@
 # How do I manage packages with rune?
 
-`rune add`, `rune remove`, `rune sync`, `rune lock` and `rune publish` delegate to uv with the same arguments. rune uses an installed `uv` binary and never installs or downloads a package by itself. `rune search <query>` looks up a package name on PyPI through the standard library of the active interpreter.
+`rune add`, `rune remove`, `rune sync`, `rune lock` and `rune publish` delegate to uv. `rune add` creates `@rune`, `rune add -g` uses an explicit system install, and otherwise rune uses an installed `uv` binary and does not reimplement a Python resolver itself. `rune search <query>` looks up a package name on PyPI through the standard library of the active interpreter.
 
 ```bash
 rune add requests
 rune add --dev pytest
 rune add --group build cffi
+rune add -g requests
 rune remove requests
 rune sync
 rune publish --dry-run
@@ -16,7 +17,11 @@ rune lock --check
 
 `rune add --dev pytest` passes `--group dev` to uv and writes to `[dependency-groups].dev`. `rune add --group build cffi` passes the named group. Without a flag, `rune add` writes to `[project].dependencies`.
 
-`RUNE_UV` overrides the uv binary, for example the uv of an activated `@rune` environment. uv runs with `UV_PROJECT_ENVIRONMENT=@rune` unless that variable is already set; see [the @rune environment](venv.md). uv output goes straight to stdout and stderr. rune exits non-zero when uv fails or cannot be started.
+`rune add` never falls back to a system or global environment. If the nearest project has no `@rune/pyvenv.cfg`, rune creates `@rune`, then runs `uv add`. uv receives `UV_PROJECT_ENVIRONMENT` pointing at the project local `@rune`, whether or not another virtual environment is active. `@rune` is created when it does not exist. Packages installed are third-party packages; the Python standard library comes from CPython and rune itself needs no package. No separate `rune venv` step is needed first.
+
+`rune add -g <package>` (alias `--global`) is the explicit global form. It runs `uv pip install --system`, does not create or use `@rune`, and does not change project dependencies.
+
+`RUNE_UV` overrides the uv binary, for example the uv of an activated `@rune` environment. For `rune add`, rune sets `UV_PROJECT_ENVIRONMENT` to project local `@rune`. For other package commands, an already set `UV_PROJECT_ENVIRONMENT` wins; otherwise it is `@rune`. `rune add -g` does not set it. See [the @rune environment](venv.md). uv output goes straight to stdout and stderr. rune exits non-zero when uv fails or cannot be started.
 
 `rune search` prints one plain line with the package name, its latest version and its summary. It does not change the project or its environment. `RUNE_PYTHON` selects the interpreter used for the lookup. For offline tests, `RUNE_SEARCH_JSON` points to a local PyPI JSON fixture instead of calling the network.
 

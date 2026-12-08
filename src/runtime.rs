@@ -8,6 +8,7 @@ pub const VERSION_SCRIPT: &str =
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
     Override,
+    Project,
     Embedded,
     Host,
 }
@@ -59,8 +60,9 @@ fn runtime_executable(root: &Path) -> Option<PathBuf> {
 }
 
 pub fn resolve() -> Result<Runtime, String> {
-    resolve_from(
+    resolve_from_project(
         std::env::var("RUNE_PYTHON").ok(),
+        project_python(),
         embedded_runtime(),
         Path::new(host_python()),
     )
@@ -71,13 +73,31 @@ pub fn resolve_from(
     embedded: Option<PathBuf>,
     host: &Path,
 ) -> Result<Runtime, String> {
+    resolve_from_project(override_value, None, embedded, host)
+}
+
+pub fn resolve_from_project(
+    override_value: Option<String>,
+    project: Option<PathBuf>,
+    embedded: Option<PathBuf>,
+    host: &Path,
+) -> Result<Runtime, String> {
     if let Some(value) = override_value.filter(|value| !value.trim().is_empty()) {
         return runtime(PathBuf::from(value), Origin::Override);
+    }
+    if let Some(path) = project {
+        return runtime(path, Origin::Project);
     }
     if let Some(path) = embedded {
         return runtime(path, Origin::Embedded);
     }
     runtime(host.to_path_buf(), Origin::Host)
+}
+
+fn project_python() -> Option<PathBuf> {
+    let directory = std::env::current_dir().ok()?;
+    let root = crate::venv::find_root(&directory)?;
+    crate::venv::python_executable(&root)
 }
 
 fn runtime(path: PathBuf, origin: Origin) -> Result<Runtime, String> {
@@ -208,6 +228,35 @@ mod tests {
         .unwrap();
         assert_eq!(runtime.origin, Origin::Override);
         assert_eq!(runtime.version, "3.11.9");
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn test_resolve_prefers_at_rune_over_embedded() {
+        let directory = temporary_dir("at-rune");
+        let project = stub(&directory, "at-rune-python", "3.12.8");
+        let embedded = stub(&directory, "embedded-python", "3.12.7");
+        let host = stub(&directory, "host-python", "3.13.0");
+        let runtime = resolve_from_project(None, Some(project), Some(embedded), &host).unwrap();
+        assert_eq!(runtime.origin, Origin::Project);
+        assert_eq!(runtime.version, "3.12.8");
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn test_resolve_prefers_override_over_at_rune() {
+        let directory = temporary_dir("at-rune-override");
+        let override_path = stub(&directory, "override-python", "3.11.9");
+        let project = stub(&directory, "at-rune-python", "3.12.8");
+        let host = stub(&directory, "host-python", "3.13.0");
+        let runtime = resolve_from_project(
+            Some(override_path.to_string_lossy().into_owned()),
+            Some(project),
+            None,
+            &host,
+        )
+        .unwrap();
+        assert_eq!(runtime.origin, Origin::Override);
         let _ = std::fs::remove_dir_all(&directory);
     }
 
