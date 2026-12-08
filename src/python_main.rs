@@ -92,6 +92,9 @@ raise SystemExit(0 if any(is_main_definition(node) for node in tree.body) else 1
 "#;
 
 pub fn defines_main(source: &str) -> bool {
+    if !source.contains("def") {
+        return false;
+    }
     let Ok(runtime) = crate::runtime::resolve() else {
         return false;
     };
