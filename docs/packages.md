@@ -51,6 +51,6 @@ When `pyproject.toml` declares `[tool.rune.capabilities]` with an empty `net` li
 
 ## Migrate from rune.toml
 
-A legacy `rune.toml` is never imported. `rune init`, `rune lock` and the package commands stop with a message that points to `[tool.rune]` in `pyproject.toml`.
+A legacy `rune.toml` is never imported. Every project command stops with a one line message that points to `[tool.rune]` in `pyproject.toml`: `rune init`, `rune run`, `rune build`, `rune serve`, `rune task`, `rune test`, `rune check`, `rune format`, `rune lock`, `rune add`, `rune remove`, `rune sync`, `rune publish` and `rune venv`. `rune python` and `rune search` do not read the project manifest and keep working.
 
 The commands use standard Python wheels and the `uv.lock` file of the project. Replacing uv behind the same command names comes later, after compatibility and speed budgets pass. See [Issue #7](https://github.com/runes-dev/rune/issues/7).

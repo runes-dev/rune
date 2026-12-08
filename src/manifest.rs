@@ -150,6 +150,15 @@ pub fn load_scripts(path: &Path) -> Result<BTreeMap<String, String>, String> {
     parse_scripts(&text)
 }
 
+pub fn reject_legacy_manifest(directory: &Path) -> Result<(), String> {
+    if directory.join("rune.toml").exists() {
+        return Err(
+            "legacy rune.toml is not supported; use [tool.rune] in pyproject.toml".to_string(),
+        );
+    }
+    Ok(())
+}
+
 pub fn find_project_manifest(start: &Path) -> Option<PathBuf> {
     let mut directory = start.to_path_buf();
     loop {
@@ -333,6 +342,29 @@ broken = 7
         let path = std::env::temp_dir().join("rune-missing-scripts.toml");
         let _ = std::fs::remove_file(&path);
         assert!(load_scripts(&path).unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_reject_legacy_manifest_detects_the_file() {
+        let directory =
+            std::env::temp_dir().join(format!("rune-legacy-manifest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("rune.toml"), "").unwrap();
+        let error = reject_legacy_manifest(&directory).unwrap_err();
+        assert!(error.contains("[tool.rune]"));
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn test_reject_legacy_manifest_allows_a_modern_project() {
+        let directory =
+            std::env::temp_dir().join(format!("rune-modern-manifest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("pyproject.toml"), "[project]\n").unwrap();
+        assert!(reject_legacy_manifest(&directory).is_ok());
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]
