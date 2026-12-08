@@ -49,6 +49,8 @@ Each `[[package]]` entry records a resolved package and tags it `runtime`, `dev`
 
 When `pyproject.toml` declares `[tool.rune.capabilities]` with an empty `net` list, `rune sync --dev`, `rune add --dev`, `rune add --group dev` and `rune add --group test` fail before uv runs. Fetching a dev package needs network access at sync time only. A production build expects the cache to be populated and does not need `net`.
 
+`rune build` is the production path and reads the `kind` of each lock entry. A source outside the compiled subset that imports a `dev` package stops with a named `R0501` error and no binary is written. Runtime and build packages stay available. Without a lock, rune reads the manifest groups directly. See [docs/build.md](build.md) and [docs/check.md](check.md).
+
 ## Migrate from rune.toml
 
 A legacy `rune.toml` is never imported. Every project command stops with a one line message that points to `[tool.rune]` in `pyproject.toml`: `rune init`, `rune run`, `rune build`, `rune serve`, `rune task`, `rune test`, `rune check`, `rune format`, `rune lock`, `rune add`, `rune remove`, `rune sync`, `rune publish` and `rune venv`. `rune python` and `rune search` do not read the project manifest and keep working.
