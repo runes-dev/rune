@@ -55,10 +55,10 @@ No performance improvement is claimed; this run verifies parity after a correctn
 
 | Workload | Cold compile wall | Cache hit wall | Rune/fallback wall | CPython wall | `rustc -O` wall | Bridge | Parity |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| fib.py | 0.12 s | 0.05 s | 28.76 s | 1.31 s | 0.02 s | n/a | ok |
-| plain.py | n/a | n/a | 0.01 s | 0.01 s | 0.01 s | n/a | ok |
-| http-loopback.py | n/a | n/a | 0.07 s | 0.05 s | n/a | n/a | ok |
-| stream-scan.py | n/a | n/a | 0.57 s | 0.57 s | n/a | n/a | ok |
+| fib.py | 0.10 s | 0.04 s | 27.26 s | 1.31 s | 0.03 s | n/a | ok |
+| plain.py | n/a | n/a | 0.01 s | 0.01 s | n/a | n/a | ok |
+| http-loopback.py | n/a | n/a | 0.10 s | 0.05 s | n/a | n/a | ok |
+| stream-scan.py | n/a | n/a | 0.60 s | 0.58 s | n/a | n/a | ok |
 
 Command: `./benchmarks/run.sh`. The `n/a` fields match the script output. The `fib.py` `Rune/fallback wall` column is `fallback wall`, and `CPython wall`, `rustc -O`, cache columns are shown when printed. Bridge is `n/a` because `RUNE_BRIDGE` is not set, tracked in #98.
 
