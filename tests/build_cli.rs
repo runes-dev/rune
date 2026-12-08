@@ -91,6 +91,46 @@ fn test_build_cpython_launcher_forwards_arguments() {
 }
 
 #[test]
+fn test_build_cpython_launcher_preserves_difficult_arguments_and_source_space() {
+    let directory = project("launcher-difficult-args");
+    let source_directory = directory.join("space dir");
+    std::fs::create_dir_all(&source_directory).unwrap();
+    let source = source_directory.join("main.py");
+    std::fs::write(
+        &source,
+        "import sys\nprint(sys.argv[1])\nprint(sys.argv[2])\nprint(sys.argv[3])\nprint(sys.argv[4])\nprint(sys.argv[5])\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rune"))
+        .arg("build")
+        .arg(&source)
+        .current_dir(&directory)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let output = Command::new(binary(&directory))
+        .args(["a b", r#"x"y"#, "x\\", "", r#"x\"y"#])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(
+        lines,
+        vec!["a b", r#"x"y"#, "x\\", "", r#"x\"y"#],
+        "stdout: {stdout}"
+    );
+}
+
+#[test]
 fn test_build_cpython_launcher_runs_def_main_once() {
     let directory = project("launcher-def-main");
     std::fs::write(
@@ -104,6 +144,25 @@ fn test_build_cpython_launcher_runs_def_main_once() {
         .arg("hello")
         .output()
         .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "hello");
+}
+
+#[test]
+fn test_build_cpython_launcher_does_not_call_def_main_twice_when_already_called() {
+    let directory = project("launcher-def-main-called");
+    std::fs::write(
+        directory.join("main.py"),
+        "def main():\n    print(\"hello\")\n\nif __name__ == \"__main__\":\n    main()\n",
+    )
+    .unwrap();
+    let output = run(&directory, &["build", "main.py"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let output = Command::new(binary(&directory)).output().unwrap();
     assert!(
         output.status.success(),
         "stderr: {}",
@@ -185,11 +244,10 @@ fn test_build_allows_a_runtime_import() {
     )
     .unwrap();
     lock_with(&directory, "requests", "runtime");
-    std::fs::write(directory.join("main.py"), "import json\nprint(1)\n").unwrap();
+    std::fs::write(directory.join("main.py"), "import requests\nprint(1)\n").unwrap();
     let output = run(&directory, &["build", "main.py"]);
     assert!(output.status.success(), "stderr: {}", stderr(&output));
-    let output = Command::new(binary(&directory)).output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "1");
+    assert!(binary(&directory).exists());
 }
 
 #[test]

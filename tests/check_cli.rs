@@ -137,6 +137,57 @@ fn test_check_strict_fails_on_a_dev_only_import() {
 }
 
 #[test]
+fn test_check_maps_distribution_names_to_installed_modules() {
+    let directory = project("dev-module-mapping");
+    std::fs::write(
+        directory.join("pyproject.toml"),
+        "[project]\nname = \"demo\"\n\n[dependency-groups]\ndev = [\"python-dateutil\"]\n",
+    )
+    .unwrap();
+    rune::venv::create(&directory).unwrap();
+    let python = rune::venv::python_executable(&directory).unwrap();
+    let output = Command::new(python)
+        .args([
+            "-c",
+            "import sysconfig; print(sysconfig.get_paths()['purelib'])",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let purelib = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    let module = purelib.join("dateutil");
+    std::fs::create_dir_all(&module).unwrap();
+    std::fs::write(module.join("__init__.py"), "").unwrap();
+    let dist_info = purelib.join("python_dateutil-1.0.dist-info");
+    std::fs::create_dir_all(&dist_info).unwrap();
+    std::fs::write(
+        dist_info.join("METADATA"),
+        "Metadata-Version: 2.1\nName: python-dateutil\nVersion: 1.0\n",
+    )
+    .unwrap();
+    std::fs::write(dist_info.join("RECORD"), "dateutil/__init__.py,,\n").unwrap();
+    std::fs::write(dist_info.join("top_level.txt"), "dateutil\n").unwrap();
+    source(
+        &directory,
+        "main.py",
+        "from dateutil import parser\nprint(1)\n",
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_rune"))
+        .arg("check")
+        .arg("--strict")
+        .arg("main.py")
+        .current_dir(&directory)
+        .env_remove("RUNE_PYTHON")
+        .env_remove("PYTHONHOME")
+        .output()
+        .unwrap();
+    let stdout = stdout(&output);
+    assert!(!output.status.success(), "stdout: {stdout}");
+    assert!(stdout.contains("R0501"), "stdout: {stdout}");
+    assert!(stdout.contains("dateutil"), "stdout: {stdout}");
+}
+
+#[test]
 fn test_check_accepts_a_runtime_import() {
     let directory = project("runtime-import");
     lock_with(&directory, "requests", "runtime");
