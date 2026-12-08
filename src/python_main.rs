@@ -24,29 +24,50 @@ def no_arguments(node):
 def is_main_definition(node):
     return isinstance(node, ast.FunctionDef) and node.name == "main" and no_arguments(node)
 
+def used_names(tree):
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            names.add(node.id)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            names.update(node.names)
+    return names
+
+def fresh_name(tree, base):
+    names = used_names(tree)
+    name = base
+    suffix = 1
+    while name in names:
+        name = f"{base}_{suffix}"
+        suffix += 1
+    return name
+
 main_nodes = [node for node in tree.body if is_main_definition(node)]
 if not main_nodes:
     runpy.run_path(filename, run_name="__main__")
 else:
     main_node = main_nodes[0]
-    main_node.name = "_rune_original_main"
-    called_init = ast.parse("_rune_main_called = False").body[0]
+    called_name = fresh_name(tree, "_rune_main_called")
+    original_name = fresh_name(tree, "_rune_original_main")
+    main_node.name = original_name
     wrapper = ast.parse(
-        "def main():\n"
-        "    global _rune_main_called\n"
-        "    _rune_main_called = True\n"
-        "    return _rune_original_main()\n"
+        f"def main():\n"
+        f"    global {called_name}\n"
+        f"    {called_name} = True\n"
+        f"    return {original_name}()\n"
     ).body[0]
-    tree.body.insert(0, called_init)
     main_index = next(index for index, node in enumerate(tree.body) if node is main_node)
     tree.body.insert(main_index + 1, wrapper)
-    tree.body.append(ast.parse("if not _rune_main_called:\n    main()").body[0])
+    tree.body.append(ast.parse(f"if not {called_name}:\n    main()").body[0])
     directory = os.path.dirname(filename)
     if sys.path:
         sys.path[0] = directory
     else:
         sys.path.insert(0, directory)
     globals_dict = {
+        "__doc__": None,
         "__name__": "__main__",
         "__file__": filename,
         "__cached__": None,
@@ -54,6 +75,7 @@ else:
         "__loader__": importlib.machinery.SourceFileLoader("__main__", filename),
         "__spec__": None,
     }
+    globals_dict[called_name] = False
     exec(compile(ast.fix_missing_locations(tree), filename, "exec"), globals_dict)
 "#;
 

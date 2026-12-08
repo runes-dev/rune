@@ -597,6 +597,17 @@ mod tests {
     }
 
     #[test]
+    fn test_run_source_def_main_with_leading_future_import() {
+        let workspace = Workspace::new("def-main-leading-future");
+        let path = workspace.write(
+            "main.py",
+            "from __future__ import annotations\n\ndef main():\n    print(\"hello\")\n",
+        );
+        let (code, stdout, stderr) = run(&bridge(), &path, &[]);
+        assert_eq!((code, stdout.as_str(), stderr.as_str()), (0, "hello\n", ""));
+    }
+
+    #[test]
     fn test_run_source_def_main_is_called_only_once_when_already_called() {
         let workspace = Workspace::new("def-main-called");
         let path = workspace.write("main.py", "def main():\n    print(\"hello\")\n\nmain()\n");

@@ -153,6 +153,25 @@ fn test_build_cpython_launcher_runs_def_main_once() {
 }
 
 #[test]
+fn test_build_cpython_launcher_runs_def_main_with_docstring_and_future() {
+    let directory = project("launcher-def-main-docstring-future");
+    std::fs::write(
+        directory.join("main.py"),
+        "\"\"\"Module docstring.\"\"\"\n\nfrom __future__ import annotations\n\ndef main():\n    print(__doc__ == \"Module docstring.\")\n\nif __name__ == \"__main__\":\n    main()\n",
+    )
+    .unwrap();
+    let output = run(&directory, &["build", "main.py"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let output = Command::new(binary(&directory)).output().unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "True");
+}
+
+#[test]
 fn test_build_cpython_launcher_does_not_call_def_main_twice_when_already_called() {
     let directory = project("launcher-def-main-called");
     std::fs::write(

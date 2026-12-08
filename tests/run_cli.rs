@@ -209,6 +209,117 @@ fn test_run_calls_def_main_only_once_when_already_called() {
 }
 
 #[test]
+fn test_run_def_main_with_leading_future_import() {
+    let _guard = execution_lock().lock().unwrap();
+    let output = run_source(
+        "def-main-leading-future",
+        "from __future__ import annotations\n\ndef main():\n    print(\"hello\")\n",
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "hello");
+}
+
+#[test]
+fn test_run_def_main_preserves_module_docstring() {
+    let _guard = execution_lock().lock().unwrap();
+    let output = run_source(
+        "def-main-docstring",
+        "\"\"\"Module docstring.\"\"\"\n\ndef main():\n    print(__doc__ == \"Module docstring.\")\n",
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "True");
+}
+
+#[test]
+fn test_run_def_main_without_docstring_sets_docstring_to_none() {
+    let _guard = execution_lock().lock().unwrap();
+    let output = run_source(
+        "def-main-no-docstring",
+        "def main():\n    print(__doc__ is None)\n",
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "True");
+}
+
+#[test]
+fn test_run_def_main_with_docstring_and_future_calls_conditional_main_once() {
+    let _guard = execution_lock().lock().unwrap();
+    let output = run_source(
+        "def-main-docstring-future-called",
+        "\"\"\"Module docstring.\"\"\"\n\nfrom __future__ import annotations\n\ndef main():\n    print(\"hello\")\n\nif __name__ == \"__main__\":\n    main()\n",
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "hello");
+}
+
+#[test]
+fn test_run_def_main_conditional_call_did_not_run_with_docstring_and_future() {
+    let _guard = execution_lock().lock().unwrap();
+    let output = run_source(
+        "def-main-docstring-future-not-called",
+        "\"\"\"Module docstring.\"\"\"\n\nfrom __future__ import annotations\n\ndef main():\n    print(\"hello\")\n\nif False:\n    main()\n",
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "hello");
+}
+
+#[test]
+fn test_run_def_main_with_existing_rune_main_called() {
+    let _guard = execution_lock().lock().unwrap();
+    let output = run_source(
+        "def-main-existing-called",
+        "_rune_main_called = True\n\ndef main():\n    print(\"main called\")\n",
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "main called"
+    );
+}
+
+#[test]
+fn test_run_def_main_with_existing_rune_original_main() {
+    let _guard = execution_lock().lock().unwrap();
+    let output = run_source(
+        "def-main-existing-original",
+        "def _rune_original_main():\n    print(\"original helper\")\n\ndef main():\n    print(\"main called\")\n\n_rune_original_main()\nmain()\n",
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "original helper\nmain called"
+    );
+}
+
+#[test]
 fn test_run_def_main_preserves_loader_and_module_fields() {
     let _guard = execution_lock().lock().unwrap();
     let directory = project("def-main-loader");
