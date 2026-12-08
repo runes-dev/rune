@@ -2,10 +2,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command as ProcessCommand;
 
 const SCRIPT: &str = r#"import ast, sys
-strict = sys.argv[1] == "1"
+mode = sys.argv[1]
+strict = sys.argv[2] == "1"
+dev = {name for name in sys.argv[3].split(",") if name}
 problems = 0
 syntax = 0
-for path in sys.argv[2:]:
+for path in sys.argv[4:]:
     try:
         with open(path, encoding="utf-8") as handle:
             tree = ast.parse(handle.read(), path)
@@ -16,20 +18,33 @@ for path in sys.argv[2:]:
         syntax += 1
         continue
     for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef) and node.returns is None:
+        if mode == "all" and isinstance(node, ast.FunctionDef) and node.returns is None:
             print(f"{path}:{node.lineno}: R0101: missing return type on {node.name}, add a return annotation")
             problems += 1
-        if isinstance(node, (ast.Import, ast.ImportFrom)) and node.col_offset:
+        if mode == "all" and isinstance(node, (ast.Import, ast.ImportFrom)) and node.col_offset:
             print(f"{path}:{node.lineno}: R0401: dynamic import blocks native compilation, move it to module scope")
             problems += 1
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                top = alias.name.split(".")[0]
+                if top in dev:
+                    print(f"{path}:{node.lineno}: R0501: dev-only package {top} is not available in a production build")
+                    problems += 1
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            top = node.module.split(".")[0]
+            if top in dev:
+                print(f"{path}:{node.lineno}: R0501: dev-only package {top} is not available in a production build")
+                problems += 1
 sys.exit(1 if syntax or (strict and problems) else 0)
 "#;
 
-pub fn arguments(strict: bool, paths: &[PathBuf]) -> Vec<String> {
+pub fn arguments(mode: &str, strict: bool, dev: &str, paths: &[PathBuf]) -> Vec<String> {
     let mut arguments = vec![
         "-c".to_string(),
         SCRIPT.to_string(),
+        mode.to_string(),
         if strict { "1" } else { "0" }.to_string(),
+        dev.to_string(),
     ];
     arguments.extend(paths.iter().map(|path| path.to_string_lossy().into_owned()));
     arguments
@@ -66,6 +81,68 @@ fn collect(directory: &Path, files: &mut Vec<PathBuf>) {
     }
 }
 
+fn import_name(package: &str) -> String {
+    package
+        .to_ascii_lowercase()
+        .chars()
+        .map(|character| {
+            if character == '-' || character == '.' {
+                '_'
+            } else {
+                character
+            }
+        })
+        .collect()
+}
+
+fn dev_import_names() -> Result<Vec<String>, String> {
+    let directory = std::env::current_dir().map_err(|error| error.to_string())?;
+    let Some(manifest_path) = crate::manifest::find_project_manifest(&directory) else {
+        return Ok(Vec::new());
+    };
+    let root = manifest_path.parent().unwrap_or(&directory);
+    let lock_path = root.join("rune.lock");
+    let names = if lock_path.exists() {
+        let lock = std::fs::read_to_string(&lock_path).map_err(|error| error.to_string())?;
+        crate::lock_command::dev_packages(&lock)?
+    } else {
+        let text = std::fs::read_to_string(&manifest_path).map_err(|error| error.to_string())?;
+        crate::lock_command::dev_roots(&text)
+    };
+    let mut imports: Vec<String> = names.iter().map(|name| import_name(name)).collect();
+    imports.sort();
+    imports.dedup();
+    Ok(imports)
+}
+
+pub fn dev_imports(path: &Path) -> Result<Vec<String>, String> {
+    let dev = dev_import_names()?.join(",");
+    if dev.is_empty() {
+        return Ok(Vec::new());
+    }
+    let interpreter = crate::runtime::interpreter()?;
+    let output = ProcessCommand::new(interpreter)
+        .args(arguments("dev", true, &dev, &[path.to_path_buf()]))
+        .output()
+        .map_err(|error| error.to_string())?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<String> = stdout
+        .lines()
+        .filter(|line| line.contains(": R0501: "))
+        .map(|line| line.to_string())
+        .collect();
+    if !lines.is_empty() || output.status.success() || stdout.contains(": S0001: ") {
+        return Ok(lines);
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let message = format!("{stdout}{stderr}");
+    let message = message.trim();
+    if message.is_empty() {
+        return Err("cannot check imports".to_string());
+    }
+    Err(message.to_string())
+}
+
 pub fn run(strict: bool, paths: &[PathBuf]) -> Result<(), String> {
     let paths = if paths.is_empty() {
         vec![PathBuf::from(".")]
@@ -73,9 +150,10 @@ pub fn run(strict: bool, paths: &[PathBuf]) -> Result<(), String> {
         paths.to_vec()
     };
     let files = python_files(&paths);
+    let dev = dev_import_names()?.join(",");
     let interpreter = crate::runtime::interpreter()?;
     let status = ProcessCommand::new(interpreter)
-        .args(arguments(strict, &files))
+        .args(arguments("all", strict, &dev, &files))
         .status()
         .map_err(|error| error.to_string())?;
     if status.success() {
@@ -99,18 +177,31 @@ mod tests {
     }
 
     #[test]
-    fn test_arguments_pass_the_script_and_strict_flag() {
-        let arguments = arguments(true, &[PathBuf::from("a.py")]);
+    fn test_arguments_pass_the_mode_strict_flag_and_dev_packages() {
+        let arguments = arguments("all", true, "pytest", &[PathBuf::from("a.py")]);
         assert_eq!(arguments[0], "-c");
         assert!(arguments[1].contains("R0101"));
-        assert_eq!(arguments[2], "1");
-        assert_eq!(arguments[3], "a.py");
+        assert!(arguments[1].contains("R0501"));
+        assert_eq!(arguments[2], "all");
+        assert_eq!(arguments[3], "1");
+        assert_eq!(arguments[4], "pytest");
+        assert_eq!(arguments[5], "a.py");
     }
 
     #[test]
     fn test_arguments_disable_strict_by_default() {
-        let arguments = arguments(false, &[]);
-        assert_eq!(arguments[2], "0");
+        let arguments = arguments("dev", false, "", &[]);
+        assert_eq!(arguments[2], "dev");
+        assert_eq!(arguments[3], "0");
+        assert_eq!(arguments[4], "");
+    }
+
+    #[test]
+    fn test_import_name_normalizes_distribution_names() {
+        assert_eq!(import_name("pytest"), "pytest");
+        assert_eq!(import_name("python-dateutil"), "python_dateutil");
+        assert_eq!(import_name("zope.interface"), "zope_interface");
+        assert_eq!(import_name("Ruff"), "ruff");
     }
 
     #[test]

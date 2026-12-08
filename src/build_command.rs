@@ -10,6 +10,13 @@ pub fn output_path(source: &Path, directory: &Path) -> PathBuf {
 pub fn run(source: &Path) -> Result<(), String> {
     let text = std::fs::read_to_string(source)
         .map_err(|error| format!("rune build: {}: {error}", source.display()))?;
+    if crate::parser::parse(&text).is_err() {
+        let imports = crate::check_command::dev_imports(source)
+            .map_err(|error| format!("rune build: {error}"))?;
+        if !imports.is_empty() {
+            return Err(format!("rune build: {}", imports.join("\n")));
+        }
+    }
     let runtime_version = crate::runtime::cache_version();
     let build = crate::cache::build(
         &text,

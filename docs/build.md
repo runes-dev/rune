@@ -15,4 +15,8 @@ A source outside the compiled subset still produces an executable, but it is a *
 
 `rune build` can therefore accept a source it cannot accelerate, but it does not mean every source is compiled natively. Use `rune main.py` to run source through the CPython fallback without building a launcher.
 
+`rune build` is the production path, so it has no separate `--prod` flag. Before writing a binary, it checks the imports of a source outside the compiled subset. An import of a package classified `dev` in `rune.lock`, or declared in a non `build` `[dependency-groups]` entry when no lock exists, stops the build with a `path:line: R0501: dev-only package <name> is not available in a production build` line. The runtime and build groups stay available. No binary is written. The same rule is reported by `rune check` and fails there under `--strict`.
+
+The distribution name is mapped to an import name by lowercasing it and replacing `-` and `.` with `_`. Packages whose import name differs from their distribution name, such as `python-dateutil` and `dateutil`, are not detected.
+
 `rune build` takes one source path. It accepts no other flag yet. See [the run page](run.md) for the subset and the fallback.

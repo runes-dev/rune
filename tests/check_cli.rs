@@ -103,3 +103,102 @@ fn test_check_accepts_an_explicit_directory() {
     assert!(output.status.success());
     assert!(stdout(&output).contains("R0101"));
 }
+
+fn lock_with(directory: &Path, name: &str, kind: &str) {
+    let text = format!(
+        "version = 1\n\n[[package]]\nname = \"{name}\"\nversion = \"1.0.0\"\nhash = \"sha256:aaa\"\nkind = \"{kind}\"\n"
+    );
+    std::fs::write(directory.join("rune.lock"), text).unwrap();
+    let manifest = directory.join("pyproject.toml");
+    if !manifest.exists() {
+        std::fs::write(manifest, "[project]\nname = \"demo\"\n").unwrap();
+    }
+}
+
+#[test]
+fn test_check_warns_on_a_dev_only_import() {
+    let directory = project("dev-import");
+    lock_with(&directory, "pytest", "dev");
+    source(&directory, "main.py", "import pytest\nprint(1)\n");
+    let output = run(&directory, &[]);
+    assert!(output.status.success());
+    assert!(stdout(&output).contains("main.py:1: R0501"));
+    assert!(stdout(&output).contains("pytest"));
+}
+
+#[test]
+fn test_check_strict_fails_on_a_dev_only_import() {
+    let directory = project("dev-import-strict");
+    lock_with(&directory, "pytest", "dev");
+    source(&directory, "main.py", "import pytest\nprint(1)\n");
+    let output = run(&directory, &["--strict"]);
+    assert!(!output.status.success());
+    assert!(stdout(&output).contains("R0501"));
+}
+
+#[test]
+fn test_check_accepts_a_runtime_import() {
+    let directory = project("runtime-import");
+    lock_with(&directory, "requests", "runtime");
+    source(&directory, "main.py", "import requests\nprint(1)\n");
+    let output = run(&directory, &[]);
+    assert!(output.status.success());
+    assert!(!stdout(&output).contains("R0501"));
+}
+
+#[test]
+fn test_check_warns_on_a_dev_only_from_import() {
+    let directory = project("dev-from-import");
+    lock_with(&directory, "pytest", "dev");
+    source(
+        &directory,
+        "main.py",
+        "from pytest import fixture\nprint(1)\n",
+    );
+    let output = run(&directory, &["--strict"]);
+    assert!(!output.status.success());
+    assert!(stdout(&output).contains("main.py:1: R0501"));
+}
+
+#[test]
+fn test_check_accepts_a_dev_group_package_that_is_runtime_in_the_lock() {
+    let directory = project("runtime-precedence");
+    std::fs::write(
+        directory.join("pyproject.toml"),
+        "[project]\nname = \"demo\"\ndependencies = [\"pytest\"]\n\n[dependency-groups]\ndev = [\"pytest\"]\n",
+    )
+    .unwrap();
+    lock_with(&directory, "pytest", "runtime");
+    source(&directory, "main.py", "import pytest\nprint(1)\n");
+    let output = run(&directory, &["--strict"]);
+    assert!(output.status.success());
+    assert!(!stdout(&output).contains("R0501"));
+}
+
+#[test]
+fn test_check_reads_dev_groups_without_a_lock() {
+    let directory = project("dev-group");
+    std::fs::write(
+        directory.join("pyproject.toml"),
+        "[project]\nname = \"demo\"\n\n[dependency-groups]\ndev = [\"pytest>=8\"]\n",
+    )
+    .unwrap();
+    source(&directory, "main.py", "import pytest\nprint(1)\n");
+    let output = run(&directory, &["--strict"]);
+    assert!(!output.status.success());
+    assert!(stdout(&output).contains("R0501"));
+}
+
+#[test]
+fn test_check_ignores_a_build_only_import() {
+    let directory = project("build-group");
+    std::fs::write(
+        directory.join("pyproject.toml"),
+        "[project]\nname = \"demo\"\n\n[dependency-groups]\nbuild = [\"cffi\"]\n",
+    )
+    .unwrap();
+    source(&directory, "main.py", "import cffi\nprint(1)\n");
+    let output = run(&directory, &["--strict"]);
+    assert!(output.status.success());
+    assert!(!stdout(&output).contains("R0501"));
+}

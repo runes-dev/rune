@@ -218,16 +218,7 @@ fn transitive_closure(
     seen
 }
 
-pub fn entries_from_uv_lock(uv_lock_text: &str, pyproject_text: &str) -> Vec<LockEntry> {
-    let uv_doc: toml_edit::DocumentMut = match uv_lock_text.parse() {
-        Ok(d) => d,
-        Err(_) => return Vec::new(),
-    };
-    let py_doc: toml_edit::DocumentMut = match pyproject_text.parse() {
-        Ok(d) => d,
-        Err(_) => toml_edit::DocumentMut::new(),
-    };
-
+fn project_roots(py_doc: &toml_edit::DocumentMut) -> (Vec<String>, Vec<String>, Vec<String>) {
     let mut runtime: Vec<String> = Vec::new();
     let mut dev: Vec<String> = Vec::new();
     let mut build: Vec<String> = Vec::new();
@@ -264,6 +255,52 @@ pub fn entries_from_uv_lock(uv_lock_text: &str, pyproject_text: &str) -> Vec<Loc
             }
         }
     }
+    (runtime, dev, build)
+}
+
+pub fn dev_roots(pyproject_text: &str) -> Vec<String> {
+    let Ok(document) = pyproject_text.parse::<toml_edit::DocumentMut>() else {
+        return Vec::new();
+    };
+    let (_, mut dev, _) = project_roots(&document);
+    dev.sort();
+    dev.dedup();
+    dev
+}
+
+pub fn dev_packages(lock_text: &str) -> Result<Vec<String>, String> {
+    let document: toml_edit::DocumentMut = lock_text
+        .parse()
+        .map_err(|error: toml_edit::TomlError| error.to_string())?;
+    let mut names = Vec::new();
+    if let Some(packages) = document
+        .get("package")
+        .and_then(|packages| packages.as_array_of_tables())
+    {
+        for package in packages.iter() {
+            if package.get("kind").and_then(|kind| kind.as_str()) == Some("dev") {
+                if let Some(name) = package.get("name").and_then(|name| name.as_str()) {
+                    names.push(name.to_ascii_lowercase());
+                }
+            }
+        }
+    }
+    names.sort();
+    names.dedup();
+    Ok(names)
+}
+
+pub fn entries_from_uv_lock(uv_lock_text: &str, pyproject_text: &str) -> Vec<LockEntry> {
+    let uv_doc: toml_edit::DocumentMut = match uv_lock_text.parse() {
+        Ok(d) => d,
+        Err(_) => return Vec::new(),
+    };
+    let py_doc: toml_edit::DocumentMut = match pyproject_text.parse() {
+        Ok(d) => d,
+        Err(_) => toml_edit::DocumentMut::new(),
+    };
+
+    let (runtime, dev, build) = project_roots(&py_doc);
 
     let mut dep_graph: std::collections::HashMap<String, Vec<String>> =
         std::collections::HashMap::new();
@@ -514,6 +551,23 @@ mod tests {
             .kind
             .as_str();
         assert_eq!(kind, "build");
+    }
+
+    #[test]
+    fn test_dev_roots_expands_groups_and_ignores_build() {
+        let pyproject = "[project]\nname = \"demo\"\n\n[dependency-groups]\ndev = [{ include-group = \"lint\" }, \"pytest>=8\"]\nlint = [\"ruff\"]\nbuild = [\"cffi\"]\n";
+        assert_eq!(dev_roots(pyproject), vec!["pytest", "ruff"]);
+    }
+
+    #[test]
+    fn test_dev_packages_reads_only_dev_entries() {
+        let lock = "version = 1\n\n[[package]]\nname = \"requests\"\nversion = \"2.31.0\"\nkind = \"runtime\"\n\n[[package]]\nname = \"pytest\"\nversion = \"8.0.0\"\nkind = \"dev\"\n\n[[package]]\nname = \"cffi\"\nversion = \"1.17.0\"\nkind = \"build\"\n";
+        assert_eq!(dev_packages(lock).unwrap(), vec!["pytest"]);
+    }
+
+    #[test]
+    fn test_dev_packages_rejects_invalid_toml() {
+        assert!(dev_packages("not toml").is_err());
     }
 
     #[test]

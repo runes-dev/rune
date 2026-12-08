@@ -8,11 +8,16 @@ rune check src tests
 rune check --strict main.py
 ```
 
-Each line has the form `path:line: RULEID: message` with one suggestion. The first slice reports three rules:
+Each line has the form `path:line: RULEID: message` with one suggestion. The first slice reports four rules:
 
 - `S0001`: syntax error. Always an error.
 - `R0101`: missing return type on a function. Suggests adding an annotation.
 - `R0401`: an import inside a function. Suggests moving it to module scope.
+- `R0501`: an import of a package that is only available in development. A production build cannot provide it.
+
+`R0501` reads the nearest `pyproject.toml`. When a `rune.lock` exists next to it, the `dev` entries of the lock are authoritative, including transitive dependencies and the runtime over build over dev precedence. Without a lock, rune reads the `[dependency-groups]` of the manifest; every group except `build` counts as dev. The lock is the better source because it knows transitive packages.
+
+The check maps a distribution name to an import name by lowercasing it and replacing `-` and `.` with `_`, so `pytest` is found. Packages whose import name differs from their distribution name, such as `python-dateutil` and `dateutil`, are not detected. `rune build` uses the same rule and refuses the source before writing a binary.
 
 Warnings do not fail the command. `--strict` makes them fail. Syntax errors always fail. rune never writes a source file during a check.
 

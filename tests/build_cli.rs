@@ -89,3 +89,72 @@ fn test_build_cpython_launcher_forwards_arguments() {
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "hello");
 }
+
+fn lock_with(directory: &Path, name: &str, kind: &str) {
+    let text = format!(
+        "version = 1\n\n[[package]]\nname = \"{name}\"\nversion = \"1.0.0\"\nhash = \"sha256:aaa\"\nkind = \"{kind}\"\n"
+    );
+    std::fs::write(directory.join("rune.lock"), text).unwrap();
+}
+
+#[test]
+fn test_build_rejects_a_dev_only_import() {
+    let directory = project("dev-import");
+    std::fs::write(
+        directory.join("pyproject.toml"),
+        "[project]\nname = \"demo\"\n\n[dependency-groups]\ndev = [\"pytest>=8\"]\n",
+    )
+    .unwrap();
+    std::fs::write(directory.join("main.py"), "import pytest\nprint(1)\n").unwrap();
+    let output = run(&directory, &["build", "main.py"]);
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("R0501"));
+    assert!(!binary(&directory).exists());
+}
+
+#[test]
+fn test_build_rejects_a_dev_only_import_from_the_lock() {
+    let directory = project("dev-lock");
+    std::fs::write(
+        directory.join("pyproject.toml"),
+        "[project]\nname = \"demo\"\n",
+    )
+    .unwrap();
+    lock_with(&directory, "pytest", "dev");
+    std::fs::write(directory.join("main.py"), "import pytest\nprint(1)\n").unwrap();
+    let output = run(&directory, &["build", "main.py"]);
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("R0501"));
+    assert!(!binary(&directory).exists());
+}
+
+#[test]
+fn test_build_allows_a_runtime_import() {
+    let directory = project("runtime-import");
+    std::fs::write(
+        directory.join("pyproject.toml"),
+        "[project]\nname = \"demo\"\ndependencies = [\"requests\"]\n",
+    )
+    .unwrap();
+    lock_with(&directory, "requests", "runtime");
+    std::fs::write(directory.join("main.py"), "import json\nprint(1)\n").unwrap();
+    let output = run(&directory, &["build", "main.py"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let output = Command::new(binary(&directory)).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "1");
+}
+
+#[test]
+fn test_build_allows_a_dev_group_package_that_is_runtime_in_the_lock() {
+    let directory = project("runtime-precedence");
+    std::fs::write(
+        directory.join("pyproject.toml"),
+        "[project]\nname = \"demo\"\ndependencies = [\"pytest\"]\n\n[dependency-groups]\ndev = [\"pytest\"]\n",
+    )
+    .unwrap();
+    lock_with(&directory, "pytest", "runtime");
+    std::fs::write(directory.join("main.py"), "import pytest\nprint(1)\n").unwrap();
+    let output = run(&directory, &["build", "main.py"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(binary(&directory).exists());
+}
