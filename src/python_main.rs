@@ -1,6 +1,7 @@
 pub const CPYTHON_RUNNER: &str = r#"import ast
 import importlib.machinery
 import os
+import re
 import runpy
 import sys
 
@@ -24,22 +25,10 @@ def no_arguments(node):
 def is_main_definition(node):
     return isinstance(node, ast.FunctionDef) and node.name == "main" and no_arguments(node)
 
-def used_names(tree):
-    names = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Name):
-            names.add(node.id)
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            names.add(node.name)
-        elif isinstance(node, (ast.Global, ast.Nonlocal)):
-            names.update(node.names)
-    return names
-
-def fresh_name(tree, base):
-    names = used_names(tree)
+def fresh_name(source, base):
     name = base
     suffix = 1
-    while name in names:
+    while re.search(rf"\b{re.escape(name)}\b", source):
         name = f"{base}_{suffix}"
         suffix += 1
     return name
@@ -49,8 +38,8 @@ if not main_nodes:
     runpy.run_path(filename, run_name="__main__")
 else:
     main_node = main_nodes[0]
-    called_name = fresh_name(tree, "_rune_main_called")
-    original_name = fresh_name(tree, "_rune_original_main")
+    called_name = fresh_name(source, "_rune_main_called")
+    original_name = fresh_name(source, "_rune_original_main")
     main_node.name = original_name
     wrapper = ast.parse(
         f"def main():\n"
@@ -93,18 +82,59 @@ fn defines_empty_main(line: &str) -> bool {
     let Some(after_close) = after_open.trim_start().strip_prefix(')') else {
         return false;
     };
-    let after_close = after_close.trim_start();
-    if after_close.starts_with(':') {
+    suffix_is_colon(after_close)
+}
+
+fn suffix_is_colon(value: &str) -> bool {
+    let value = value.trim_start();
+    if value.starts_with(':') {
         return true;
     }
-    let Some(return_type) = after_close.strip_prefix("->") else {
+    let Some(return_type) = value.strip_prefix("->") else {
         return false;
     };
     return_type.trim_start().find(':').is_some()
 }
 
+fn def_main_opens_empty_parens(line: &str) -> bool {
+    if line.chars().next().is_some_and(char::is_whitespace) {
+        return false;
+    }
+    let Some(rest) = line.strip_prefix("def main") else {
+        return false;
+    };
+    let Some(after_open) = rest.trim_start().strip_prefix('(') else {
+        return false;
+    };
+    let inside = after_open.trim_start();
+    inside.is_empty() || inside.starts_with('#')
+}
+
+fn has_closing_paren_with_colon(lines: &[&str], start: usize) -> bool {
+    let mut next = start + 1;
+    while next < lines.len() {
+        let trimmed = lines[next].trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            next += 1;
+            continue;
+        }
+        return trimmed.strip_prefix(')').is_some_and(suffix_is_colon);
+    }
+    false
+}
+
+fn defines_main_with_multiline_empty_parens(source: &str) -> bool {
+    let lines: Vec<&str> = source.lines().collect();
+    for (index, line) in lines.iter().enumerate() {
+        if def_main_opens_empty_parens(line) && has_closing_paren_with_colon(&lines, index) {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn defines_main(source: &str) -> bool {
-    source.lines().any(defines_empty_main)
+    source.lines().any(defines_empty_main) || defines_main_with_multiline_empty_parens(source)
 }
 
 #[cfg(test)]
@@ -120,6 +150,16 @@ mod tests {
         assert!(defines_main("def main( ) -> int:\n    return 0\n"));
         assert!(defines_main("def main() -> int:\n    return 0\n"));
         assert!(defines_main("def main() -> int: return 0\n"));
+    }
+
+    #[test]
+    fn test_defines_main_with_comment_inside_parentheses() {
+        assert!(defines_main("def main(  # comment\n):\n    print(1)\n"));
+    }
+
+    #[test]
+    fn test_defines_main_with_empty_multiline_parentheses() {
+        assert!(defines_main("def main(\n):\n    print(1)\n"));
     }
 
     #[test]

@@ -302,6 +302,42 @@ fn test_run_def_main_with_existing_rune_main_called() {
 }
 
 #[test]
+fn test_run_def_main_with_existing_rune_main_called_match() {
+    let _guard = execution_lock().lock().unwrap();
+    let output = run_source(
+        "def-main-existing-called-match",
+        "match 1:\n    case _rune_main_called:\n        pass\n\ndef main():\n    print(\"main called\")\n",
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "main called"
+    );
+}
+
+#[test]
+fn test_run_def_main_with_existing_rune_main_called_globals() {
+    let _guard = execution_lock().lock().unwrap();
+    let output = run_source(
+        "def-main-existing-called-globals",
+        "globals()[\"_rune_main_called\"] = True\n\ndef main():\n    print(\"main called\")\n",
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "main called"
+    );
+}
+
+#[test]
 fn test_run_def_main_with_existing_rune_original_main() {
     let _guard = execution_lock().lock().unwrap();
     let output = run_source(
@@ -315,6 +351,22 @@ fn test_run_def_main_with_existing_rune_original_main() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
     assert_eq!(stdout.trim(), "original helper\nmain called");
+}
+
+#[test]
+fn test_run_def_main_with_existing_rune_original_main_globals() {
+    let _guard = execution_lock().lock().unwrap();
+    let output = run_source(
+        "def-main-existing-original-globals",
+        "globals()[\"_rune_original_main\"] = print\n\ndef main():\n    print(\"main called\")\n\nglobals()[\"_rune_original_main\"](\"original helper\")\nmain()\n",
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let printed = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
+    assert_eq!(printed.trim(), "original helper\nmain called");
 }
 
 #[test]
