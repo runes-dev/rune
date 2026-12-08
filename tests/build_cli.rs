@@ -54,10 +54,38 @@ fn test_build_binary_prints_the_program_output() {
 }
 
 #[test]
-fn test_build_reports_a_source_outside_the_compiled_subset() {
+fn test_build_supports_source_outside_the_compiled_subset_with_cpython() {
     let directory = project("outside");
-    std::fs::write(directory.join("main.py"), "pint(1)\n").unwrap();
+    std::fs::write(directory.join("main.py"), "print(1);\n").unwrap();
     let output = run(&directory, &["build", "main.py"]);
-    assert!(!output.status.success());
-    assert!(stderr(&output).contains("rune build"));
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let output = Command::new(binary(&directory)).output().unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "1");
+}
+
+#[test]
+fn test_build_cpython_launcher_forwards_arguments() {
+    let directory = project("outside-args");
+    std::fs::write(
+        directory.join("main.py"),
+        "import sys\nprint(sys.argv[1])\n",
+    )
+    .unwrap();
+    let output = run(&directory, &["build", "main.py"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let output = Command::new(binary(&directory))
+        .arg("hello")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "hello");
 }

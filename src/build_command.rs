@@ -1,4 +1,6 @@
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 pub fn output_path(source: &Path, directory: &Path) -> PathBuf {
     let stem = source.file_stem().unwrap_or_default().to_string_lossy();
@@ -14,19 +16,123 @@ pub fn run(source: &Path) -> Result<(), String> {
         &crate::cache::user_cache_dir(),
         false,
         &runtime_version,
-    )
-    .map_err(|error| format!("rune build: {}: {error}", source.display()))?;
+    );
     let directory = Path::new("dist");
     std::fs::create_dir_all(directory).map_err(|error| format!("rune build: {error}"))?;
     let output = output_path(source, directory);
-    std::fs::copy(&build.binary, &output).map_err(|error| format!("rune build: {error}"))?;
+    match build {
+        Ok(build) => {
+            std::fs::copy(&build.binary, &output)
+                .map_err(|error| format!("rune build: {error}"))?;
+        }
+        Err(_) => build_cpython_launcher(source, &output)?,
+    }
     println!("{}", output.display());
     Ok(())
+}
+
+const CPYTHON_LAUNCHER: &str = r#"
+#include <stdio.h>
+#include <stdlib.h>
+
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
+int main(int argc, char **argv) {
+    const char *python = getenv("RUNE_PYTHON");
+    if (python == NULL || python[0] == '\0') {
+        python = @PYTHON@;
+    }
+    char **args = (char **)calloc((size_t)argc + 2, sizeof(char *));
+    if (args == NULL) return 1;
+    args[0] = (char *)python;
+    args[1] = (char *)@SOURCE@;
+    for (int i = 1; i < argc; ++i) args[i + 1] = argv[i];
+    args[argc + 1] = NULL;
+#ifdef _WIN32
+    if (_execvp(python, (const char *const *)args) == -1) {
+#else
+    if (execvp(python, args) == -1) {
+#endif
+        perror("rune: cannot start Python");
+        return 1;
+    }
+    return 0;
+}
+"#;
+
+fn build_cpython_launcher(source: &Path, output: &Path) -> Result<(), String> {
+    let source = source
+        .canonicalize()
+        .unwrap_or_else(|_| source.to_path_buf());
+    let python = crate::runtime::resolve()
+        .map(|runtime| runtime.path.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| crate::runtime::host_python().to_string());
+    let launcher = CPYTHON_LAUNCHER
+        .replace("@SOURCE@", &c_string_literal(&source.to_string_lossy()))
+        .replace("@PYTHON@", &c_string_literal(&python));
+    compile_launcher(&launcher, output)
+}
+
+fn compile_launcher(launcher: &str, output: &Path) -> Result<(), String> {
+    let mut child = std::process::Command::new("clang")
+        .arg("-O2")
+        .arg("-x")
+        .arg("c")
+        .arg("-")
+        .arg("-o")
+        .arg(output)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("rune build: cannot start clang: {error}"))?;
+    let mut input = child
+        .stdin
+        .take()
+        .ok_or("rune build: cannot write to clang")?;
+    input
+        .write_all(launcher.as_bytes())
+        .map_err(|error| format!("rune build: {error}"))?;
+    drop(input);
+    let result = child
+        .wait_with_output()
+        .map_err(|error| format!("rune build: {error}"))?;
+    if result.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    Err(format!(
+        "rune build: cannot build CPython launcher: {stderr}"
+    ))
+}
+
+fn c_string_literal(value: &str) -> String {
+    let mut literal = String::from("\"");
+    for character in value.chars() {
+        match character {
+            '\\' => literal.push_str("\\\\"),
+            '"' => literal.push_str("\\\""),
+            '\n' => literal.push_str("\\n"),
+            '\r' => literal.push_str("\\r"),
+            other => literal.push(other),
+        }
+    }
+    literal.push('"');
+    literal
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_c_string_literal_escapes_quotes_backslashes_and_newlines() {
+        assert_eq!(c_string_literal("a\"b\\c\nd\r"), "\"a\\\"b\\\\c\\nd\\r\"");
+    }
 
     #[test]
     fn test_output_path_uses_the_source_stem() {
