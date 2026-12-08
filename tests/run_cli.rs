@@ -385,6 +385,114 @@ fn test_run_def_main_with_existing_rune_original_main_globals() {
 }
 
 #[test]
+fn test_run_def_main_with_dynamically_constructed_rune_main_called() {
+    let _guard = execution_lock().lock().unwrap();
+    let output = run_source(
+        "def-main-constructed-called",
+        "key = \"_rune\" + \"_main_called\"\nglobals()[key] = True\n\ndef main():\n    print(\"main called\")\n",
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "main called"
+    );
+}
+
+#[test]
+fn test_run_def_main_with_dynamically_constructed_rune_original_main() {
+    let _guard = execution_lock().lock().unwrap();
+    let output = run_source(
+        "def-main-constructed-original",
+        "def main():\n    print(\"main called\")\n\nkey = \"_rune\" + \"_original_main\"\nglobals()[key] = lambda: None\nmain()\n",
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "main called"
+    );
+}
+
+#[test]
+fn test_run_def_main_with_dynamically_constructed_rune_functools() {
+    let _guard = execution_lock().lock().unwrap();
+    let output = run_source(
+        "def-main-constructed-functools",
+        "key = \"_rune\" + \"_functools\"\nglobals()[key] = None\n\ndef main():\n    print(\"main called\")\n",
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "main called"
+    );
+}
+
+#[test]
+fn test_run_def_main_with_main_rebinding_after_called() {
+    let _guard = execution_lock().lock().unwrap();
+    let output = run_source(
+        "def-main-rebinding-after-called",
+        "def main():\n    print(\"main called\")\n\nmain()\nmain = print\n",
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "main called"
+    );
+}
+
+#[test]
+fn test_run_def_main_with_functools_wraps_removed() {
+    let _guard = execution_lock().lock().unwrap();
+    let output = run_source(
+        "def-main-functools-wraps-removed",
+        "import functools\nfunctools.wraps = None\n\ndef main():\n    print(\"main called\")\n",
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "main called"
+    );
+}
+
+#[test]
+fn test_run_def_main_with_functools_update_wrapper_removed() {
+    let _guard = execution_lock().lock().unwrap();
+    let output = run_source(
+        "def-main-functools-update-wrapper-removed",
+        "import functools\nfunctools.update_wrapper = None\n\ndef main():\n    print(\"main called\")\n",
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "main called"
+    );
+}
+
+#[test]
 fn test_run_def_main_preserves_function_docstring_and_annotations() {
     let _guard = execution_lock().lock().unwrap();
     let output = run_source(

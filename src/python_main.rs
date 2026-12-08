@@ -6,6 +6,20 @@ import re
 import runpy
 import sys
 
+_rune_update_wrapper = functools.update_wrapper
+_rune_wrapper_assignments = functools.WRAPPER_ASSIGNMENTS
+_rune_wrapper_updates = functools.WRAPPER_UPDATES
+
+def _rune_wraps(original):
+    def apply_wrapper(wrapper):
+        return _rune_update_wrapper(
+            wrapper,
+            original,
+            assigned=_rune_wrapper_assignments,
+            updated=_rune_wrapper_updates,
+        )
+    return apply_wrapper
+
 path = sys.argv[1]
 user_arguments = sys.argv[2:]
 sys.argv = [path, *user_arguments]
@@ -34,35 +48,31 @@ def fresh_name(source, base):
         suffix += 1
     return name
 
+def _rune_make_main(original, called, restore_unwrapped):
+    @_rune_wraps(original)
+    def wrapped():
+        called[0] = True
+        return original()
+
+    if restore_unwrapped:
+        wrapped.__dict__.pop("__wrapped__", None)
+    return wrapped
+
 main_nodes = [node for node in tree.body if is_main_definition(node)]
 if not main_nodes:
     runpy.run_path(filename, run_name="__main__")
 else:
     main_node = main_nodes[0]
-    called_name = fresh_name(source, "_rune_main_called")
-    original_name = fresh_name(source, "_rune_original_main")
-    functools_name = fresh_name(source, "_rune_functools")
-    main_node.name = original_name
-    wrapper = ast.parse(
-        f"@{functools_name}.wraps({original_name})\n"
-        f"def main():\n"
-        f"    global {called_name}\n"
-        f"    {called_name} = True\n"
-        f"    return {original_name}()\n"
-    ).body[0]
-    main_index = next(index for index, node in enumerate(tree.body) if node is main_node)
-    tree.body.insert(main_index + 1, wrapper)
-    if main_node.decorator_list:
-        restore_name = []
-    else:
-        restore_name = ast.parse(
-            "main.__name__ = 'main'\n"
-            "main.__qualname__ = 'main'\n"
-            "main.__dict__.pop('__wrapped__', None)"
-        ).body
-    for index, node in enumerate(restore_name):
-        tree.body.insert(main_index + 2 + index, node)
-    tree.body.append(ast.parse(f"if not {called_name}:\n    main()").body[0])
+    make_main_name = fresh_name(source, "_rune_make_main")
+    original_decorators = bool(main_node.decorator_list)
+    main_node.decorator_list.insert(0, ast.Name(id=make_main_name, ctx=ast.Load()))
+    called = [False]
+    tree.body.append(
+        ast.parse(
+            f"if not {make_main_name}.keywords['called'][0]:\n"
+            "    main()"
+        ).body[0]
+    )
     directory = os.path.dirname(filename)
     if sys.path:
         sys.path[0] = directory
@@ -77,8 +87,11 @@ else:
         "__loader__": importlib.machinery.SourceFileLoader("__main__", filename),
         "__spec__": None,
     }
-    globals_dict[called_name] = False
-    globals_dict[functools_name] = functools
+    globals_dict[make_main_name] = functools.partial(
+        _rune_make_main,
+        called=called,
+        restore_unwrapped=not original_decorators,
+    )
     exec(compile(ast.fix_missing_locations(tree), filename, "exec"), globals_dict)
 "#;
 
