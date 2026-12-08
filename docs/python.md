@@ -13,8 +13,9 @@ rune python -c "import sys; print(sys.executable)"
 The command resolves the runtime in this order:
 
 1. `RUNE_PYTHON`, an explicit override for development and CI.
-2. The runtime shipped next to the rune executable, at `<root>/runtime/bin/python3` on Linux and macOS or `<root>/runtime/python.exe` on Windows. The Debian package installs it under `/usr/lib/rune`, so `/usr/bin/rune` reads `/usr/lib/rune/runtime`.
-3. The host `python3` on Linux and macOS, or `python` on Windows.
+2. A project local `@rune` environment. `@rune/bin/python3` is used on Linux and macOS, or `@rune\Scripts\python.exe` on Windows. `@rune` is found by walking up from the current directory, and `rune add` creates and installs into it.
+3. The runtime shipped next to the rune executable, at `<root>/runtime/bin/python3` on Linux and macOS or `<root>/runtime/python.exe` on Windows. The Debian package installs it under `/usr/lib/rune`, so `/usr/bin/rune` reads `/usr/lib/rune/runtime`.
+4. The host `python3` on Linux and macOS, or `python` on Windows.
 
 A release archive ships this runtime, so an extracted archive runs without a host Python. When rune starts from `<root>/bin`, it also checks the versioned tree `<root>/versions/<version>/runtime`, which is where the Windows installer keeps the runtime. An install that carries only the executables falls through to the host.
 

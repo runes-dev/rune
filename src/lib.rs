@@ -16,6 +16,7 @@ pub mod package_command;
 pub mod parser;
 pub mod prompt;
 pub mod python_cache;
+pub mod python_main;
 pub mod runtime;
 pub mod search_command;
 pub mod serve_command;

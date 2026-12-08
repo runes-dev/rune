@@ -74,6 +74,95 @@ fn run_source(label: &str, source: &str) -> std::process::Output {
 }
 
 #[test]
+fn test_run_forwards_program_arguments() {
+    let _guard = execution_lock().lock().unwrap();
+    let directory = project("args");
+    let source = directory.join("main.py");
+    std::fs::write(&source, "import sys\nprint('|'.join(sys.argv[1:]))\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rune"))
+        .args(["main.py", "hello", "world", "a b", "flag"])
+        .current_dir(&directory)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "hello|world|a b|flag"
+    );
+}
+
+#[test]
+fn test_run_forwards_known_flags_after_double_dash() {
+    let _guard = execution_lock().lock().unwrap();
+    let directory = project("args-double-dash");
+    let source = directory.join("main.py");
+    std::fs::write(&source, "import sys\nprint('|'.join(sys.argv[1:]))\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rune"))
+        .args(["main.py", "--", "--watch", "hello"])
+        .current_dir(&directory)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "--watch|hello"
+    );
+}
+
+#[test]
+fn test_run_calls_def_main_without_duplicate() {
+    let _guard = execution_lock().lock().unwrap();
+    let directory = project("def-main");
+    let source = directory.join("main.py");
+    std::fs::write(&source, "def main():\n    print(\"hello from main\")\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rune"))
+        .arg("main.py")
+        .current_dir(&directory)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "hello from main"
+    );
+}
+
+#[test]
+fn test_run_calls_def_main_only_once_when_already_called() {
+    let _guard = execution_lock().lock().unwrap();
+    let directory = project("def-main-called");
+    let source = directory.join("main.py");
+    std::fs::write(
+        &source,
+        "def main():\n    print(\"hello\")\n\nif __name__ == \"__main__\":\n    main()\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rune"))
+        .arg("main.py")
+        .current_dir(&directory)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "hello");
+}
+
+#[test]
 fn test_run_does_not_write_pycache_next_to_imports() {
     let _guard = execution_lock().lock().unwrap();
     let directory = project("pycache");

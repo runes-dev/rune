@@ -41,11 +41,45 @@ pub fn run(source: &Path) -> Result<(), String> {
 const CPYTHON_LAUNCHER: &str = r#"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #ifdef _WIN32
 #include <process.h>
 #else
 #include <unistd.h>
+#endif
+
+#ifdef _WIN32
+static char *windows_quote(const char *argument) {
+    char *output = (char *)malloc(strlen(argument) * 4 + 3);
+    if (output == NULL) return NULL;
+    char *write = output;
+    const char *read = argument;
+    size_t backslashes = 0;
+    *write++ = '"';
+    while (*read) {
+        if (*read == '\\') {
+            backslashes++;
+            read++;
+            continue;
+        }
+        if (*read == '"') {
+            for (size_t i = 0; i < backslashes * 2; ++i) *write++ = '\\';
+            backslashes = 0;
+            *write++ = '\\';
+            *write++ = '"';
+            read++;
+            continue;
+        }
+        for (size_t i = 0; i < backslashes; ++i) *write++ = '\\';
+        backslashes = 0;
+        *write++ = *read++;
+    }
+    for (size_t i = 0; i < backslashes * 2; ++i) *write++ = '\\';
+    *write++ = '"';
+    *write = '\0';
+    return output;
+}
 #endif
 
 int main(int argc, char **argv) {
@@ -61,14 +95,32 @@ int main(int argc, char **argv) {
         setenv("PYTHONPYCACHEPREFIX", @PYCACHE@, 1);
 #endif
     }
-    char **args = (char **)calloc((size_t)argc + 2, sizeof(char *));
+    int main_mode = @RUN_MAIN@;
+    int offset = main_mode ? 3 : 1;
+    char **args = (char **)calloc((size_t)argc + (size_t)offset + 1, sizeof(char *));
     if (args == NULL) return 1;
     args[0] = (char *)python;
-    args[1] = (char *)@SOURCE@;
-    for (int i = 1; i < argc; ++i) args[i + 1] = argv[i];
-    args[argc + 1] = NULL;
+    if (main_mode) {
+        args[1] = (char *)"-c";
+        args[2] = (char *)@RUNNER@;
+        args[3] = (char *)@SOURCE@;
+    } else {
+        args[1] = (char *)@SOURCE@;
+    }
+    for (int i = 1; i < argc; ++i) args[i + offset] = argv[i];
+    args[argc + offset] = NULL;
 #ifdef _WIN32
-    if (_execvp(python, (const char *const *)args) == -1) {
+    int argument_count = 0;
+    while (args[argument_count] != NULL) argument_count++;
+    char **exec_args = (char **)calloc((size_t)argument_count + 1, sizeof(char *));
+    if (exec_args == NULL) return 1;
+    exec_args[0] = args[0];
+    for (int i = 1; i < argument_count; ++i) {
+        exec_args[i] = windows_quote(args[i]);
+        if (exec_args[i] == NULL) return 1;
+    }
+    exec_args[argument_count] = NULL;
+    if (_execvp(python, (const char *const *)exec_args) == -1) {
 #else
     if (execvp(python, args) == -1) {
 #endif
@@ -87,10 +139,17 @@ fn build_cpython_launcher(source: &Path, output: &Path) -> Result<(), String> {
         .map(|runtime| runtime.path.to_string_lossy().into_owned())
         .unwrap_or_else(|_| crate::runtime::host_python().to_string());
     let pycache = crate::python_cache::directory();
+    let source_text = std::fs::read_to_string(&source).unwrap_or_default();
+    let run_main = crate::python_main::defines_main(&source_text);
     let launcher = CPYTHON_LAUNCHER
         .replace("@SOURCE@", &c_string_literal(&source.to_string_lossy()))
         .replace("@PYTHON@", &c_string_literal(&python))
-        .replace("@PYCACHE@", &c_string_literal(&pycache.to_string_lossy()));
+        .replace("@PYCACHE@", &c_string_literal(&pycache.to_string_lossy()))
+        .replace("@RUN_MAIN@", if run_main { "1" } else { "0" })
+        .replace(
+            "@RUNNER@",
+            &c_string_literal(crate::python_main::CPYTHON_RUNNER),
+        );
     compile_launcher(&launcher, output)
 }
 

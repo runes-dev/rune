@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::process::Command as ProcessCommand;
 
 pub fn uv(override_value: Option<String>) -> String {
@@ -58,6 +59,24 @@ fn is_dev_fetch(command: &str, values: &[String]) -> bool {
 }
 
 pub fn run(command: &str, values: &[String]) -> Result<(), String> {
+    run_package(command, values, false)
+}
+
+pub fn run_add(values: &[String], global: bool) -> Result<(), String> {
+    run_package("add", values, global)
+}
+
+pub fn global_arguments(values: &[String]) -> Vec<String> {
+    let mut out = vec![
+        "pip".to_string(),
+        "install".to_string(),
+        "--system".to_string(),
+    ];
+    out.extend(values.iter().cloned());
+    out
+}
+
+fn run_package(command: &str, values: &[String], global: bool) -> Result<(), String> {
     if command == "sync" {
         crate::lock_command::verify_if_present()?;
     }
@@ -65,9 +84,29 @@ pub fn run(command: &str, values: &[String]) -> Result<(), String> {
         crate::manifest::ensure_dev_fetch_net_allowed(std::path::Path::new("pyproject.toml"))?;
     }
     let uv = uv(std::env::var("RUNE_UV").ok());
-    let status = ProcessCommand::new(uv)
-        .args(arguments(command, values))
-        .env("UV_PROJECT_ENVIRONMENT", uv_project_environment())
+    let mut process = ProcessCommand::new(uv);
+    if global {
+        process
+            .args(global_arguments(values))
+            .env_remove("UV_PROJECT_ENVIRONMENT");
+    } else {
+        let root = package_project_root()?;
+        if command == "add" {
+            create_at_rune(&root)?;
+        }
+        let project_environment = if command == "add" {
+            crate::venv::environment_dir(&root)
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            uv_project_environment()
+        };
+        let command_arguments = arguments(command, values);
+        process
+            .args(command_arguments)
+            .env("UV_PROJECT_ENVIRONMENT", project_environment);
+    }
+    let status = process
         .status()
         .map_err(|error| format!("rune {command}: {error}, install uv or set RUNE_UV"))?;
     if status.success() {
@@ -75,6 +114,28 @@ pub fn run(command: &str, values: &[String]) -> Result<(), String> {
     } else {
         Err(format!("rune {command} failed"))
     }
+}
+
+fn package_project_root() -> Result<PathBuf, String> {
+    let directory = std::env::current_dir().map_err(|error| error.to_string())?;
+    if let Some(manifest) = crate::manifest::find_project_manifest(&directory) {
+        return Ok(manifest
+            .parent()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| directory.clone()));
+    }
+    if let Some(root) = crate::venv::find_root(&directory) {
+        return Ok(root);
+    }
+    Ok(directory)
+}
+
+fn create_at_rune(root: &std::path::Path) -> Result<(), String> {
+    let environment = crate::venv::environment_dir(root);
+    if environment.join("pyvenv.cfg").is_file() {
+        return Ok(());
+    }
+    crate::venv::create(root)
 }
 
 #[cfg(test)]

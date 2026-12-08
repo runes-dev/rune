@@ -22,6 +22,8 @@ An empty line, a closed input, `y`, `yes`, `o` or `oui` prints the activation sc
 
 Add `@rune/` to `.gitignore`. The environment is local state, not source.
 
+`rune add` creates `@rune` when it does not exist and installs packages there. No activation is required: rune chooses `@rune` for its CPython fallback and Python subprocesses when `@rune` exists, unless `RUNE_PYTHON` explicitly selects another interpreter. Project local packages are third-party packages; Python standard library and rune itself do not need an `@rune` install. `rune add -g` is the separate explicit global form.
+
 ## Activate
 
 From the project root or any child directory:
