@@ -493,6 +493,40 @@ fn test_run_def_main_with_functools_update_wrapper_removed() {
 }
 
 #[test]
+fn test_run_def_main_with_runner_private_names_not_exposed() {
+    let _guard = execution_lock().lock().unwrap();
+    let output = run_source(
+        "def-main-runner-private-names",
+        "import sys\n\nkeys = [\n    \"_rune\" + \"_wraps\",\n    \"_rune\" + \"_update_wrapper\",\n    \"_rune\" + \"_wrapper_assignments\",\n    \"_rune\" + \"_wrapper_updates\",\n]\nfor key in keys:\n    setattr(sys.modules[__name__], key, None)\n\ndef main():\n    print(\"main called\")\n",
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "main called"
+    );
+}
+
+#[test]
+fn test_run_def_main_with_setattr_module_attributes() {
+    let _guard = execution_lock().lock().unwrap();
+    let output = run_source(
+        "def-main-setattr-module",
+        "import sys\n\ndef main():\n    pass\n\nsetattr(sys.modules[__name__], \"dynamic_value\", 42)\nprint(globals().get(\"dynamic_value\", \"<missing>\"))\nprint(getattr(sys.modules[__name__], \"dynamic_value\", \"<missing>\"))\nprint(dynamic_value)\n",
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let printed = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
+    assert_eq!(printed.trim(), "42\n42\n42");
+}
+
+#[test]
 fn test_run_def_main_preserves_function_docstring_and_annotations() {
     let _guard = execution_lock().lock().unwrap();
     let output = run_source(

@@ -5,6 +5,7 @@ import os
 import re
 import runpy
 import sys
+import types
 
 _rune_update_wrapper = functools.update_wrapper
 _rune_wrapper_assignments = functools.WRAPPER_ASSIGNMENTS
@@ -78,21 +79,39 @@ else:
         sys.path[0] = directory
     else:
         sys.path.insert(0, directory)
-    globals_dict = {
-        "__doc__": None,
-        "__name__": "__main__",
-        "__file__": filename,
-        "__cached__": None,
-        "__package__": None,
-        "__loader__": importlib.machinery.SourceFileLoader("__main__", filename),
-        "__spec__": None,
-    }
-    globals_dict[make_main_name] = functools.partial(
+    module_name = "__main__"
+    runner_module = sys.modules.get(module_name)
+    script_module = types.ModuleType(module_name)
+    script_globals = script_module.__dict__
+    script_globals.update(
+        {
+            "__doc__": None,
+            "__name__": module_name,
+            "__file__": filename,
+            "__cached__": None,
+            "__package__": None,
+            "__loader__": importlib.machinery.SourceFileLoader(module_name, filename),
+            "__spec__": None,
+            "__annotations__": {},
+        }
+    )
+    if runner_module is not None:
+        builtins = runner_module.__dict__.get("__builtins__")
+        if builtins is not None:
+            script_globals["__builtins__"] = builtins
+    script_globals[make_main_name] = functools.partial(
         _rune_make_main,
         called=called,
         restore_unwrapped=not original_decorators,
     )
-    exec(compile(ast.fix_missing_locations(tree), filename, "exec"), globals_dict)
+    sys.modules[module_name] = script_module
+    try:
+        exec(compile(ast.fix_missing_locations(tree), filename, "exec"), script_globals)
+    finally:
+        if runner_module is None:
+            del sys.modules[module_name]
+        else:
+            sys.modules[module_name] = runner_module
 "#;
 
 const DEFINES_MAIN_SCRIPT: &str = r#"import ast
