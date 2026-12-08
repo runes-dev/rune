@@ -739,7 +739,7 @@ fn run_with_cpython(path: &PathBuf) -> Result<ExitCode, String> {
     }
     let runtime = crate::runtime::resolve()?;
     crate::runtime::warn_fallback(&runtime);
-    let status = ProcessCommand::new(&runtime.path)
+    let status = crate::python_cache::command(&runtime.path)
         .arg(path)
         .status()
         .map_err(|error| error.to_string())?;
@@ -769,7 +769,7 @@ fn run_python(arguments: &[String]) -> Result<ExitCode, String> {
         println!("{}", runtime.path.display());
         return Ok(ExitCode::SUCCESS);
     }
-    let status = ProcessCommand::new(&runtime.path)
+    let status = crate::python_cache::command(&runtime.path)
         .args(arguments)
         .status()
         .map_err(|error| error.to_string())?;

@@ -82,7 +82,7 @@ Exit status:
 ## Open questions
 
 - Should `sys.executable` be the runtime interpreter or a rune shim under `@rune/bin`? The runtime interpreter is the first choice because pip and console scripts expect a Python path.
-- Do bytecode caches write into the runtime or into the project? The current subprocess writes `__pycache__` next to the source.
+- Bytecode caches are redirected with `PYTHONPYCACHEPREFIX` to rune's user cache directory unless the caller already sets it. No `__pycache__` directory is written next to source.
 - Does `rune serve` need one interpreter per worker, or one interpreter with a GIL and a lock per handler?
 - How does the capability context reach C extensions without a native extension import policy first?
 - Which PyO3 version supports Python 3.14 on all four targets without a local toolchain? The 0.30 spike initializes the runtime on Linux.

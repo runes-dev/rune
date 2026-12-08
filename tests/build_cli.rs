@@ -90,6 +90,32 @@ fn test_build_cpython_launcher_forwards_arguments() {
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "hello");
 }
 
+#[test]
+fn test_build_cpython_launcher_does_not_write_pycache_next_to_imports() {
+    let directory = project("launcher-pycache");
+    std::fs::write(directory.join("helper.py"), "value = 41\n").unwrap();
+    std::fs::write(
+        directory.join("main.py"),
+        "from helper import value\nprint(value + 1)\n",
+    )
+    .unwrap();
+    let output = run(&directory, &["build", "main.py"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let output = Command::new(binary(&directory))
+        .current_dir(&directory)
+        .env_remove("PYTHONPYCACHEPREFIX")
+        .env_remove("PYTHONDONTWRITEBYTECODE")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "42");
+    assert!(!directory.join("__pycache__").exists());
+}
+
 fn lock_with(directory: &Path, name: &str, kind: &str) {
     let text = format!(
         "version = 1\n\n[[package]]\nname = \"{name}\"\nversion = \"1.0.0\"\nhash = \"sha256:aaa\"\nkind = \"{kind}\"\n"

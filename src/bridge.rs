@@ -242,6 +242,23 @@ fn initialize(python: &Path) -> Result<PathBuf, String> {
                 ));
             }
         }
+        if crate::python_cache::use_default_prefix(
+            std::env::var_os(crate::python_cache::PREFIX_ENV).as_deref(),
+        ) {
+            let pycache = wide(&crate::python_cache::directory())?;
+            let status = pyo3::ffi::PyConfig_SetString(
+                pointer,
+                std::ptr::addr_of_mut!((*pointer).pycache_prefix),
+                pycache.as_ptr(),
+            );
+            if pyo3::ffi::PyStatus_Exception(status) != 0 {
+                pyo3::ffi::PyConfig_Clear(&mut config);
+                return Err(format!(
+                    "Python configuration failed: {}",
+                    status_message(&status)
+                ));
+            }
+        }
         config.parse_argv = 0;
         config.install_signal_handlers = 0;
         let status = pyo3::ffi::Py_InitializeFromConfig(&config);
@@ -532,6 +549,7 @@ mod tests {
         );
         let (code, stdout, _) = run(&bridge(), &path, &[]);
         assert_eq!((code, stdout.as_str()), (0, "42\n"));
+        assert!(!workspace.join("__pycache__").exists());
     }
 
     #[test]

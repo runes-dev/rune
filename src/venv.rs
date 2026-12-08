@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::process::Command as ProcessCommand;
 
 pub const ENV_NAME: &str = "@rune";
 
@@ -53,7 +52,7 @@ pub fn create(root: &Path) -> Result<(), String> {
 }
 
 fn run_venv(arguments: Vec<String>) -> Result<std::process::ExitStatus, String> {
-    ProcessCommand::new(crate::runtime::host_python())
+    crate::python_cache::command(crate::runtime::host_python())
         .args(arguments)
         .status()
         .map_err(|error| error.to_string())

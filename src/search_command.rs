@@ -1,5 +1,3 @@
-use std::process::Command as ProcessCommand;
-
 const SCRIPT: &str = r#"import json, os, sys, urllib.parse, urllib.request
 name = sys.argv[1]
 try:
@@ -24,7 +22,7 @@ pub fn arguments(query: &str) -> Vec<String> {
 
 pub fn run(query: &str) -> Result<(), String> {
     let interpreter = crate::runtime::interpreter()?;
-    let status = ProcessCommand::new(interpreter)
+    let status = crate::python_cache::command(interpreter)
         .args(arguments(query))
         .status()
         .map_err(|error| error.to_string())?;
