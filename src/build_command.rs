@@ -41,11 +41,45 @@ pub fn run(source: &Path) -> Result<(), String> {
 const CPYTHON_LAUNCHER: &str = r#"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #ifdef _WIN32
 #include <process.h>
 #else
 #include <unistd.h>
+#endif
+
+#ifdef _WIN32
+static char *windows_quote(const char *argument) {
+    char *output = (char *)malloc(strlen(argument) * 4 + 3);
+    if (output == NULL) return NULL;
+    char *write = output;
+    const char *read = argument;
+    size_t backslashes = 0;
+    *write++ = '"';
+    while (*read) {
+        if (*read == '\\') {
+            backslashes++;
+            read++;
+            continue;
+        }
+        if (*read == '"') {
+            for (size_t i = 0; i < backslashes * 2; ++i) *write++ = '\\';
+            backslashes = 0;
+            *write++ = '\\';
+            *write++ = '"';
+            read++;
+            continue;
+        }
+        for (size_t i = 0; i < backslashes; ++i) *write++ = '\\';
+        backslashes = 0;
+        *write++ = *read++;
+    }
+    for (size_t i = 0; i < backslashes * 2; ++i) *write++ = '\\';
+    *write++ = '"';
+    *write = '\0';
+    return output;
+}
 #endif
 
 int main(int argc, char **argv) {
@@ -76,7 +110,17 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; ++i) args[i + offset] = argv[i];
     args[argc + offset] = NULL;
 #ifdef _WIN32
-    if (_execvp(python, (const char *const *)args) == -1) {
+    int argument_count = 0;
+    while (args[argument_count] != NULL) argument_count++;
+    char **exec_args = (char **)calloc((size_t)argument_count + 1, sizeof(char *));
+    if (exec_args == NULL) return 1;
+    exec_args[0] = args[0];
+    for (int i = 1; i < argument_count; ++i) {
+        exec_args[i] = windows_quote(args[i]);
+        if (exec_args[i] == NULL) return 1;
+    }
+    exec_args[argument_count] = NULL;
+    if (_execvp(python, (const char *const *)exec_args) == -1) {
 #else
     if (execvp(python, args) == -1) {
 #endif
