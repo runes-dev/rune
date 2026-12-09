@@ -34,6 +34,34 @@ The script clears the cache, builds the release binary, runs each workload three
 
 For `plain.py`, the rune column is the native compiled path (cache hit median; the first of the three runs includes compilation). For `http-loopback.py` and `stream-scan.py`, the rune column currently reflects the CPython fallback path because those workloads are outside the compiled subset. The `rustc -O` number is limited by the 10 ms resolution of `/usr/bin/time`.
 
+## Re-run after `def main` transform corrections (2026-12-08, 3 runs, median)
+
+No performance improvement is claimed; this run verifies parity after a correctness change.
+
+### Machine and toolchain
+
+| Item | Value |
+| --- | --- |
+| Date | 2026-12-08 |
+| CPU | AMD Ryzen 5 4500U with Radeon Graphics |
+| Logical CPUs | 6 |
+| System | Linux 7.0.0-44-generic x86_64 |
+| Rust | rustc 1.100.0, cargo 1.100.0 |
+| C compiler | Ubuntu clang version 21.1.8 (6ubuntu1) |
+| Python | Python 3.14.4 |
+| Pinning | `taskset -c 0` |
+
+### Results
+
+| Workload | Cold compile wall | Cache hit wall | Rune/fallback wall | CPython wall | `rustc -O` wall | Bridge | Parity |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| fib.py | 0.10 s | 0.04 s | 27.26 s | 1.31 s | 0.03 s | n/a | ok |
+| plain.py | n/a | n/a | 0.01 s | 0.01 s | n/a | n/a | ok |
+| http-loopback.py | n/a | n/a | 0.10 s | 0.05 s | n/a | n/a | ok |
+| stream-scan.py | n/a | n/a | 0.60 s | 0.58 s | n/a | n/a | ok |
+
+Command: `./benchmarks/run.sh`. The `n/a` fields match the script output. The `fib.py` `Rune/fallback wall` column is `fallback wall`, and `CPython wall`, `rustc -O`, cache columns are shown when printed. Bridge is `n/a` because `RUNE_BRIDGE` is not set, tracked in #98.
+
 ## Parity
 
 The script compares stdout from the native binary and CPython for each workload. For fib, it also compares the interpreter fallback. The 2026-12-03 run reported parity ok for all four workloads.
