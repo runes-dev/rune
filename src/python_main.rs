@@ -25,7 +25,7 @@ path = sys.argv[1]
 user_arguments = sys.argv[2:]
 sys.argv = [path, *user_arguments]
 filename = os.path.abspath(path)
-with open(filename, encoding="utf-8") as handle:
+with open(filename, "rb") as handle:
     source = handle.read()
 tree = ast.parse(source, filename)
 
@@ -44,12 +44,15 @@ def is_main_definition(node):
 def fresh_name(source, base):
     name = base
     suffix = 1
-    while re.search(rf"\b{re.escape(name)}\b", source):
+    while re.search(rb"\b" + re.escape(name.encode()) + rb"\b", source):
         name = f"{base}_{suffix}"
         suffix += 1
     return name
 
 def _rune_make_main(original, called):
+    if not callable(original):
+        return original
+
     @_rune_wraps(original)
     def wrapped():
         called[0] = True
@@ -59,6 +62,7 @@ def _rune_make_main(original, called):
         wrapped.__wrapped__ = original.__wrapped__
     else:
         wrapped.__dict__.pop("__wrapped__", None)
+    called[1] = wrapped
     return wrapped
 
 main_nodes = [node for node in tree.body if is_main_definition(node)]
@@ -69,7 +73,7 @@ else:
     make_main_name = fresh_name(source, "_rune_make_main")
     make_main_saved_name = fresh_name(source, "_rune_make_main_saved")
     main_node.decorator_list.insert(0, ast.Name(id=make_main_name, ctx=ast.Load()))
-    called = [False]
+    called = [False, None]
     restore_make_main = ast.Assign(
         targets=[ast.Name(id=make_main_name, ctx=ast.Store())],
         value=ast.Name(id=make_main_saved_name, ctx=ast.Load()),
@@ -95,7 +99,6 @@ else:
             "__package__": None,
             "__loader__": importlib.machinery.SourceFileLoader(module_name, filename),
             "__spec__": None,
-            "__annotations__": {},
         }
     )
     if runner_module is not None:
@@ -109,9 +112,9 @@ else:
     modules[module_name] = script_module
     try:
         exec(compile(ast.fix_missing_locations(tree), filename, "exec"), script_globals)
-        if not called[0]:
-            if "main" not in script_globals:
-                raise NameError("name 'main' is not defined")
+        script_globals.pop(make_main_name, None)
+        script_globals.pop(make_main_saved_name, None)
+        if not called[0] and called[1] is not None and script_globals.get("main") is called[1]:
             script_globals["main"]()
     finally:
         if modules.get(module_name) is script_module:
@@ -125,7 +128,7 @@ const DEFINES_MAIN_SCRIPT: &str = r#"import ast
 import sys
 
 try:
-    tree = ast.parse(sys.stdin.buffer.read().decode("utf-8"))
+    tree = ast.parse(sys.stdin.buffer.read())
 except (SyntaxError, ValueError):
     raise SystemExit(1)
 

@@ -570,10 +570,60 @@ fn test_run_def_main_with_main_removed() {
         "def-main-main-removed",
         "def main():\n    print(\"main called\")\n\ndel main\n",
     );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success());
-    assert!(stderr.contains("NameError"), "stderr: {stderr}");
-    assert!(!stderr.contains("KeyError"), "stderr: {stderr}");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "");
+}
+
+#[test]
+fn test_run_def_main_with_main_rebinding_before_called() {
+    let _guard = execution_lock().lock().unwrap();
+    let output = run_source(
+        "def-main-rebinding-before-called",
+        "def main():\n    print(\"first main\")\n\nmain = lambda: print(\"second main\")\nmain()\n",
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "second main"
+    );
+}
+
+#[test]
+fn test_run_def_main_with_non_callable_decorator_result() {
+    let _guard = execution_lock().lock().unwrap();
+    let output = run_source(
+        "def-main-non-callable",
+        "def deco(fn):\n    return 42\n\n@deco\ndef main():\n    print(\"main body\")\n",
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "");
+}
+
+#[test]
+fn test_run_def_main_does_not_expose_generated_names() {
+    let _guard = execution_lock().lock().unwrap();
+    let output = run_source(
+        "def-main-no-generated-names",
+        "def main():\n    print(sorted(name for name in globals() if name.startswith(\"_rune\")))\n",
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "[]");
 }
 
 #[test]
