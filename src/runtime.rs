@@ -101,12 +101,68 @@ fn project_python() -> Option<PathBuf> {
 }
 
 fn runtime(path: PathBuf, origin: Origin) -> Result<Runtime, String> {
-    let version = version_of_origin(&path, origin)?;
+    let version = match version_from_tree(&path) {
+        Some(version) => version,
+        None => version_of_origin(&path, origin)?,
+    };
     Ok(Runtime {
         path,
         origin,
         version,
     })
+}
+
+fn version_from_tree(path: &Path) -> Option<String> {
+    let path = std::fs::canonicalize(path).ok()?;
+    let parent = path.parent()?;
+    let root = if parent.file_name()? == "bin" {
+        parent.parent()?
+    } else {
+        parent
+    };
+    let lib = root.join("lib");
+    let mut major_minor = None;
+    for entry in std::fs::read_dir(&lib).ok()? {
+        let entry = entry.ok()?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let Some(patch) = name.strip_prefix("python3.") else {
+            continue;
+        };
+        if !patch.is_empty() && patch.chars().all(|character| character.is_ascii_digit()) {
+            major_minor = Some(format!("3.{patch}"));
+        }
+    }
+    let major_minor = major_minor?;
+    let directory = lib.join(format!("python{major_minor}"));
+    for entry in std::fs::read_dir(&directory).ok()? {
+        let entry = entry.ok()?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !(name.starts_with("_sysconfig_vars__") && name.ends_with(".json")) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        let marker = "\"py_version\": \"";
+        let Some(start) = text.find(marker) else {
+            continue;
+        };
+        let rest = &text[start + marker.len()..];
+        let Some(end) = rest.find('"') else {
+            continue;
+        };
+        let version = &rest[..end];
+        if version.starts_with(&format!("{major_minor}.")) && valid_version(version) {
+            return Some(version.to_string());
+        }
+    }
+    None
 }
 
 pub fn version_of(path: &Path) -> Result<String, String> {
@@ -220,6 +276,59 @@ mod tests {
             write_executable(&path, "#!/bin/sh\nexit 1\n");
             path
         }
+    }
+
+    #[test]
+    fn test_version_from_tree_reads_the_sysconfig_version() {
+        let directory = temporary_dir("tree-version");
+        let bin = directory.join("bin");
+        let lib = directory.join("lib").join("python3.14");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(bin.join("python3"), "").unwrap();
+        std::fs::write(
+            lib.join("_sysconfig_vars__test.json"),
+            "{\"py_version\": \"3.14.10\", \"py_version_short\": \"3.14\"}",
+        )
+        .unwrap();
+        assert_eq!(
+            version_from_tree(&bin.join("python3")),
+            Some("3.14.10".to_string())
+        );
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn test_version_from_tree_returns_none_without_the_sysconfig_file() {
+        let directory = temporary_dir("tree-no-sysconfig");
+        let bin = directory.join("bin");
+        let lib = directory.join("lib").join("python3.14");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(bin.join("python3"), "").unwrap();
+        assert_eq!(version_from_tree(&bin.join("python3")), None);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn test_resolve_reads_the_tree_version_without_running_python() {
+        let directory = temporary_dir("tree-resolve");
+        let bin = directory.join("bin");
+        let lib = directory.join("lib").join("python3.14");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&lib).unwrap();
+        let embedded = bin.join("python3");
+        write_executable(&embedded, "#!/bin/sh\nexit 1\n");
+        std::fs::write(
+            lib.join("_sysconfig_vars__test.json"),
+            "{\"py_version\": \"3.14.10\"}",
+        )
+        .unwrap();
+        let host = stub(&directory, "host-python", "3.13.0");
+        let runtime = resolve_from(None, Some(embedded), &host).unwrap();
+        assert_eq!(runtime.origin, Origin::Embedded);
+        assert_eq!(runtime.version, "3.14.10");
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]

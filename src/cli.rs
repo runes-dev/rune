@@ -755,11 +755,19 @@ fn compiled(options: &RunOptions, source: &str) -> Result<ExitCode, String> {
         Ok(build) => build,
         Err(_) => return run_with_cpython(&options.path, &options.program_arguments),
     };
-    let status = ProcessCommand::new(&build.binary)
-        .args(&options.program_arguments)
-        .status()
-        .map_err(|error| error.to_string())?;
-    Ok(exit_code_from_status(status))
+    let mut command = ProcessCommand::new(&build.binary);
+    command.args(&options.program_arguments);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let error = command.exec();
+        Err(error.to_string())
+    }
+    #[cfg(not(unix))]
+    {
+        let status = command.status().map_err(|error| error.to_string())?;
+        Ok(exit_code_from_status(status))
+    }
 }
 
 fn run_with_cpython(path: &PathBuf, arguments: &[String]) -> Result<ExitCode, String> {
