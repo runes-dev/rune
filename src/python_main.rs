@@ -49,13 +49,15 @@ def fresh_name(source, base):
         suffix += 1
     return name
 
-def _rune_make_main(original, called, restore_unwrapped):
+def _rune_make_main(original, called):
     @_rune_wraps(original)
     def wrapped():
         called[0] = True
         return original()
 
-    if restore_unwrapped:
+    if hasattr(original, "__wrapped__"):
+        wrapped.__wrapped__ = original.__wrapped__
+    else:
         wrapped.__dict__.pop("__wrapped__", None)
     return wrapped
 
@@ -66,7 +68,6 @@ else:
     main_node = main_nodes[0]
     make_main_name = fresh_name(source, "_rune_make_main")
     make_main_saved_name = fresh_name(source, "_rune_make_main_saved")
-    original_decorators = bool(main_node.decorator_list)
     main_node.decorator_list.insert(0, ast.Name(id=make_main_name, ctx=ast.Load()))
     called = [False]
     restore_make_main = ast.Assign(
@@ -104,7 +105,6 @@ else:
     script_globals[make_main_saved_name] = functools.partial(
         _rune_make_main,
         called=called,
-        restore_unwrapped=not original_decorators,
     )
     modules[module_name] = script_module
     try:

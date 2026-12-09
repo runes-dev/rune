@@ -627,6 +627,36 @@ fn test_run_def_main_preserves_empty_function_dict() {
 }
 
 #[test]
+fn test_run_def_main_with_decorator_without_wraps_has_no_wrapped_attribute() {
+    let _guard = execution_lock().lock().unwrap();
+    let output = run_source(
+        "def-main-decorated-no-wrapped",
+        "def decorator(fn):\n    return fn\n\n@decorator\ndef main():\n    print(main.__dict__)\n",
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "{}");
+}
+
+#[test]
+fn test_run_def_main_with_decorator_wraps_chain_matches_cpython() {
+    let _guard = execution_lock().lock().unwrap();
+    let output = run_source(
+        "def-main-decorated-wraps-chain",
+        "import functools\n\ndef decorator(fn):\n    @functools.wraps(fn)\n    def wrapped():\n        return fn()\n    return wrapped\n\n@decorator\ndef main():\n    \"\"\"Main doc.\"\"\"\n    return 1\n\nchain = []\ncurrent = main\nwhile hasattr(current, \"__wrapped__\"):\n    current = current.__wrapped__\n    chain.append(current.__name__)\nprint(chain)\n",
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "['main']");
+}
+
+#[test]
 fn test_run_def_main_with_decorator_preserves_metadata() {
     let _guard = execution_lock().lock().unwrap();
     let output = run_source(
