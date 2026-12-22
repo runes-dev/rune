@@ -853,3 +853,21 @@ fn parity_long_rendered_element() {
     assert_eq!(native.status, 0);
     assert!(String::from_utf8_lossy(&native.stdout).contains(&long));
 }
+
+#[test]
+fn parity_large_loop_rendering() {
+    let items = (0..6000)
+        .map(|number| number.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let source = write_local_workload(
+        "element-loop-large",
+        &format!("items = [{items}]\nprint(<ul>{{ for item in items: <li>{{item}}</li> }}</ul>)\n"),
+    );
+    let native = run_rune_native(&source);
+    let fallback = run_rune_fallback(&source);
+    assert_same("large loop/native-fallback", &source, &native, &fallback);
+    remove_workload(&source);
+    assert_eq!(native.status, 0);
+    assert!(native.stdout.len() > 65536);
+}

@@ -157,6 +157,7 @@ impl Generator {
             "declare ptr @malloc(i64)".to_string(),
             "declare ptr @strcat(ptr, ptr)".to_string(),
             "declare i64 @strlen(ptr)".to_string(),
+            "declare ptr @realloc(ptr, i64)".to_string(),
         ];
         let mut output = self.str_globals.clone();
         output.extend(lines);
@@ -557,8 +558,14 @@ impl Generator {
                     lines.push(format!("%{index} = alloca i64"));
                     lines.push(format!("store i64 0, ptr %{index}"));
                     let accumulator = self.temp("acc");
-                    lines.push(format!("%{accumulator} = call ptr @malloc(i64 65536)"));
-                    lines.push(format!("store i8 0, ptr %{accumulator}"));
+                    let accumulated = self.temp("acc_len");
+                    let initial = self.temp("initial");
+                    lines.push(format!("%{accumulator} = alloca ptr"));
+                    lines.push(format!("%{accumulated} = alloca i64"));
+                    lines.push(format!("%{initial} = call ptr @malloc(i64 1)"));
+                    lines.push(format!("store i8 0, ptr %{initial}"));
+                    lines.push(format!("store ptr %{initial}, ptr %{accumulator}"));
+                    lines.push(format!("store i64 0, ptr %{accumulated}"));
                     let check = self.block("loop");
                     let loop_body = self.block("loop_body");
                     let done = self.block("loop_done");
@@ -603,17 +610,35 @@ impl Generator {
                     else {
                         unreachable!("format_buffer returns a string pointer")
                     };
+                    let part_len = self.temp("part_len");
+                    lines.push(format!("%{part_len} = call i64 @strlen(ptr {part})"));
+                    let old_len = self.temp("old_len");
+                    lines.push(format!("%{old_len} = load i64, ptr %{accumulated}"));
+                    let new_len = self.temp("new_len");
+                    lines.push(format!("%{new_len} = add i64 %{old_len}, %{part_len}"));
+                    let needed = self.temp("needed");
+                    lines.push(format!("%{needed} = add i64 %{new_len}, 1"));
+                    let current_buffer = self.temp("current");
+                    lines.push(format!("%{current_buffer} = load ptr, ptr %{accumulator}"));
+                    let grown = self.temp("grown");
+                    lines.push(format!(
+                        "%{grown} = call ptr @realloc(ptr %{current_buffer}, i64 %{needed})"
+                    ));
+                    lines.push(format!("store ptr %{grown}, ptr %{accumulator}"));
                     let appended = self.temp("cat");
                     lines.push(format!(
-                        "%{appended} = call ptr @strcat(ptr %{accumulator}, ptr {part})"
+                        "%{appended} = call ptr @strcat(ptr %{grown}, ptr {part})"
                     ));
+                    lines.push(format!("store i64 %{new_len}, ptr %{accumulated}"));
                     let next = self.temp("next");
                     lines.push(format!("%{next} = add i64 %{current}, 1"));
                     lines.push(format!("store i64 %{next}, ptr %{index}"));
                     lines.push(format!("br label %{check}"));
                     lines.push(format!("{done}:"));
+                    let rendered = self.temp("rendered");
+                    lines.push(format!("%{rendered} = load ptr, ptr %{accumulator}"));
                     format.push_str("%s");
-                    arguments.push(format!("ptr %{accumulator}"));
+                    arguments.push(format!("ptr %{rendered}"));
                 }
                 Node::Component {
                     name,
