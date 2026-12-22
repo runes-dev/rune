@@ -317,10 +317,11 @@ impl Checker<'_> {
                         let arguments_ok =
                             !args.iter().any(|argument| self.expression(&argument.value));
                         let list_return = match self.functions.get(&name) {
-                            Some(function) => returns_list(function),
+                            Some(function) if targets.len() == 1 => returns_list(function),
+                            Some(function) => returns_unpackable_list(function, targets.len()),
                             None => false,
                         };
-                        targets.len() == 1 && arguments_ok && list_return
+                        arguments_ok && list_return
                     }
                     _ => false,
                 };
@@ -407,6 +408,37 @@ fn returns_list(function: &Function) -> bool {
     let mut found = false;
     scan(&function.body, &mut found);
     found
+}
+
+/// Whether every return of a function is a list of lists with `arity` items.
+fn returns_unpackable_list(function: &Function, arity: usize) -> bool {
+    fn scan(body: &[Stmt], arity: usize, any: &mut bool, all: &mut bool) {
+        for statement in body {
+            match statement {
+                Stmt::Return(Expr::List(items)) => {
+                    *any = true;
+                    *all = *all
+                        && !items.is_empty()
+                        && items
+                            .iter()
+                            .all(|item| matches!(item, Expr::List(inner) if inner.len() == arity));
+                }
+                Stmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    scan(then_body, arity, any, all);
+                    scan(else_body, arity, any, all);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut any = false;
+    let mut all = true;
+    scan(&function.body, arity, &mut any, &mut all);
+    any && all
 }
 
 /// Whether every return of a function yields a rendered string.
