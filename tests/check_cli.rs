@@ -75,6 +75,23 @@ fn test_check_fails_warnings_in_strict_mode() {
 }
 
 #[test]
+fn test_check_accepts_def_main_with_docstring_and_future() {
+    let directory = project("def-main-docstring-future");
+    source(
+        &directory,
+        "main.py",
+        "\"\"\"Module docstring.\"\"\"\n\nfrom __future__ import annotations\n\ndef main() -> None:\n    print(\"hello\")\n",
+    );
+    let output = run(&directory, &["--strict", "main.py"]);
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        stdout(&output),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn test_check_reports_a_syntax_error() {
     let directory = project("syntax");
     source(&directory, "main.py", "def broken(\n");
