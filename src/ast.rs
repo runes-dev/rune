@@ -1,12 +1,43 @@
 use crate::element::Node;
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct Argument {
+    pub name: Option<String>,
+    pub value: Expr,
+}
+
+impl Argument {
+    pub fn positional(value: Expr) -> Self {
+        Self { name: None, value }
+    }
+
+    pub fn keyword(name: &str, value: Expr) -> Self {
+        Self {
+            name: Some(name.to_string()),
+            value,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum FStringPart {
+    Text(String),
+    Value(Expr),
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Expr {
     Int(i64),
     String(String),
     Name(String),
     List(Vec<Expr>),
     Element(Vec<Node>),
+    FString(Vec<FStringPart>),
+    Conditional {
+        condition: Box<Expr>,
+        then_value: Box<Expr>,
+        else_value: Box<Expr>,
+    },
     Binary {
         op: BinaryOp,
         left: Box<Expr>,
@@ -14,7 +45,7 @@ pub enum Expr {
     },
     Call {
         name: String,
-        args: Vec<Expr>,
+        args: Vec<Argument>,
     },
 }
 
@@ -69,7 +100,7 @@ pub fn binary(op: BinaryOp, left: Expr, right: Expr) -> Expr {
     }
 }
 
-pub fn call(name: &str, args: Vec<Expr>) -> Expr {
+pub fn call(name: &str, args: Vec<Argument>) -> Expr {
     Expr::Call {
         name: name.to_string(),
         args,

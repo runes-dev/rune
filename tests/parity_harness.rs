@@ -312,3 +312,36 @@ fn parity_element_component_condition_and_loop() {
     assert!(stdout.contains("<span><i>off</i></span>"));
     assert!(stdout.contains("<ul><li>1</li><li>2</li></ul>"));
 }
+
+#[test]
+fn parity_conditional_expression() {
+    let source = write_local_workload(
+        "conditional",
+        "def pick(n: int) -> int:\n    return 1 if n else 2\n\n\nprint(pick(0))\nprint(pick(1))\n",
+    );
+    assert_parity(&source);
+    assert_native_compiles(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn parity_fstring() {
+    let source = write_local_workload(
+        "fstring",
+        "value = 7\nprint(f\"value={value}\")\nprint(f\"a {value + 1} b\")\n",
+    );
+    assert_parity(&source);
+    assert_native_compiles(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn parity_keyword_arguments() {
+    let source = write_local_workload(
+        "keywords",
+        "def sub(a: int, b: int) -> int:\n    return a - b\n\n\nprint(sub(b=1, a=5))\n",
+    );
+    assert_parity(&source);
+    assert_native_compiles(&source);
+    remove_workload(&source);
+}

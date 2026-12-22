@@ -52,6 +52,7 @@ pub struct Interpreter {
 
 impl Interpreter {
     pub fn run(&mut self, items: &[Item]) -> Result<Vec<String>, String> {
+        let mut scope = HashMap::new();
         for item in items {
             match item {
                 Item::Function(function) => {
@@ -59,7 +60,7 @@ impl Interpreter {
                         .insert(function.name.clone(), function.clone());
                 }
                 Item::Stmt(statement) => {
-                    self.exec(statement, &mut HashMap::new())?;
+                    self.exec(statement, &mut scope)?;
                 }
             }
         }
@@ -128,6 +129,29 @@ impl Interpreter {
             Expr::Binary { op, left, right } => self.binary(*op, left, right, local),
             Expr::Call { name, args } => self.call(name, args, local),
             Expr::Element(nodes) => Ok(Value::Element(self.eval_template(nodes, local)?)),
+            Expr::FString(parts) => {
+                let mut value = String::new();
+                for part in parts {
+                    match part {
+                        crate::ast::FStringPart::Text(text) => value.push_str(text),
+                        crate::ast::FStringPart::Value(expr) => {
+                            value.push_str(&self.eval(expr, local)?.display());
+                        }
+                    }
+                }
+                Ok(Value::Str(value))
+            }
+            Expr::Conditional {
+                condition,
+                then_value,
+                else_value,
+            } => {
+                if self.eval(condition, local)?.truthy() {
+                    self.eval(then_value, local)
+                } else {
+                    self.eval(else_value, local)
+                }
+            }
         }
     }
 
@@ -297,22 +321,30 @@ impl Interpreter {
     fn call(
         &mut self,
         name: &str,
-        args: &[Expr],
+        args: &[crate::ast::Argument],
         local: &HashMap<String, Value>,
     ) -> Result<Value, String> {
-        let mut values = Vec::with_capacity(args.len());
+        let mut positional = Vec::with_capacity(args.len());
+        let mut keywords = Vec::new();
         for arg in args {
-            values.push(self.eval(arg, local)?);
+            let value = self.eval(&arg.value, local)?;
+            match &arg.name {
+                Some(name) => keywords.push((name.clone(), value)),
+                None => positional.push(value),
+            }
         }
-        if name == "print" {
-            let [value] = values.as_slice() else {
-                return Err("print expects one argument".to_string());
+        if name == "print" || name == "sum" {
+            if !keywords.is_empty() {
+                return Err(format!("{name} does not accept keyword arguments"));
+            }
+            let [value] = positional.as_slice() else {
+                return Err(format!("{name} expects one argument"));
             };
-            self.output.push(value.display());
-            return Ok(Value::Int(0));
-        }
-        if name == "sum" {
-            let [Value::List(items)] = values.as_slice() else {
+            if name == "print" {
+                self.output.push(value.display());
+                return Ok(Value::Int(0));
+            }
+            let Value::List(items) = value else {
                 return Err("sum expects a list".to_string());
             };
             let mut total = 0i64;
@@ -326,15 +358,34 @@ impl Interpreter {
             .get(name)
             .cloned()
             .ok_or_else(|| format!("undefined function: {name}"))?;
-        if function.parameters.len() != values.len() {
+        if positional.len() > function.parameters.len() {
+            return Err(format!(
+                "{name} expects at most {} arguments, got {}",
+                function.parameters.len(),
+                positional.len()
+            ));
+        }
+        let mut scope: HashMap<String, Value> = function
+            .parameters
+            .iter()
+            .cloned()
+            .zip(positional)
+            .collect();
+        for (keyword, value) in keywords {
+            if !function.parameters.contains(&keyword) {
+                return Err(format!("{name} has no parameter {keyword}"));
+            }
+            if scope.insert(keyword.clone(), value).is_some() {
+                return Err(format!("{name} got multiple values for {keyword}"));
+            }
+        }
+        if scope.len() != function.parameters.len() {
             return Err(format!(
                 "{name} expects {} arguments, got {}",
                 function.parameters.len(),
-                values.len()
+                scope.len()
             ));
         }
-        let mut scope: HashMap<String, Value> =
-            function.parameters.iter().cloned().zip(values).collect();
         match self.exec_block(&function.body, &mut scope)? {
             Some(result) => Ok(result),
             None => Ok(Value::Int(0)),
@@ -470,9 +521,67 @@ mod tests {
     }
 
     #[test]
+    fn test_run_formats_an_fstring() {
+        let output =
+            lines("def greet(name):\n    return f\"hi {name}, {1 + 1}\"\nprint(greet(\"x\"))\n");
+        assert_eq!(output, vec!["hi x, 2".to_string()]);
+    }
+
+    #[test]
+    fn test_run_keeps_top_level_assignments() {
+        let output = lines("x = 3\nprint(x + 1)\n");
+        assert_eq!(output, vec!["4".to_string()]);
+    }
+
+    #[test]
+    fn test_run_selects_a_conditional_expression() {
+        let output =
+            lines("def pick(n):\n    return 1 if n else 2\nprint(pick(0))\nprint(pick(1))\n");
+        assert_eq!(output, vec!["2".to_string(), "1".to_string()]);
+    }
+
+    #[test]
     fn test_run_calls_a_two_parameter_function() {
         let output = lines("def add(a, b):\n    return a + b\nprint(add(2, 3))\n");
         assert_eq!(output, vec!["5".to_string()]);
+    }
+
+    #[test]
+    fn test_run_binds_keyword_arguments() {
+        let output = lines("def sub(a, b):\n    return a - b\nprint(sub(b=1, a=5))\n");
+        assert_eq!(output, vec!["4".to_string()]);
+    }
+
+    #[test]
+    fn test_run_rejects_an_unknown_keyword() {
+        let source = "def sub(a, b):\n    return a - b\nprint(sub(a=1, c=2))\n";
+        let items = parser::parse(source).unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
+    }
+
+    #[test]
+    fn test_run_rejects_a_duplicate_argument() {
+        let source = "def sub(a, b):\n    return a - b\nprint(sub(1, a=2))\n";
+        let items = parser::parse(source).unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
+    }
+
+    #[test]
+    fn test_run_rejects_too_many_positional_arguments() {
+        let source = "def sub(a, b):\n    return a - b\nprint(sub(1, 2, 3))\n";
+        let items = parser::parse(source).unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
+    }
+
+    #[test]
+    fn test_run_rejects_a_keyword_on_print() {
+        let source = "print(1, sep=\"-\")\n";
+        let items = parser::parse(source).unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
     }
 
     #[test]

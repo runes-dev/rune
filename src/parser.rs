@@ -171,7 +171,19 @@ impl Parser {
     }
 
     fn expression(&mut self) -> Result<Expr, String> {
-        self.comparison()
+        let value = self.comparison()?;
+        if self.peek() == &Token::If {
+            self.advance();
+            let condition = self.comparison()?;
+            self.expect(&Token::Else)?;
+            let else_value = self.expression()?;
+            return Ok(Expr::Conditional {
+                condition: Box::new(condition),
+                then_value: Box::new(value),
+                else_value: Box::new(else_value),
+            });
+        }
+        Ok(value)
     }
 
     fn comparison(&mut self) -> Result<Expr, String> {
@@ -208,6 +220,19 @@ impl Parser {
                 self.advance();
                 Ok(Expr::String(value))
             }
+            Token::FString(parts) => {
+                self.advance();
+                let mut converted = Vec::with_capacity(parts.len());
+                for part in parts {
+                    converted.push(match part {
+                        lexer::FStringPart::Text(text) => ast::FStringPart::Text(text),
+                        lexer::FStringPart::Expression(source) => {
+                            ast::FStringPart::Value(parse_expression(&source)?)
+                        }
+                    });
+                }
+                Ok(Expr::FString(converted))
+            }
             Token::Name(value) => {
                 self.advance();
                 if let Some(element) = self.element(&value)? {
@@ -218,7 +243,7 @@ impl Parser {
                     let mut args = Vec::new();
                     if self.peek() != &Token::RParen {
                         loop {
-                            args.push(self.expression()?);
+                            args.push(self.argument()?);
                             if self.peek() == &Token::Comma {
                                 self.advance();
                                 if self.peek() == &Token::RParen {
@@ -286,6 +311,17 @@ impl Parser {
         Ok(Some(Expr::Element(nodes)))
     }
 
+    fn argument(&mut self) -> Result<ast::Argument, String> {
+        if let Token::Name(name) = self.peek().clone() {
+            if self.tokens.get(self.position + 1) == Some(&Token::Eq) {
+                self.advance();
+                self.advance();
+                return Ok(ast::Argument::keyword(&name, self.expression()?));
+            }
+        }
+        Ok(ast::Argument::positional(self.expression()?))
+    }
+
     fn end_statement(&mut self) -> Result<(), String> {
         self.expect(&Token::Newline)
     }
@@ -350,6 +386,48 @@ mod tests {
             panic!("expected a condition");
         };
         assert_eq!(else_body.len(), 1);
+    }
+
+    #[test]
+    fn test_parse_reads_keyword_arguments() {
+        let items = parse("f(1, b=2)\n").unwrap();
+        let Item::Stmt(Stmt::Expr(Expr::Call { args, .. })) = &items[0] else {
+            panic!("expected a call");
+        };
+        assert_eq!(args[0], ast::Argument::positional(ast::int(1)));
+        assert_eq!(args[1], ast::Argument::keyword("b", ast::int(2)));
+    }
+
+    #[test]
+    fn test_parse_reads_an_fstring() {
+        let items = parse("x = f\"a {1 + 2} b\"\n").unwrap();
+        let Item::Stmt(Stmt::Assign { value, .. }) = &items[0] else {
+            panic!("expected an assignment");
+        };
+        assert_eq!(
+            value,
+            &Expr::FString(vec![
+                ast::FStringPart::Text("a ".to_string()),
+                ast::FStringPart::Value(ast::binary(BinaryOp::Add, ast::int(1), ast::int(2))),
+                ast::FStringPart::Text(" b".to_string()),
+            ])
+        );
+    }
+
+    #[test]
+    fn test_parse_reads_a_conditional_expression() {
+        let items = parse("return 1 if n else 2\n").unwrap();
+        let Item::Stmt(Stmt::Return(Expr::Conditional {
+            condition,
+            then_value,
+            else_value,
+        })) = &items[0]
+        else {
+            panic!("expected a conditional return");
+        };
+        assert_eq!(**condition, ast::name("n"));
+        assert_eq!(**then_value, ast::int(1));
+        assert_eq!(**else_value, ast::int(2));
     }
 
     #[test]
@@ -424,7 +502,7 @@ mod tests {
         let Item::Stmt(Stmt::Expr(Expr::Call { args, .. })) = &items[0] else {
             panic!("expected a call");
         };
-        let Expr::Call { name, args: inner } = &args[0] else {
+        let Expr::Call { name, args: inner } = &args[0].value else {
             panic!("expected an inner call");
         };
         assert_eq!(name, "add");
@@ -437,6 +515,8 @@ mod tests {
         let Item::Stmt(Stmt::Expr(Expr::Call { args, .. })) = &items[0] else {
             panic!("expected a call");
         };
-        assert!(matches!(&args[0], Expr::Call { name, args } if name == "f" && args.is_empty()));
+        assert!(
+            matches!(&args[0].value, Expr::Call { name, args } if name == "f" && args.is_empty())
+        );
     }
 }

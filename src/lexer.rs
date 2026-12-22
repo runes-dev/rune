@@ -1,7 +1,14 @@
 #[derive(Clone, Debug, PartialEq)]
+pub enum FStringPart {
+    Text(String),
+    Expression(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Token {
     Int(i64),
     String(String),
+    FString(Vec<FStringPart>),
     Name(String),
     Def,
     If,
@@ -93,11 +100,125 @@ impl Lexer {
                 ':' => self.tokens.push(Token::Colon),
                 '"' | '\'' => self.push_string(ch, &mut chars, number, index)?,
                 c if c.is_ascii_digit() => self.push_int(c, &mut chars),
-                c if c.is_ascii_alphabetic() || c == '_' => self.push_word(c, &mut chars),
+                c if c.is_ascii_alphabetic() || c == '_' => {
+                    if c == 'f' && matches!(chars.peek(), Some((_, '"' | '\''))) {
+                        let (_, quote) = chars.next().expect("the quote was peeked");
+                        self.push_fstring(quote, &mut chars, number, index)?;
+                    } else {
+                        self.push_word(c, &mut chars);
+                    }
+                }
                 c => return Err(format!("line {number}, byte {index}: unexpected '{c}'")),
             }
         }
         Ok(())
+    }
+
+    fn push_fstring(
+        &mut self,
+        quote: char,
+        chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
+        number: usize,
+        index: usize,
+    ) -> Result<(), String> {
+        let mut parts = Vec::new();
+        let mut text = String::new();
+        loop {
+            let Some((_, ch)) = chars.next() else {
+                return Err(format!(
+                    "line {number}, byte {index}: unterminated f-string"
+                ));
+            };
+            if ch == quote {
+                if !text.is_empty() {
+                    parts.push(FStringPart::Text(text));
+                }
+                self.tokens.push(Token::FString(parts));
+                return Ok(());
+            }
+            match ch {
+                '\\' => {
+                    let Some((_, escaped)) = chars.next() else {
+                        return Err(format!(
+                            "line {number}, byte {index}: unterminated f-string"
+                        ));
+                    };
+                    text.push(match escaped {
+                        'n' => '\n',
+                        't' => '\t',
+                        '\\' => '\\',
+                        '"' => '"',
+                        '\'' => '\'',
+                        '{' => '{',
+                        '}' => '}',
+                        other => other,
+                    });
+                }
+                '{' if chars.peek().is_some_and(|(_, next)| *next == '{') => {
+                    chars.next();
+                    text.push('{');
+                }
+                '}' if chars.peek().is_some_and(|(_, next)| *next == '}') => {
+                    chars.next();
+                    text.push('}');
+                }
+                '{' => {
+                    if !text.is_empty() {
+                        parts.push(FStringPart::Text(std::mem::take(&mut text)));
+                    }
+                    parts.push(FStringPart::Expression(
+                        self.fstring_expression(chars, number)?,
+                    ));
+                }
+                other => text.push(other),
+            }
+        }
+    }
+
+    fn fstring_expression(
+        &mut self,
+        chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
+        number: usize,
+    ) -> Result<String, String> {
+        let mut source = String::new();
+        let mut depth = 1usize;
+        let mut quote: Option<char> = None;
+        loop {
+            let Some((_, ch)) = chars.next() else {
+                return Err(format!("line {number}: unterminated f-string expression"));
+            };
+            if let Some(open) = quote {
+                source.push(ch);
+                if ch == '\\' {
+                    if let Some((_, escaped)) = chars.next() {
+                        source.push(escaped);
+                    }
+                    continue;
+                }
+                if ch == open {
+                    quote = None;
+                }
+                continue;
+            }
+            match ch {
+                '\'' | '"' => {
+                    quote = Some(ch);
+                    source.push(ch);
+                }
+                '{' => {
+                    depth += 1;
+                    source.push(ch);
+                }
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Ok(source.trim().to_string());
+                    }
+                    source.push(ch);
+                }
+                other => source.push(other),
+            }
+        }
     }
 
     fn push_minus(&mut self, chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>) {
@@ -237,6 +358,42 @@ mod tests {
     #[test]
     fn test_tokenize_rejects_inconsistent_indent() {
         assert!(tokenize("if x:\n    return 1\n  return 2\n").is_err());
+    }
+
+    #[test]
+    fn test_tokenize_reads_an_fstring() {
+        let tokens = tokenize("f\"hi {name}!\"\n").unwrap();
+        assert_eq!(
+            tokens[0],
+            Token::FString(vec![
+                FStringPart::Text("hi ".to_string()),
+                FStringPart::Expression("name".to_string()),
+                FStringPart::Text("!".to_string()),
+            ])
+        );
+    }
+
+    #[test]
+    fn test_tokenize_reads_escaped_braces_in_an_fstring() {
+        let tokens = tokenize("f\"{{x}}\"\n").unwrap();
+        assert_eq!(
+            tokens[0],
+            Token::FString(vec![FStringPart::Text("{x}".to_string())])
+        );
+    }
+
+    #[test]
+    fn test_tokenize_reads_a_brace_inside_an_fstring_expression() {
+        let tokens = tokenize("f\"{items[0]}\"\n").unwrap();
+        assert_eq!(
+            tokens[0],
+            Token::FString(vec![FStringPart::Expression("items[0]".to_string())])
+        );
+    }
+
+    #[test]
+    fn test_tokenize_rejects_an_unterminated_fstring() {
+        assert!(tokenize("f\"abc\n").is_err());
     }
 
     #[test]

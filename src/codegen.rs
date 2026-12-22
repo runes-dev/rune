@@ -10,6 +10,7 @@ pub fn emit_ir(items: &[Item]) -> String {
 enum CgValue {
     Int(String),
     Str(String),
+    StrPtr(String),
     IntList { ptr: String, len: usize },
 }
 
@@ -26,6 +27,7 @@ impl CgValue {
 struct Generator {
     next: usize,
     str_globals: Vec<String>,
+    signatures: HashMap<String, Vec<String>>,
 }
 
 type Env = HashMap<String, CgValue>;
@@ -40,6 +42,10 @@ impl Generator {
                 Item::Stmt(statement) => body.push(statement.clone()),
             }
         }
+        for function in &functions {
+            self.signatures
+                .insert(function.name.clone(), function.parameters.clone());
+        }
         let mut function_lines = Vec::new();
         for function in &functions {
             function_lines.extend(self.function(function));
@@ -49,6 +55,7 @@ impl Generator {
             "@rune_fmt = private constant [6 x i8] c\"%lld\\0A\\00\"".to_string(),
             "@rune_str_fmt = private constant [4 x i8] c\"%s\\0A\\00\"".to_string(),
             "declare i32 @printf(ptr, ...)".to_string(),
+            "declare i32 @snprintf(ptr, i64, ptr, ...)".to_string(),
         ];
         let mut output = self.str_globals.clone();
         output.extend(lines);
@@ -178,7 +185,105 @@ impl Generator {
             Expr::Binary { op, left, right } => self.binary(lines, *op, left, right, env),
             Expr::Call { name, args } => self.call(lines, name, args, env),
             Expr::Element(_) => panic!("element expressions are not compiled"),
+            Expr::Conditional {
+                condition,
+                then_value,
+                else_value,
+            } => self.conditional(lines, condition, then_value, else_value, env),
+            Expr::FString(parts) => self.fstring(lines, parts, env),
         }
+    }
+
+    fn conditional(
+        &mut self,
+        lines: &mut Vec<String>,
+        condition: &Expr,
+        then_value: &Expr,
+        else_value: &Expr,
+        env: &Env,
+    ) -> CgValue {
+        let condition = self.expression(lines, condition, env).as_int();
+        let test = self.temp("test");
+        lines.push(format!("%{test} = icmp ne i64 {condition}, 0"));
+        let then_label = self.block("then");
+        let else_label = self.block("else");
+        let merge_label = self.block("merge");
+        let slot = self.temp("cond");
+        lines.push(format!("%{slot} = alloca i64"));
+        lines.push(format!(
+            "br i1 %{test}, label %{then_label}, label %{else_label}"
+        ));
+        lines.push(format!("{then_label}:"));
+        let value = self.expression(lines, then_value, env).as_int();
+        lines.push(format!("store i64 {value}, ptr %{slot}"));
+        lines.push(format!("br label %{merge_label}"));
+        lines.push(format!("{else_label}:"));
+        let value = self.expression(lines, else_value, env).as_int();
+        lines.push(format!("store i64 {value}, ptr %{slot}"));
+        lines.push(format!("br label %{merge_label}"));
+        lines.push(format!("{merge_label}:"));
+        let result = self.temp("condval");
+        lines.push(format!("%{result} = load i64, ptr %{slot}"));
+        CgValue::Int(format!("%{result}"))
+    }
+
+    /// Formats an f-string with snprintf into a fixed buffer.
+    fn fstring(
+        &mut self,
+        lines: &mut Vec<String>,
+        parts: &[crate::ast::FStringPart],
+        env: &Env,
+    ) -> CgValue {
+        use crate::ast::FStringPart;
+        let mut format = String::new();
+        let mut arguments = Vec::new();
+        for part in parts {
+            match part {
+                FStringPart::Text(text) => format.push_str(&text.replace('%', "%%")),
+                FStringPart::Value(expr) => match self.expression(lines, expr, env) {
+                    CgValue::Str(global) => {
+                        format.push_str("%s");
+                        let pointer = self.temp("str");
+                        let len = self.string_len(&global);
+                        lines.push(format!(
+                            "%{pointer} = getelementptr inbounds [{len} x i8], ptr @{global}, i64 0, i64 0"
+                        ));
+                        arguments.push(format!("ptr %{pointer}"));
+                    }
+                    CgValue::Int(value) => {
+                        format.push_str("%lld");
+                        arguments.push(format!("i64 {value}"));
+                    }
+                    CgValue::StrPtr(pointer) => {
+                        format.push_str("%s");
+                        arguments.push(format!("ptr {pointer}"));
+                    }
+                    CgValue::IntList { .. } => {
+                        panic!("f-string of a list not supported in codegen")
+                    }
+                },
+            }
+        }
+        let global = self.string_global(&format);
+        let len = self.string_len(&global);
+        let fmt = self.temp("fmt");
+        lines.push(format!(
+            "%{fmt} = getelementptr inbounds [{len} x i8], ptr @{global}, i64 0, i64 0"
+        ));
+        let buffer = self.temp("buf");
+        lines.push(format!("%{buffer} = alloca [256 x i8]"));
+        let mut call_arguments = vec![
+            format!("ptr %{buffer}"),
+            "i64 256".to_string(),
+            format!("ptr %{fmt}"),
+        ];
+        call_arguments.extend(arguments);
+        let call = self.temp("call");
+        lines.push(format!(
+            "%{call} = call i32 (ptr, i64, ptr, ...) @snprintf({})",
+            call_arguments.join(", ")
+        ));
+        CgValue::StrPtr(format!("%{buffer}"))
     }
 
     fn string_global(&mut self, value: &str) -> String {
@@ -236,13 +341,19 @@ impl Generator {
         CgValue::Int(format!("%{temp}"))
     }
 
-    fn call(&mut self, lines: &mut Vec<String>, name: &str, args: &[Expr], env: &Env) -> CgValue {
-        let mut values = Vec::with_capacity(args.len());
+    fn call(
+        &mut self,
+        lines: &mut Vec<String>,
+        name: &str,
+        args: &[crate::ast::Argument],
+        env: &Env,
+    ) -> CgValue {
+        let mut evaluated = Vec::with_capacity(args.len());
         for arg in args {
-            values.push(self.expression(lines, arg, env));
+            evaluated.push((arg.name.clone(), self.expression(lines, &arg.value, env)));
         }
         if name == "print" {
-            let [value] = values.as_slice() else {
+            let [(_, value)] = evaluated.as_slice() else {
                 panic!("print expects one argument in codegen");
             };
             match value {
@@ -263,12 +374,18 @@ impl Generator {
                         "%{temp} = call i32 (ptr, ...) @printf(ptr @rune_fmt, i64 {int_value})"
                     ));
                 }
+                CgValue::StrPtr(pointer) => {
+                    let temp = self.temp("call");
+                    lines.push(format!(
+                        "%{temp} = call i32 (ptr, ...) @printf(ptr @rune_str_fmt, ptr {pointer})"
+                    ));
+                }
                 CgValue::IntList { .. } => panic!("print of list not supported in codegen"),
             }
             return CgValue::Int("0".to_string());
         }
         if name == "sum" {
-            let [CgValue::IntList { ptr, len }] = values.as_slice() else {
+            let [(_, CgValue::IntList { ptr, len })] = evaluated.as_slice() else {
                 panic!("sum expects an int list in codegen");
             };
             let len = *len;
@@ -292,6 +409,7 @@ impl Generator {
             lines.push(format!("%{result} = load i64, ptr %{total_slot}"));
             return CgValue::Int(format!("%{result}"));
         }
+        let values = self.ordered_arguments(name, evaluated);
         let arguments: Vec<String> = values
             .iter()
             .map(|value| format!("i64 {}", value.as_int()))
@@ -303,6 +421,43 @@ impl Generator {
             arguments.join(", ")
         ));
         CgValue::Int(format!("%{temp}"))
+    }
+
+    /// Places keyword arguments in parameter order when the signature is known.
+    fn ordered_arguments(
+        &self,
+        name: &str,
+        evaluated: Vec<(Option<String>, CgValue)>,
+    ) -> Vec<CgValue> {
+        let Some(parameters) = self.signatures.get(name) else {
+            return evaluated.into_iter().map(|(_, value)| value).collect();
+        };
+        if evaluated.iter().all(|(name, _)| name.is_none()) {
+            return evaluated.into_iter().map(|(_, value)| value).collect();
+        }
+        let mut slots: Vec<Option<CgValue>> = parameters.iter().map(|_| None).collect();
+        let mut position = 0;
+        for (keyword, value) in evaluated {
+            match keyword {
+                None => {
+                    if position < slots.len() {
+                        slots[position] = Some(value);
+                    }
+                    position += 1;
+                }
+                Some(keyword) => {
+                    let index = parameters
+                        .iter()
+                        .position(|parameter| *parameter == keyword)
+                        .unwrap_or_else(|| panic!("unknown keyword argument: {keyword}"));
+                    slots[index] = Some(value);
+                }
+            }
+        }
+        slots
+            .into_iter()
+            .map(|slot| slot.unwrap_or(CgValue::Int("0".to_string())))
+            .collect()
     }
 
     fn string_len(&self, global: &str) -> usize {
