@@ -131,7 +131,7 @@ fn statement_needs_interpreter(statement: &Stmt) -> bool {
 
 fn expression_needs_interpreter(expression: &Expr) -> bool {
     match expression {
-        Expr::Element(nodes) => !crate::element::is_renderable(nodes),
+        Expr::Element(nodes) => template_needs_interpreter(nodes),
         Expr::Attribute { .. } => true,
         Expr::List(items) => items.iter().any(expression_needs_interpreter),
         Expr::Binary { left, right, .. } => {
@@ -155,6 +155,41 @@ fn expression_needs_interpreter(expression: &Expr) -> bool {
         }
         Expr::Int(_) | Expr::String(_) | Expr::Name(_) => false,
     }
+}
+
+/// Whether an element template uses a node the native renderer cannot lower.
+fn template_needs_interpreter(nodes: &[Node]) -> bool {
+    nodes.iter().any(|node| match node {
+        Node::Text { .. } => false,
+        Node::Expression { source, .. } => match crate::parser::parse_expression(source) {
+            Ok(expression) => expression_needs_interpreter(&expression),
+            Err(_) => true,
+        },
+        Node::Element {
+            attributes,
+            children,
+            ..
+        } => {
+            attributes.iter().any(|attribute| {
+                matches!(
+                    attribute.value,
+                    Some(crate::element::AttributeValue::Expression(_))
+                )
+            }) || template_needs_interpreter(children)
+        }
+        Node::Condition {
+            condition,
+            then_body,
+            else_body,
+            ..
+        } => {
+            crate::parser::parse_expression(condition)
+                .map_or(true, |expression| expression_needs_interpreter(&expression))
+                || template_needs_interpreter(then_body)
+                || template_needs_interpreter(else_body)
+        }
+        Node::Loop { .. } | Node::Component { .. } => true,
+    })
 }
 
 pub fn int(value: i64) -> Expr {

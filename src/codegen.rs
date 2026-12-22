@@ -316,6 +316,18 @@ impl Generator {
         self.format_buffer(lines, &format, arguments)
     }
 
+    fn element_pointer(
+        &mut self,
+        lines: &mut Vec<String>,
+        nodes: &[crate::element::Node],
+        env: &Env,
+    ) -> String {
+        match self.element(lines, nodes, env) {
+            CgValue::StrPtr(pointer) => pointer,
+            _ => unreachable!("format_buffer always returns a string pointer"),
+        }
+    }
+
     fn element_nodes(
         &mut self,
         lines: &mut Vec<String>,
@@ -378,6 +390,26 @@ impl Generator {
                     format.push('>');
                     self.element_nodes(lines, children, env, format, arguments);
                     format.push_str(&format!("</{tag}>"));
+                }
+                Node::Condition {
+                    condition,
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    let expression =
+                        crate::parser::parse_expression(condition).expect("template condition");
+                    let value = self.expression(lines, &expression, env).as_int();
+                    let test = self.temp("test");
+                    lines.push(format!("%{test} = icmp ne i64 {value}, 0"));
+                    let then_pointer = self.element_pointer(lines, then_body, env);
+                    let else_pointer = self.element_pointer(lines, else_body, env);
+                    let chosen = self.temp("chosen");
+                    lines.push(format!(
+                        "%{chosen} = select i1 %{test}, ptr {then_pointer}, ptr {else_pointer}"
+                    ));
+                    format.push_str("%s");
+                    arguments.push(format!("ptr %{chosen}"));
                 }
                 _ => panic!("this element node is not compiled"),
             }

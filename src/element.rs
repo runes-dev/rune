@@ -199,6 +199,13 @@ fn renderable(nodes: &[Node], expressions: bool) -> bool {
                 .all(|attribute| !matches!(attribute.value, Some(AttributeValue::Expression(_))))
                 && renderable(children, expressions)
         }
+        Node::Condition {
+            then_body,
+            else_body,
+            ..
+        } => {
+            expressions && renderable(then_body, expressions) && renderable(else_body, expressions)
+        }
         _ => false,
     })
 }
@@ -549,6 +556,24 @@ mod tests {
             children: Vec::new(),
             position: position(1, 1),
         }]));
+    }
+
+    #[test]
+    fn test_condition_is_renderable_but_not_static() {
+        let node = Node::Condition {
+            condition: "active".to_string(),
+            then_body: vec![Node::Text {
+                value: "on".to_string(),
+                position: position(1, 1),
+            }],
+            else_body: vec![Node::Text {
+                value: "off".to_string(),
+                position: position(1, 1),
+            }],
+            position: position(1, 1),
+        };
+        assert!(!is_static(std::slice::from_ref(&node)));
+        assert!(is_renderable(&[node]));
     }
 
     #[test]
