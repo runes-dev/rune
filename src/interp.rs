@@ -173,7 +173,7 @@ impl Value {
             Value::List(items) | Value::Tuple(items) => Ok(items.clone()),
             Value::View { items, .. } => Ok(items.clone()),
             Value::Dict(entries) => Ok(entries.iter().map(|(key, _)| key.clone()).collect()),
-            Value::Set(items) => Ok(items.clone()),
+            Value::Set(items) => Ok(cpython_set_order(items).unwrap_or_else(|| items.clone())),
             Value::File(state) => Ok(state
                 .data
                 .get(state.position..)
@@ -294,7 +294,12 @@ impl Value {
                 if items.is_empty() {
                     return "set()".to_string();
                 }
-                let inner = items.iter().map(Value::repr).collect::<Vec<_>>().join(", ");
+                let ordered = cpython_set_order(items).unwrap_or_else(|| items.clone());
+                let inner = ordered
+                    .iter()
+                    .map(Value::repr)
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 format!("{{{inner}}}")
             }
             Value::Range { start, stop, step } => {
@@ -3130,6 +3135,70 @@ fn close_value(value: Value) -> Result<(), String> {
     }
 }
 
+/// The hash CPython gives an int or bool, or `None` for other values.
+fn cpython_int_hash(value: &Value) -> Option<i64> {
+    match value {
+        Value::Int(number) => Some(if *number == -1 { -2 } else { *number }),
+        Value::Bool(flag) => Some(i64::from(*flag)),
+        _ => None,
+    }
+}
+
+/// Places a value in an open addressing table exactly as CPython's set
+/// does, and reports whether it was new.
+fn set_insert_table(table: &mut [Option<Value>], mask: usize, value: &Value, hash: i64) -> bool {
+    let mut index = hash as u64 as usize & mask;
+    let mut perturb = hash as u64;
+    loop {
+        match &table[index] {
+            Some(existing) => {
+                if values_equal(existing, value) {
+                    return false;
+                }
+            }
+            None => {
+                table[index] = Some(value.clone());
+                return true;
+            }
+        }
+        perturb >>= 5;
+        index = (index * 5 + 1 + perturb as usize) & mask;
+    }
+}
+
+/// The order CPython iterates a set of ints in, following its hash table;
+/// `None` when a value has no reproducible hash, such as a string.
+fn cpython_set_order(items: &[Value]) -> Option<Vec<Value>> {
+    let mut table: Vec<Option<Value>> = vec![None; 8];
+    let mut mask = 7usize;
+    let mut fill = 0usize;
+    let mut used = 0usize;
+    for item in items {
+        let hash = cpython_int_hash(item)?;
+        if set_insert_table(&mut table, mask, item, hash) {
+            fill += 1;
+            used += 1;
+        }
+        if fill * 5 >= mask * 3 {
+            let minused = if used > 50000 { used * 2 } else { used * 4 };
+            let mut size = 8;
+            while size <= minused {
+                size <<= 1;
+            }
+            let mut resized: Vec<Option<Value>> = vec![None; size];
+            let new_mask = size - 1;
+            for entry in table.iter().flatten() {
+                let hash = cpython_int_hash(entry).expect("only ints enter the table");
+                set_insert_table(&mut resized, new_mask, entry, hash);
+            }
+            table = resized;
+            mask = new_mask;
+            fill = used;
+        }
+    }
+    Some(table.into_iter().flatten().collect())
+}
+
 /// Inserts a value into a set unless an equal one is present.
 fn set_insert(items: &mut Vec<Value>, value: Value) {
     if !items.iter().any(|item| values_equal(item, &value)) {
@@ -4717,6 +4786,24 @@ mod tests {
         assert_eq!(
             lines("pairs = [(1, 2), (3, 4)]\nprint(sum(a * b for a, b in pairs))\n"),
             vec!["14"]
+        );
+    }
+
+    #[test]
+    fn test_run_orders_an_int_set_like_cpython() {
+        // These expected strings come from CPython 3.14.
+        assert_eq!(
+            lines("print({3, 1, 2})\nprint({10, 1, 2})\nprint({8, 0})\nprint({16, 0, 8})\nprint({100, 3, 7})\nprint({-3, 5})\nprint({5, -3})\nprint({-1, 2})\n"),
+            vec![
+                "{1, 2, 3}",
+                "{1, 10, 2}",
+                "{8, 0}",
+                "{16, 0, 8}",
+                "{3, 100, 7}",
+                "{5, -3}",
+                "{-3, 5}",
+                "{2, -1}"
+            ]
         );
     }
 
