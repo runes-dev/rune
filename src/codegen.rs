@@ -277,6 +277,7 @@ impl Generator {
                 | Stmt::AssignTargets { .. }
                 | Stmt::SetSubscript { .. }
                 | Stmt::Try { .. }
+                | Stmt::Assert { .. }
                 | Stmt::Raise(_) => panic!("this statement is not compiled"),
                 Stmt::If {
                     condition,

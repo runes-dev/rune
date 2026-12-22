@@ -291,6 +291,18 @@ impl Parser {
                 Ok(Stmt::Pass)
             }
             Token::Try => self.try_statement(),
+            Token::Assert => {
+                self.advance();
+                let condition = self.expression()?;
+                let message = if self.peek() == &Token::Comma {
+                    self.advance();
+                    Some(self.expression()?)
+                } else {
+                    None
+                };
+                self.end_statement()?;
+                Ok(Stmt::Assert { condition, message })
+            }
             Token::Raise => {
                 self.advance();
                 let value = if matches!(self.peek(), Token::Newline) {

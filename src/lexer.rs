@@ -30,6 +30,7 @@ pub enum Token {
     Finally,
     Raise,
     Lambda,
+    Assert,
     Return,
     Plus,
     PlusEq,
@@ -526,6 +527,7 @@ fn keyword(word: &str) -> Token {
         "finally" => Token::Finally,
         "raise" => Token::Raise,
         "lambda" => Token::Lambda,
+        "assert" => Token::Assert,
         "return" => Token::Return,
         _ => Token::Name(word.to_string()),
     }

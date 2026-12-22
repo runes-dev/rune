@@ -807,6 +807,19 @@ impl Interpreter {
                 }
                 result
             }
+            Stmt::Assert { condition, message } => {
+                if self.eval(condition, local)?.truthy() {
+                    Ok(Flow::Normal)
+                } else {
+                    let message = match message {
+                        Some(message) => {
+                            format!("AssertionError: {}", self.eval(message, local)?.display())
+                        }
+                        None => "AssertionError: ".to_string(),
+                    };
+                    Err(message)
+                }
+            }
             Stmt::Raise(value) => {
                 let Some(value) = value else {
                     return Err("RuntimeError: No active exception to reraise".to_string());
@@ -3793,6 +3806,30 @@ mod tests {
         let items = parser::parse("x = 1\nx()\n").unwrap();
         let mut interpreter = Interpreter::default();
         assert!(interpreter.run(&items).is_err());
+    }
+
+    #[test]
+    fn test_run_passes_a_true_assertion() {
+        assert_eq!(
+            lines("assert 1 < 2\nassert [1], \"never\"\nprint(\"ok\")\n"),
+            vec!["ok"]
+        );
+    }
+
+    #[test]
+    fn test_run_rejects_a_false_assertion() {
+        let items = parser::parse("assert 1 > 2\n").unwrap();
+        let mut interpreter = Interpreter::default();
+        let error = interpreter.run(&items).unwrap_err();
+        assert!(error.starts_with("AssertionError"), "{error}");
+    }
+
+    #[test]
+    fn test_run_assertion_message_is_caught() {
+        assert_eq!(
+            lines("try:\n    assert 0, \"nope\"\nexcept AssertionError as error:\n    print(\"caught:\", error)\n"),
+            vec!["caught: nope"]
+        );
     }
 
     #[test]

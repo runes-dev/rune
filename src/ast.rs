@@ -173,6 +173,11 @@ pub enum Stmt {
     },
     /// `raise` with an optional exception value.
     Raise(Option<Expr>),
+    /// `assert condition[, message]`.
+    Assert {
+        condition: Expr,
+        message: Option<Expr>,
+    },
     SetAttribute {
         object: String,
         name: String,
@@ -524,6 +529,7 @@ impl Checker<'_> {
             | Stmt::AssignTargets { .. }
             | Stmt::SetSubscript { .. }
             | Stmt::Try { .. }
+            | Stmt::Assert { .. }
             | Stmt::Raise(_) => true,
             Stmt::Pass => false,
             Stmt::Return(value) | Stmt::Expr(value) => self.expression(value),
