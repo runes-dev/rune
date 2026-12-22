@@ -1133,6 +1133,14 @@ impl Interpreter {
                     defaults: std::rc::Rc::new(evaluated),
                 })
             }
+            Expr::GenExpr { element, clauses } => {
+                // Eager: it behaves like a list where it is consumed.
+                let mut values = Vec::new();
+                for mut scope in self.comprehension_scopes(clauses, local)? {
+                    values.push(self.eval(element, &mut scope)?);
+                }
+                Ok(Value::List(values))
+            }
             Expr::ListComp { element, clauses } => {
                 let mut values = Vec::new();
                 for mut scope in self.comprehension_scopes(clauses, local)? {
@@ -4336,6 +4344,22 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&directory);
         assert_eq!(result, vec!["missing"]);
+    }
+
+    #[test]
+    fn test_run_feeds_a_generator_expression_to_builtins() {
+        assert_eq!(
+            lines("items = [1, 2, 3]\nprint(sum(x * 2 for x in items))\nprint(any(x > 2 for x in items))\nprint(list(x for x in items if x % 2))\nprint(sorted(x % 3 for x in items))\n"),
+            vec!["12", "True", "[1, 3]", "[0, 1, 2]"]
+        );
+    }
+
+    #[test]
+    fn test_run_reads_a_nested_generator_expression() {
+        assert_eq!(
+            lines("pairs = [(1, 2), (3, 4)]\nprint(sum(a * b for a, b in pairs))\n"),
+            vec!["14"]
+        );
     }
 
     #[test]

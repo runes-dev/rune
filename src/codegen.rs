@@ -472,6 +472,7 @@ impl Generator {
             | Expr::Dict(_)
             | Expr::Set(_)
             | Expr::SetComp { .. }
+            | Expr::GenExpr { .. }
             | Expr::ListComp { .. }
             | Expr::DictComp { .. }
             | Expr::Lambda { .. } => panic!("this expression is not compiled"),

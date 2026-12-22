@@ -46,6 +46,11 @@ pub enum Expr {
         element: Box<Expr>,
         clauses: Vec<CompClause>,
     },
+    /// `(element for target in iterable ...)`.
+    GenExpr {
+        element: Box<Expr>,
+        clauses: Vec<CompClause>,
+    },
     /// `[element for target in iterable if condition ...]`.
     ListComp {
         element: Box<Expr>,
@@ -610,6 +615,7 @@ impl Checker<'_> {
             | Expr::Dict(_)
             | Expr::Set(_)
             | Expr::SetComp { .. }
+            | Expr::GenExpr { .. }
             | Expr::ListComp { .. }
             | Expr::DictComp { .. }
             | Expr::Lambda { .. } => true,

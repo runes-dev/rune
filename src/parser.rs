@@ -753,7 +753,14 @@ impl Parser {
                     Expr::Tuple(Vec::new())
                 } else {
                     let value = self.expression()?;
-                    if self.peek() == &Token::Comma {
+                    if self.peek() == &Token::For {
+                        let clauses = self.comprehension_clauses()?;
+                        self.expect(&Token::RParen)?;
+                        Expr::GenExpr {
+                            element: Box::new(value),
+                            clauses,
+                        }
+                    } else if self.peek() == &Token::Comma {
                         let mut items = vec![value];
                         while self.peek() == &Token::Comma {
                             self.advance();
@@ -999,7 +1006,19 @@ impl Parser {
         let mut args = Vec::new();
         if self.peek() != &Token::RParen {
             loop {
-                args.push(self.argument()?);
+                let argument = self.argument()?;
+                // A generator expression may be the sole argument
+                // without its own parentheses: f(x for x in items).
+                let argument = if self.peek() == &Token::For {
+                    let clauses = self.comprehension_clauses()?;
+                    ast::Argument::positional(Expr::GenExpr {
+                        element: Box::new(argument.value),
+                        clauses,
+                    })
+                } else {
+                    argument
+                };
+                args.push(argument);
                 if self.peek() == &Token::Comma {
                     self.advance();
                     if self.peek() == &Token::RParen {
