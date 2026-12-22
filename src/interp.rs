@@ -189,6 +189,15 @@ impl Value {
     }
 }
 
+/// How a statement ends: normally, or by leaving its block.
+#[derive(Clone, Debug, PartialEq)]
+enum Flow {
+    Normal,
+    Return(Value),
+    Break,
+    Continue,
+}
+
 #[derive(Default)]
 pub struct Interpreter {
     functions: HashMap<String, Function>,
@@ -209,9 +218,13 @@ impl Interpreter {
                 Item::Class(class) => {
                     self.classes.insert(class.name.clone(), class.clone());
                 }
-                Item::Stmt(statement) => {
-                    self.exec(statement, &mut scope)?;
-                }
+                Item::Stmt(statement) => match self.exec(statement, &mut scope)? {
+                    Flow::Normal => {}
+                    Flow::Break | Flow::Continue => {
+                        return Err("'break' outside loop".to_string());
+                    }
+                    Flow::Return(_) => return Err("'return' outside function".to_string()),
+                },
             }
         }
         if !self.pending.is_empty() {
@@ -233,17 +246,30 @@ impl Interpreter {
         &mut self,
         statement: &Stmt,
         local: &mut HashMap<String, Value>,
-    ) -> Result<Option<Value>, String> {
+    ) -> Result<Flow, String> {
         match statement {
-            Stmt::Return(value) => Ok(Some(self.eval(value, local)?)),
+            Stmt::Return(value) => Ok(Flow::Return(self.eval(value, local)?)),
+            Stmt::Break => Ok(Flow::Break),
+            Stmt::Continue => Ok(Flow::Continue),
+            Stmt::Pass => Ok(Flow::Normal),
             Stmt::Expr(value) => {
                 self.eval(value, local)?;
-                Ok(None)
+                Ok(Flow::Normal)
             }
             Stmt::Assign { name, value } => {
                 let value = self.eval(value, local)?;
                 local.insert(name.clone(), value);
-                Ok(None)
+                Ok(Flow::Normal)
+            }
+            Stmt::AugAssign { name, op, value } => {
+                let current = local
+                    .get(name)
+                    .cloned()
+                    .ok_or_else(|| format!("undefined name: {name}"))?;
+                let right = self.eval(value, local)?;
+                let result = binary_values(*op, &current, &right)?;
+                local.insert(name.clone(), result);
+                Ok(Flow::Normal)
             }
             Stmt::SetAttribute {
                 object,
@@ -254,7 +280,7 @@ impl Interpreter {
                 match local.get_mut(object) {
                     Some(Value::Instance(instance)) => {
                         instance.fields.insert(name.clone(), value);
-                        Ok(None)
+                        Ok(Flow::Normal)
                     }
                     _ => Err(format!("cannot set {object}.{name}: not an instance")),
                 }
@@ -279,19 +305,23 @@ impl Interpreter {
                 let items = self.eval(iterable, local)?.items()?;
                 for item in items {
                     bind(local, target, item)?;
-                    if let Some(value) = self.exec_block(body, local)? {
-                        return Ok(Some(value));
+                    match self.exec_block(body, local)? {
+                        Flow::Normal | Flow::Continue => {}
+                        Flow::Break => break,
+                        flow @ Flow::Return(_) => return Ok(flow),
                     }
                 }
-                Ok(None)
+                Ok(Flow::Normal)
             }
             Stmt::While { condition, body } => {
                 while self.eval(condition, local)?.truthy() {
-                    if let Some(value) = self.exec_block(body, local)? {
-                        return Ok(Some(value));
+                    match self.exec_block(body, local)? {
+                        Flow::Normal | Flow::Continue => {}
+                        Flow::Break => break,
+                        flow @ Flow::Return(_) => return Ok(flow),
                     }
                 }
-                Ok(None)
+                Ok(Flow::Normal)
             }
         }
     }
@@ -300,13 +330,14 @@ impl Interpreter {
         &mut self,
         body: &[Stmt],
         local: &mut HashMap<String, Value>,
-    ) -> Result<Option<Value>, String> {
+    ) -> Result<Flow, String> {
         for statement in body {
-            if let Some(value) = self.exec(statement, local)? {
-                return Ok(Some(value));
+            let flow = self.exec(statement, local)?;
+            if flow != Flow::Normal {
+                return Ok(flow);
             }
         }
-        Ok(None)
+        Ok(Flow::Normal)
     }
 
     fn eval(&mut self, expr: &Expr, local: &HashMap<String, Value>) -> Result<Value, String> {
@@ -333,6 +364,28 @@ impl Interpreter {
                 Ok(Value::List(values))
             }
             Expr::Binary { op, left, right } => self.binary(*op, left, right, local),
+            Expr::And { left, right } => {
+                let left = self.eval(left, local)?;
+                if left.truthy() {
+                    self.eval(right, local)
+                } else {
+                    Ok(left)
+                }
+            }
+            Expr::Or { left, right } => {
+                let left = self.eval(left, local)?;
+                if left.truthy() {
+                    Ok(left)
+                } else {
+                    self.eval(right, local)
+                }
+            }
+            Expr::Not(value) => Ok(Value::Bool(!self.eval(value, local)?.truthy())),
+            Expr::Subscript { value, index } => {
+                let value = self.eval(value, local)?;
+                let index = self.eval(index, local)?;
+                subscript(&value, &index)
+            }
             Expr::Call { name, args } => self.call(name, args, local),
             Expr::Element(nodes) => Ok(Value::Element(self.eval_template(nodes, local)?)),
             Expr::FString(parts) => {
@@ -491,9 +544,12 @@ impl Interpreter {
             );
         }
         match self.exec_block(&function.body, &mut scope)? {
-            Some(Value::Element(nodes)) => rendered.extend(nodes),
-            Some(_) => return Err(format!("component {name} must return an element")),
-            None => {}
+            Flow::Return(Value::Element(nodes)) => rendered.extend(nodes),
+            Flow::Return(_) => return Err(format!("component {name} must return an element")),
+            Flow::Normal => {}
+            Flow::Break | Flow::Continue => {
+                return Err(format!("'{name}' used outside a loop"));
+            }
         }
         Ok(())
     }
@@ -580,8 +636,9 @@ impl Interpreter {
         let self_name = method.parameters[0].clone();
         scope.insert(self_name.clone(), Value::Instance(instance));
         match self.exec_block(&method.body, &mut scope)? {
-            Some(result) => Ok(result),
-            None => Ok(Value::None),
+            Flow::Return(result) => Ok(result),
+            Flow::Normal => Ok(Value::None),
+            Flow::Break | Flow::Continue => Err("loop control outside a loop".to_string()),
         }
     }
 
@@ -620,7 +677,13 @@ impl Interpreter {
             .zip(values)
             .collect();
         scope.insert(self_name.clone(), Value::Instance(instance));
-        self.exec_block(&init.body, &mut scope)?;
+        match self.exec_block(&init.body, &mut scope)? {
+            Flow::Return(_) => return Err(format!("'return' in __init__ of {}", class.name)),
+            Flow::Break | Flow::Continue => {
+                return Err("'break' outside loop".to_string());
+            }
+            Flow::Normal => {}
+        }
         match scope.remove(&self_name) {
             Some(Value::Instance(instance)) => Ok(Value::Instance(instance)),
             _ => Err(format!("__init__ of {} lost self", class.name)),
@@ -694,8 +757,9 @@ impl Interpreter {
             ));
         }
         match self.exec_block(&function.body, &mut scope)? {
-            Some(result) => Ok(result),
-            None => Ok(Value::None),
+            Flow::Return(result) => Ok(result),
+            Flow::Normal => Ok(Value::None),
+            Flow::Break | Flow::Continue => Err("loop control outside a loop".to_string()),
         }
     }
 
@@ -996,6 +1060,43 @@ fn mixed_binary(op: BinaryOp, left: &Value, right: &Value) -> Result<Value, Stri
         }
         BinaryOp::Pow => Ok(Value::Float(left_number.powf(right_number))),
         _ => Err("unsupported operation".to_string()),
+    }
+}
+
+/// `value[index]` with Python's negative index and bounds rules.
+fn subscript(value: &Value, index: &Value) -> Result<Value, String> {
+    let index = index.as_int()?;
+    let length = match value {
+        Value::List(_) | Value::Str(_) | Value::Range { .. } => value.len()?,
+        _ => {
+            return Err(format!(
+                "'{}' object is not subscriptable",
+                value.type_name()
+            ))
+        }
+    };
+    let position = if index < 0 {
+        index + length as i64
+    } else {
+        index
+    };
+    if position < 0 || position >= length as i64 {
+        return Err("index out of range".to_string());
+    }
+    let position = position as usize;
+    match value {
+        Value::List(items) => Ok(items[position].clone()),
+        Value::Str(text) => Ok(Value::Str(
+            text.chars()
+                .nth(position)
+                .map(String::from)
+                .unwrap_or_default(),
+        )),
+        Value::Range { start, stop, step } => {
+            let _ = stop;
+            Ok(Value::Int(start + position as i64 * step))
+        }
+        _ => unreachable!("checked above"),
     }
 }
 
@@ -1600,5 +1701,88 @@ mod tests {
             lines("print(range(3))\nprint(range(1, 7, 2))\n"),
             vec!["range(0, 3)", "range(1, 7, 2)"]
         );
+    }
+
+    #[test]
+    fn test_run_breaks_and_continues_a_loop() {
+        assert_eq!(
+            lines("for v in [1, 2, 3, 4]:\n    if v == 2:\n        continue\n    if v == 4:\n        break\n    print(v)\n"),
+            vec!["1", "3"]
+        );
+    }
+
+    #[test]
+    fn test_run_runs_an_elif_chain() {
+        assert_eq!(
+            lines("def sign(n):\n    if n < 0:\n        return \"neg\"\n    elif n == 0:\n        return \"zero\"\n    else:\n        return \"pos\"\nfor n in [-2, 0, 3]:\n    print(sign(n))\n"),
+            vec!["neg", "zero", "pos"]
+        );
+    }
+
+    #[test]
+    fn test_run_augments_an_assignment() {
+        assert_eq!(
+            lines("x = 10\nx += 5\nx -= 3\nx *= 2\nx //= 5\nx **= 3\nx %= 7\nprint(x)\n"),
+            vec!["1"]
+        );
+    }
+
+    #[test]
+    fn test_run_rejects_an_augmented_assignment_of_an_undefined_name() {
+        let items = parser::parse("x += 1\n").unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
+    }
+
+    #[test]
+    fn test_run_and_and_or_return_an_operand() {
+        assert_eq!(
+            lines(
+                "print(1 and 2)\nprint(0 and 2)\nprint(1 or 2)\nprint(0 or 2)\nprint([] or [1])\n"
+            ),
+            vec!["2", "0", "1", "2", "[1]"]
+        );
+    }
+
+    #[test]
+    fn test_run_not_returns_a_bool() {
+        assert_eq!(lines("print(not 1)\nprint(not 0)\n"), vec!["False", "True"]);
+    }
+
+    #[test]
+    fn test_run_reads_a_subscript() {
+        assert_eq!(
+            lines("items = [10, 20, 30]\nprint(items[0])\nprint(items[-1])\nprint(\"abc\"[1])\n"),
+            vec!["10", "30", "b"]
+        );
+    }
+
+    #[test]
+    fn test_run_rejects_an_out_of_range_subscript() {
+        let items = parser::parse("items = [1]\nprint(items[3])\n").unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
+    }
+
+    #[test]
+    fn test_run_rejects_a_subscript_of_a_non_sequence() {
+        let items = parser::parse("print(1[0])\n").unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
+    }
+
+    #[test]
+    fn test_run_leaves_a_loop_with_break_in_while_true() {
+        assert_eq!(
+            lines("x = 0\nwhile True:\n    x += 1\n    if x > 2:\n        break\nprint(x)\n"),
+            vec!["3"]
+        );
+    }
+
+    #[test]
+    fn test_run_rejects_break_outside_a_loop() {
+        let items = parser::parse("break\n").unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
     }
 }

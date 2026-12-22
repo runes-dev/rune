@@ -270,6 +270,10 @@ impl Generator {
                     env.insert(name.clone(), value);
                 }
                 Stmt::SetAttribute { .. } => panic!("attributes are not compiled"),
+                Stmt::Pass => {}
+                Stmt::Break | Stmt::Continue | Stmt::AugAssign { .. } => {
+                    panic!("this statement is not compiled")
+                }
                 Stmt::If {
                     condition,
                     then_body,
@@ -451,6 +455,9 @@ impl Generator {
             Expr::Attribute { value, name } => self.attribute(lines, value, name, env),
             Expr::MethodCall { object, name, args } => {
                 self.method_call(lines, object, name, args, env)
+            }
+            Expr::And { .. } | Expr::Or { .. } | Expr::Not(_) | Expr::Subscript { .. } => {
+                panic!("this expression is not compiled")
             }
         }
     }

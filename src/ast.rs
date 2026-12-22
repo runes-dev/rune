@@ -54,6 +54,21 @@ pub enum Expr {
         left: Box<Expr>,
         right: Box<Expr>,
     },
+    /// Short-circuit `and`: returns the left operand when it is falsy.
+    And {
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    /// Short-circuit `or`: returns the left operand when it is truthy.
+    Or {
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    Not(Box<Expr>),
+    Subscript {
+        value: Box<Expr>,
+        index: Box<Expr>,
+    },
     Call {
         name: String,
         args: Vec<Argument>,
@@ -93,9 +108,17 @@ pub enum Stmt {
         condition: Expr,
         body: Vec<Stmt>,
     },
+    Break,
+    Continue,
+    Pass,
     Return(Expr),
     Assign {
         name: String,
+        value: Expr,
+    },
+    AugAssign {
+        name: String,
+        op: BinaryOp,
         value: Expr,
     },
     SetAttribute {
@@ -407,6 +430,9 @@ impl Checker<'_> {
             Stmt::While { condition, body } => {
                 self.expression(condition) || body.iter().any(|stmt| self.statement(stmt))
             }
+            // Loop control and augmented assignment stay in the interpreter.
+            Stmt::Break | Stmt::Continue | Stmt::AugAssign { .. } => true,
+            Stmt::Pass => false,
             Stmt::Return(value) | Stmt::Expr(value) => self.expression(value),
             Stmt::Assign { name, value } => {
                 match value {
@@ -455,6 +481,8 @@ impl Checker<'_> {
                         BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Le | BinaryOp::Ge | BinaryOp::Add
                     ) && (self.is_string(left) || self.is_string(right)))
             }
+            // The native codegen does not lower these yet.
+            Expr::And { .. } | Expr::Or { .. } | Expr::Not(_) | Expr::Subscript { .. } => true,
             Expr::Call { name, args } => self.call(name, args),
             Expr::FString(parts) => parts.iter().any(|part| match part {
                 FStringPart::Text(_) => false,

@@ -19,14 +19,27 @@ pub enum Token {
     For,
     In,
     While,
+    Break,
+    Continue,
+    Pass,
+    And,
+    Or,
+    Not,
     Return,
     Plus,
+    PlusEq,
     Minus,
+    MinusEq,
     Star,
     StarStar,
+    StarStarEq,
+    StarEq,
     Slash,
     SlashSlash,
+    SlashSlashEq,
+    SlashEq,
     Percent,
+    PercentEq,
     Lt,
     Gt,
     Le,
@@ -105,12 +118,27 @@ impl Lexer {
         while let Some((index, ch)) = chars.next() {
             match ch {
                 ' ' | '\t' | '\r' => {}
-                '+' => self.tokens.push(Token::Plus),
+                '+' => {
+                    if chars.peek().is_some_and(|(_, c)| *c == '=') {
+                        chars.next();
+                        self.tokens.push(Token::PlusEq);
+                    } else {
+                        self.tokens.push(Token::Plus);
+                    }
+                }
                 '-' => self.push_minus(&mut chars),
                 '*' => {
                     if chars.peek().is_some_and(|(_, c)| *c == '*') {
                         chars.next();
-                        self.tokens.push(Token::StarStar);
+                        if chars.peek().is_some_and(|(_, c)| *c == '=') {
+                            chars.next();
+                            self.tokens.push(Token::StarStarEq);
+                        } else {
+                            self.tokens.push(Token::StarStar);
+                        }
+                    } else if chars.peek().is_some_and(|(_, c)| *c == '=') {
+                        chars.next();
+                        self.tokens.push(Token::StarEq);
                     } else {
                         self.tokens.push(Token::Star);
                     }
@@ -118,12 +146,27 @@ impl Lexer {
                 '/' => {
                     if chars.peek().is_some_and(|(_, c)| *c == '/') {
                         chars.next();
-                        self.tokens.push(Token::SlashSlash);
+                        if chars.peek().is_some_and(|(_, c)| *c == '=') {
+                            chars.next();
+                            self.tokens.push(Token::SlashSlashEq);
+                        } else {
+                            self.tokens.push(Token::SlashSlash);
+                        }
+                    } else if chars.peek().is_some_and(|(_, c)| *c == '=') {
+                        chars.next();
+                        self.tokens.push(Token::SlashEq);
                     } else {
                         self.tokens.push(Token::Slash);
                     }
                 }
-                '%' => self.tokens.push(Token::Percent),
+                '%' => {
+                    if chars.peek().is_some_and(|(_, c)| *c == '=') {
+                        chars.next();
+                        self.tokens.push(Token::PercentEq);
+                    } else {
+                        self.tokens.push(Token::Percent);
+                    }
+                }
                 '<' => {
                     if chars.peek().is_some_and(|(_, c)| *c == '=') {
                         chars.next();
@@ -290,11 +333,16 @@ impl Lexer {
     }
 
     fn push_minus(&mut self, chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>) {
-        if chars.peek().is_some_and(|(_, ch)| *ch == '>') {
-            chars.next();
-            self.tokens.push(Token::Arrow);
-        } else {
-            self.tokens.push(Token::Minus);
+        match chars.peek() {
+            Some((_, '>')) => {
+                chars.next();
+                self.tokens.push(Token::Arrow);
+            }
+            Some((_, '=')) => {
+                chars.next();
+                self.tokens.push(Token::MinusEq);
+            }
+            _ => self.tokens.push(Token::Minus),
         }
     }
 
@@ -442,6 +490,12 @@ fn keyword(word: &str) -> Token {
         "for" => Token::For,
         "in" => Token::In,
         "while" => Token::While,
+        "break" => Token::Break,
+        "continue" => Token::Continue,
+        "pass" => Token::Pass,
+        "and" => Token::And,
+        "or" => Token::Or,
+        "not" => Token::Not,
         "return" => Token::Return,
         _ => Token::Name(word.to_string()),
     }

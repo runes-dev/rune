@@ -945,6 +945,46 @@ fn parity_builtins() {
 }
 
 #[test]
+fn parity_control_flow() {
+    let source = write_local_workload(
+        "control-flow",
+        concat!(
+            "def classify(n):\n",
+            "    if n < 0:\n",
+            "        return \"negative\"\n",
+            "    elif n == 0:\n",
+            "        return \"zero\"\n",
+            "    else:\n",
+            "        return \"positive\"\n",
+            "for n in [-1, 0, 1]:\n",
+            "    print(classify(n))\n",
+            "total = 0\n",
+            "for v in [1, 2, 3, 4, 5]:\n",
+            "    if v % 2 == 0:\n",
+            "        continue\n",
+            "    if v > 4:\n",
+            "        break\n",
+            "    total += v\n",
+            "print(total)\n",
+            "x = 0\n",
+            "while True:\n",
+            "    x += 1\n",
+            "    if x > 2:\n",
+            "        break\n",
+            "print(x)\n",
+            "print(1 and 2)\n",
+            "print(0 or \"x\")\n",
+            "print(not 1)\n",
+            "items = [10, 20, 30]\n",
+            "print(items[0], items[-1])\n",
+            "print(\"abc\"[1])\n",
+        ),
+    );
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn parity_print_options() {
     let source = write_local_workload(
         "print-options",
