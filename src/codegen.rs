@@ -464,7 +464,9 @@ impl Generator {
             | Expr::Subscript { .. }
             | Expr::Slice { .. }
             | Expr::Tuple(_)
-            | Expr::Dict(_) => panic!("this expression is not compiled"),
+            | Expr::Dict(_)
+            | Expr::ListComp { .. }
+            | Expr::DictComp { .. } => panic!("this expression is not compiled"),
         }
     }
 

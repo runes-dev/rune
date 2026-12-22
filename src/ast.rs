@@ -35,6 +35,21 @@ pub enum Expr {
     List(Vec<Expr>),
     Tuple(Vec<Expr>),
     Dict(Vec<(Expr, Expr)>),
+    /// `[element for target in iterable if condition]`.
+    ListComp {
+        element: Box<Expr>,
+        target: String,
+        iterable: Box<Expr>,
+        condition: Option<Box<Expr>>,
+    },
+    /// `{key: value for target in iterable if condition}`.
+    DictComp {
+        key: Box<Expr>,
+        value: Box<Expr>,
+        target: String,
+        iterable: Box<Expr>,
+        condition: Option<Box<Expr>>,
+    },
     Element(Vec<Node>),
     FString(Vec<FStringPart>),
     Attribute {
@@ -529,7 +544,9 @@ impl Checker<'_> {
             | Expr::Subscript { .. }
             | Expr::Slice { .. }
             | Expr::Tuple(_)
-            | Expr::Dict(_) => true,
+            | Expr::Dict(_)
+            | Expr::ListComp { .. }
+            | Expr::DictComp { .. } => true,
             Expr::Call { name, args } => self.call(name, args),
             Expr::FString(parts) => parts.iter().any(|part| match part {
                 FStringPart::Text(_) => false,

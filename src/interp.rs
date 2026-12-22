@@ -568,6 +568,55 @@ impl Interpreter {
                 }
                 Ok(Value::Dict(values))
             }
+            Expr::ListComp {
+                element,
+                target,
+                iterable,
+                condition,
+            } => {
+                let items = self.eval(iterable, local)?.items()?;
+                let mut values = Vec::new();
+                for item in items {
+                    let mut scope = local.clone();
+                    bind(&mut scope, target, item)?;
+                    if let Some(condition) = condition {
+                        if !self.eval(condition, &mut scope)?.truthy() {
+                            continue;
+                        }
+                    }
+                    values.push(self.eval(element, &mut scope)?);
+                }
+                Ok(Value::List(values))
+            }
+            Expr::DictComp {
+                key,
+                value,
+                target,
+                iterable,
+                condition,
+            } => {
+                let items = self.eval(iterable, local)?.items()?;
+                let mut entries: Vec<(Value, Value)> = Vec::new();
+                for item in items {
+                    let mut scope = local.clone();
+                    bind(&mut scope, target, item)?;
+                    if let Some(condition) = condition {
+                        if !self.eval(condition, &mut scope)?.truthy() {
+                            continue;
+                        }
+                    }
+                    let entry_key = self.eval(key, &mut scope)?;
+                    let entry_value = self.eval(value, &mut scope)?;
+                    match entries
+                        .iter_mut()
+                        .find(|(candidate, _)| values_equal(candidate, &entry_key))
+                    {
+                        Some(entry) => entry.1 = entry_value,
+                        None => entries.push((entry_key, entry_value)),
+                    }
+                }
+                Ok(Value::Dict(entries))
+            }
             Expr::Name(name) => {
                 if let Some(value) = local.get(name) {
                     return Ok(value.clone());
@@ -2937,6 +2986,30 @@ mod tests {
         let items = parser::parse("print([1, 2][::0])\n").unwrap();
         let mut interpreter = Interpreter::default();
         assert!(interpreter.run(&items).is_err());
+    }
+
+    #[test]
+    fn test_run_reads_a_list_comprehension() {
+        assert_eq!(
+            lines("squares = [x * x for x in range(5)]\nprint(squares)\nprint([x for x in range(10) if x % 2 == 0])\n"),
+            vec!["[0, 1, 4, 9, 16]", "[0, 2, 4, 6, 8]"]
+        );
+    }
+
+    #[test]
+    fn test_run_reads_a_dict_comprehension() {
+        assert_eq!(
+            lines("print({x: x * 2 for x in range(3)})\nprint({k: len(k) for k in [\"a\", \"bb\"] if len(k) > 1})\n"),
+            vec!["{0: 0, 1: 2, 2: 4}", "{'bb': 2}"]
+        );
+    }
+
+    #[test]
+    fn test_run_unpacks_a_comprehension_target() {
+        assert_eq!(
+            lines("pairs = [(1, 2), (3, 4)]\nprint([a + b for a, b in pairs])\n"),
+            vec!["[3, 7]"]
+        );
     }
 
     #[test]
