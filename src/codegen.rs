@@ -469,6 +469,8 @@ impl Generator {
             | Expr::Slice { .. }
             | Expr::Tuple(_)
             | Expr::Dict(_)
+            | Expr::Set(_)
+            | Expr::SetComp { .. }
             | Expr::ListComp { .. }
             | Expr::DictComp { .. }
             | Expr::Lambda { .. } => panic!("this expression is not compiled"),

@@ -41,6 +41,11 @@ pub enum Expr {
     List(Vec<Expr>),
     Tuple(Vec<Expr>),
     Dict(Vec<(Expr, Expr)>),
+    Set(Vec<Expr>),
+    SetComp {
+        element: Box<Expr>,
+        clauses: Vec<CompClause>,
+    },
     /// `[element for target in iterable if condition ...]`.
     ListComp {
         element: Box<Expr>,
@@ -597,6 +602,8 @@ impl Checker<'_> {
             | Expr::Slice { .. }
             | Expr::Tuple(_)
             | Expr::Dict(_)
+            | Expr::Set(_)
+            | Expr::SetComp { .. }
             | Expr::ListComp { .. }
             | Expr::DictComp { .. }
             | Expr::Lambda { .. } => true,

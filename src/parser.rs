@@ -805,35 +805,12 @@ impl Parser {
             }
             Token::LBrace => {
                 self.advance();
-                let mut entries = Vec::new();
-                let mut comprehension = None;
-                if self.peek() != &Token::RBrace {
-                    loop {
-                        let key = self.expression()?;
-                        self.expect(&Token::Colon)?;
-                        let value = self.expression()?;
-                        if entries.is_empty() && self.peek() == &Token::For {
-                            let clauses = self.comprehension_clauses()?;
-                            comprehension = Some(Expr::DictComp {
-                                key: Box::new(key),
-                                value: Box::new(value),
-                                clauses,
-                            });
-                            break;
-                        }
-                        entries.push((key, value));
-                        if self.peek() == &Token::Comma {
-                            self.advance();
-                            if self.peek() == &Token::RBrace {
-                                break;
-                            }
-                        } else {
-                            break;
-                        }
-                    }
+                if self.peek() == &Token::RBrace {
+                    self.advance();
+                    Expr::Dict(Vec::new())
+                } else {
+                    self.brace_items()?
                 }
-                self.expect(&Token::RBrace)?;
-                comprehension.unwrap_or(Expr::Dict(entries))
             }
             other => return Err(format!("expected expression, found {other:?}")),
         };
@@ -876,6 +853,58 @@ impl Parser {
             break;
         }
         Ok(value)
+    }
+
+    /// The inside of `{...}`: a dict, a set or one of their comprehensions.
+    fn brace_items(&mut self) -> Result<Expr, String> {
+        let first = self.expression()?;
+        match self.peek() {
+            Token::Colon => {
+                self.advance();
+                let value = self.expression()?;
+                if self.peek() == &Token::For {
+                    let clauses = self.comprehension_clauses()?;
+                    self.expect(&Token::RBrace)?;
+                    return Ok(Expr::DictComp {
+                        key: Box::new(first),
+                        value: Box::new(value),
+                        clauses,
+                    });
+                }
+                let mut entries = vec![(first, value)];
+                while self.peek() == &Token::Comma {
+                    self.advance();
+                    if self.peek() == &Token::RBrace {
+                        break;
+                    }
+                    let key = self.expression()?;
+                    self.expect(&Token::Colon)?;
+                    entries.push((key, self.expression()?));
+                }
+                self.expect(&Token::RBrace)?;
+                Ok(Expr::Dict(entries))
+            }
+            Token::For => {
+                let clauses = self.comprehension_clauses()?;
+                self.expect(&Token::RBrace)?;
+                Ok(Expr::SetComp {
+                    element: Box::new(first),
+                    clauses,
+                })
+            }
+            _ => {
+                let mut items = vec![first];
+                while self.peek() == &Token::Comma {
+                    self.advance();
+                    if self.peek() == &Token::RBrace {
+                        break;
+                    }
+                    items.push(self.expression()?);
+                }
+                self.expect(&Token::RBrace)?;
+                Ok(Expr::Set(items))
+            }
+        }
     }
 
     /// Every `for target in iterable [if condition]` of a comprehension.

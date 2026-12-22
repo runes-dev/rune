@@ -18,6 +18,8 @@ enum Value {
     List(Vec<Value>),
     Tuple(Vec<Value>),
     Dict(Vec<(Value, Value)>),
+    /// A set, kept unique in insertion order.
+    Set(Vec<Value>),
     Range {
         start: i64,
         stop: i64,
@@ -164,6 +166,7 @@ impl Value {
             Value::List(items) | Value::Tuple(items) => Ok(items.clone()),
             Value::View { items, .. } => Ok(items.clone()),
             Value::Dict(entries) => Ok(entries.iter().map(|(key, _)| key.clone()).collect()),
+            Value::Set(items) => Ok(items.clone()),
             Value::Range { start, stop, step } => Ok((0..range_length(*start, *stop, *step))
                 .map(|index| Value::Int(start + index as i64 * step))
                 .collect()),
@@ -178,6 +181,7 @@ impl Value {
             Value::List(items) | Value::Tuple(items) => Ok(items.len()),
             Value::View { items, .. } => Ok(items.len()),
             Value::Dict(entries) => Ok(entries.len()),
+            Value::Set(items) => Ok(items.len()),
             Value::Range { start, stop, step } => Ok(range_length(*start, *stop, *step)),
             _ => Err(format!(
                 "object of type '{}' has no len()",
@@ -196,6 +200,7 @@ impl Value {
             Value::List(_) => "list",
             Value::Tuple(_) => "tuple",
             Value::Dict(_) => "dict",
+            Value::Set(_) => "set",
             Value::Range { .. } => "range",
             Value::View { label, .. } => label,
             Value::Type(_) => "type",
@@ -218,6 +223,7 @@ impl Value {
             Value::Str(value) => !value.is_empty(),
             Value::List(items) | Value::Tuple(items) => !items.is_empty(),
             Value::Dict(entries) => !entries.is_empty(),
+            Value::Set(items) => !items.is_empty(),
             Value::Range { start, stop, step } => range_length(*start, *stop, *step) != 0,
             Value::View { items, .. } => !items.is_empty(),
             Value::Type(_) => true,
@@ -263,6 +269,13 @@ impl Value {
                     .map(|(key, value)| format!("{}: {}", key.repr(), value.repr()))
                     .collect::<Vec<_>>()
                     .join(", ");
+                format!("{{{inner}}}")
+            }
+            Value::Set(items) => {
+                if items.is_empty() {
+                    return "set()".to_string();
+                }
+                let inner = items.iter().map(Value::repr).collect::<Vec<_>>().join(", ");
                 format!("{{{inner}}}")
             }
             Value::Range { start, stop, step } => {
@@ -1043,6 +1056,20 @@ impl Interpreter {
                     values.push(self.eval(item, local)?);
                 }
                 Ok(Value::Tuple(values))
+            }
+            Expr::Set(items) => {
+                let mut values = Vec::new();
+                for item in items {
+                    set_insert(&mut values, self.eval(item, local)?);
+                }
+                Ok(Value::Set(values))
+            }
+            Expr::SetComp { element, clauses } => {
+                let mut values = Vec::new();
+                for mut scope in self.comprehension_scopes(clauses, local)? {
+                    set_insert(&mut values, self.eval(element, &mut scope)?);
+                }
+                Ok(Value::Set(values))
             }
             Expr::Dict(entries) => {
                 let mut values = Vec::with_capacity(entries.len());
@@ -1846,6 +1873,17 @@ impl Interpreter {
                 [value] => Value::List(value.items()?),
                 _ => return Err("list() takes at most 1 argument".to_string()),
             },
+            "set" => match positional {
+                [] => Value::Set(Vec::new()),
+                [value] => {
+                    let mut items = Vec::new();
+                    for item in value.items()? {
+                        set_insert(&mut items, item);
+                    }
+                    Value::Set(items)
+                }
+                _ => return Err("set() takes at most 1 argument".to_string()),
+            },
             "tuple" => match positional {
                 [] => Value::Tuple(Vec::new()),
                 [value] => Value::Tuple(value.items()?),
@@ -2390,6 +2428,11 @@ fn values_equal(left: &Value, right: &Value) -> bool {
         (Value::List(a), Value::List(b)) | (Value::Tuple(a), Value::Tuple(b)) => {
             a.len() == b.len() && a.iter().zip(b).all(|(x, y)| values_equal(x, y))
         }
+        (Value::Set(a), Value::Set(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|item| b.iter().any(|other| values_equal(item, other)))
+        }
         (Value::Dict(a), Value::Dict(b)) => {
             a.len() == b.len()
                 && a.iter().all(|(key, value)| match dict_get(b, key) {
@@ -2634,6 +2677,7 @@ fn contains(haystack: &Value, needle: &Value) -> Result<bool, String> {
             Ok(items.iter().any(|item| values_equal(item, needle)))
         }
         Value::Dict(entries) => Ok(entries.iter().any(|(key, _)| values_equal(key, needle))),
+        Value::Set(items) => Ok(items.iter().any(|item| values_equal(item, needle))),
         Value::Range { start, stop, step } => {
             let needle = needle.as_int()?;
             if *step > 0 {
@@ -2646,6 +2690,78 @@ fn contains(haystack: &Value, needle: &Value) -> Result<bool, String> {
             "argument of type '{}' is not iterable",
             haystack.type_name()
         )),
+    }
+}
+
+/// Inserts a value into a set unless an equal one is present.
+fn set_insert(items: &mut Vec<Value>, value: Value) {
+    if !items.iter().any(|item| values_equal(item, &value)) {
+        items.push(value);
+    }
+}
+
+fn set_method(items: &mut Vec<Value>, name: &str, args: &[Value]) -> Result<Value, String> {
+    match name {
+        "add" => {
+            set_insert(items, one_argument(args, "add")?.clone());
+            Ok(Value::None)
+        }
+        "remove" => {
+            let needle = one_argument(args, "remove")?;
+            match items.iter().position(|item| values_equal(item, needle)) {
+                Some(position) => {
+                    items.remove(position);
+                    Ok(Value::None)
+                }
+                None => Err(format!("KeyError: {}", needle.repr())),
+            }
+        }
+        "discard" => {
+            let needle = one_argument(args, "discard")?;
+            if let Some(position) = items.iter().position(|item| values_equal(item, needle)) {
+                items.remove(position);
+            }
+            Ok(Value::None)
+        }
+        "union" => {
+            let mut result = items.clone();
+            for argument in args {
+                for item in argument.items()? {
+                    set_insert(&mut result, item);
+                }
+            }
+            Ok(Value::Set(result))
+        }
+        "intersection" => {
+            let mut result = items.clone();
+            for argument in args {
+                let other = argument.items()?;
+                result.retain(|item| other.iter().any(|candidate| values_equal(candidate, item)));
+            }
+            Ok(Value::Set(result))
+        }
+        "difference" => {
+            let mut result = items.clone();
+            for argument in args {
+                let other = argument.items()?;
+                result.retain(|item| !other.iter().any(|candidate| values_equal(candidate, item)));
+            }
+            Ok(Value::Set(result))
+        }
+        "update" => {
+            for argument in args {
+                for item in argument.items()? {
+                    set_insert(items, item);
+                }
+            }
+            Ok(Value::None)
+        }
+        "clear" => {
+            items.clear();
+            Ok(Value::None)
+        }
+        "copy" => Ok(Value::Set(items.clone())),
+        _ => Err(format!("'set' object has no attribute '{name}'")),
     }
 }
 
@@ -2729,12 +2845,13 @@ fn builtin_method(
     match target {
         Value::Str(text) => string_method(text, name, args),
         Value::Tuple(items) => sequence_method(items, name, args, "tuple"),
-        Value::List(_) | Value::Dict(_) => {
+        Value::List(_) | Value::Dict(_) | Value::Set(_) => {
             if let Expr::Name(binding) = object {
                 if let Some(container) = local.get_mut(binding) {
                     match container {
                         Value::List(items) => return list_method(items, name, args),
                         Value::Dict(entries) => return dict_method(entries, name, args),
+                        Value::Set(items) => return set_method(items, name, args),
                         _ => {}
                     }
                 }
@@ -2742,6 +2859,7 @@ fn builtin_method(
             match target {
                 Value::List(items) => list_method(&mut items.clone(), name, args),
                 Value::Dict(entries) => dict_method(&mut entries.clone(), name, args),
+                Value::Set(items) => set_method(&mut items.clone(), name, args),
                 _ => unreachable!("matched above"),
             }
         }
@@ -4016,6 +4134,77 @@ mod tests {
             lines("class A:\n    pass\nclass B(A):\n    pass\nb = B()\nprint(isinstance(b, B), isinstance(b, A), isinstance(b, (int, A)))\n"),
             vec!["True True True"]
         );
+    }
+
+    #[test]
+    fn test_run_reads_a_set_literal() {
+        assert_eq!(
+            lines("print({1, 2, 2})\nprint({'a'})\nprint(set())\nprint({})\n"),
+            vec!["{1, 2}", "{'a'}", "set()", "{}"]
+        );
+    }
+
+    #[test]
+    fn test_run_builds_a_set_from_an_iterable() {
+        assert_eq!(
+            lines("print(set([1, 2, 2, 3]))\nprint(set(range(3)))\nprint(set(\"aba\"))\nprint(len(set([1, 1])))\n"),
+            vec!["{1, 2, 3}", "{0, 1, 2}", "{'a', 'b'}", "1"]
+        );
+    }
+
+    #[test]
+    fn test_run_mutates_a_set_through_its_methods() {
+        assert_eq!(
+            lines("items = {1}\nitems.add(2)\nitems.add(1)\nprint(items)\nitems.discard(1)\nprint(items)\nitems.update([5, 6])\nprint(items)\n"),
+            vec!["{1, 2}", "{2}", "{2, 5, 6}"]
+        );
+    }
+
+    #[test]
+    fn test_run_unions_and_intersects_sets() {
+        assert_eq!(
+            lines("a = {1, 2}\nb = {2, 3}\nprint(a.union(b))\nprint(a.intersection(b))\nprint(a.difference(b))\n"),
+            vec!["{1, 2, 3}", "{2}", "{1}"]
+        );
+    }
+
+    #[test]
+    fn test_run_tests_membership_in_a_set() {
+        assert_eq!(
+            lines("items = {1, 2}\nprint(1 in items, 3 in items, 3 not in items)\n"),
+            vec!["True False True"]
+        );
+    }
+
+    #[test]
+    fn test_run_iterates_a_set() {
+        assert_eq!(
+            lines("total = 0\nfor item in {1, 2, 3}:\n    total += item\nprint(total)\n"),
+            vec!["6"]
+        );
+    }
+
+    #[test]
+    fn test_run_compares_sets_ignoring_order() {
+        assert_eq!(
+            lines("print({1, 2} == {2, 1})\nprint({1} == {1, 2})\n"),
+            vec!["True", "False"]
+        );
+    }
+
+    #[test]
+    fn test_run_reads_a_set_comprehension() {
+        assert_eq!(
+            lines("print({x % 3 for x in range(7)})\n"),
+            vec!["{0, 1, 2}"]
+        );
+    }
+
+    #[test]
+    fn test_run_rejects_an_unknown_set_method() {
+        let items = parser::parse("{1}.bogus()\n").unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
     }
 
     #[test]
