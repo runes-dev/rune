@@ -838,3 +838,18 @@ fn parity_element_loop_over_instances() {
     assert_eq!(native.status, 0);
     assert!(String::from_utf8_lossy(&native.stdout).contains("<ul><li>Ada</li><li>Bob</li></ul>"));
 }
+
+#[test]
+fn parity_long_rendered_element() {
+    let long = "x".repeat(300);
+    let source = write_local_workload(
+        "element-long",
+        &format!("def long(name: str):\n    return <p>{{name}}</p>\n\n\nprint(long(\"{long}\"))\n"),
+    );
+    let native = run_rune_native(&source);
+    let fallback = run_rune_fallback(&source);
+    assert_same("long element/native-fallback", &source, &native, &fallback);
+    remove_workload(&source);
+    assert_eq!(native.status, 0);
+    assert!(String::from_utf8_lossy(&native.stdout).contains(&long));
+}

@@ -406,7 +406,7 @@ impl Generator {
         self.format_buffer(lines, &format, arguments)
     }
 
-    /// Formats a string at run time with snprintf into a fixed buffer.
+    /// Formats a string at run time, sized exactly by a first snprintf.
     fn format_buffer(
         &mut self,
         lines: &mut Vec<String>,
@@ -419,18 +419,24 @@ impl Generator {
         lines.push(format!(
             "%{fmt} = getelementptr inbounds [{len} x i8], ptr @{global}, i64 0, i64 0"
         ));
+        let arguments = if arguments.is_empty() {
+            String::new()
+        } else {
+            format!(", {}", arguments.join(", "))
+        };
+        let size = self.temp("size");
+        lines.push(format!(
+            "%{size} = call i32 (ptr, i64, ptr, ...) @snprintf(ptr null, i64 0, ptr %{fmt}{arguments})"
+        ));
+        let signed = self.temp("signed");
+        lines.push(format!("%{signed} = sext i32 %{size} to i64"));
+        let length = self.temp("length");
+        lines.push(format!("%{length} = add i64 %{signed}, 1"));
         let buffer = self.temp("buf");
-        lines.push(format!("%{buffer} = call ptr @malloc(i64 256)"));
-        let mut call_arguments = vec![
-            format!("ptr %{buffer}"),
-            "i64 256".to_string(),
-            format!("ptr %{fmt}"),
-        ];
-        call_arguments.extend(arguments);
+        lines.push(format!("%{buffer} = call ptr @malloc(i64 %{length})"));
         let call = self.temp("call");
         lines.push(format!(
-            "%{call} = call i32 (ptr, i64, ptr, ...) @snprintf({})",
-            call_arguments.join(", ")
+            "%{call} = call i32 (ptr, i64, ptr, ...) @snprintf(ptr %{buffer}, i64 %{length}, ptr %{fmt}{arguments})"
         ));
         CgValue::StrPtr(format!("%{buffer}"))
     }
