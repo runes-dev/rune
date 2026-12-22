@@ -612,16 +612,17 @@ pub fn tidy(source: &str) -> String {
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
         .join("\n");
-    squeeze_tag_ends(&trimmed)
+    normalize_tags(&trimmed)
 }
 
-/// Drops spaces before the `>` that closes a tag, never inside text.
-fn squeeze_tag_ends(source: &str) -> String {
+/// Normalizes spacing inside tags, never inside text or expressions.
+fn normalize_tags(source: &str) -> String {
     let mut output = String::with_capacity(source.len());
     let mut characters = source.chars().peekable();
     let mut quote: Option<char> = None;
     let mut braces = 0usize;
     let mut in_tag = false;
+    let mut pending_space = false;
     while let Some(character) = characters.next() {
         if let Some(open) = quote {
             output.push(character);
@@ -630,36 +631,63 @@ fn squeeze_tag_ends(source: &str) -> String {
             }
             continue;
         }
+        if braces > 0 {
+            output.push(character);
+            match character {
+                '"' | '\'' => quote = Some(character),
+                '{' => braces += 1,
+                '}' => braces -= 1,
+                _ => {}
+            }
+            continue;
+        }
+        if !in_tag {
+            if character == '<'
+                && matches!(characters.peek(), Some(next) if next.is_alphabetic() || *next == '>' || *next == '/')
+            {
+                in_tag = true;
+            }
+            output.push(character);
+            continue;
+        }
         match character {
-            '"' | '\'' if in_tag => {
+            ' ' | '\t' | '\r' | '\n' => pending_space = true,
+            '>' => {
+                pending_space = false;
+                output.push('>');
+                in_tag = false;
+            }
+            '/' if characters.peek() == Some(&'>') => {
+                pending_space = false;
+                if !matches!(output.chars().last(), None | Some('<' | ' ')) {
+                    output.push(' ');
+                }
+                output.push('/');
+            }
+            '"' | '\'' => {
+                flush_space(&mut output, &mut pending_space);
                 quote = Some(character);
                 output.push(character);
             }
             '{' => {
-                braces += 1;
-                output.push(character);
+                flush_space(&mut output, &mut pending_space);
+                braces = 1;
+                output.push('{');
             }
-            '}' => {
-                braces = braces.saturating_sub(1);
-                output.push(character);
+            other => {
+                flush_space(&mut output, &mut pending_space);
+                output.push(other);
             }
-            '<' if !in_tag
-                && matches!(characters.peek(), Some(next) if next.is_alphabetic() || *next == '>' || *next == '/') =>
-            {
-                in_tag = true;
-                output.push(character);
-            }
-            '>' if in_tag && braces == 0 => {
-                while output.ends_with(' ') {
-                    output.pop();
-                }
-                output.push('>');
-                in_tag = false;
-            }
-            other => output.push(other),
         }
     }
     output
+}
+
+fn flush_space(output: &mut String, pending: &mut bool) {
+    if *pending && !matches!(output.chars().last(), None | Some('<' | '/')) {
+        output.push(' ');
+    }
+    *pending = false;
 }
 
 fn normalize_text(raw: &str) -> String {
@@ -848,6 +876,25 @@ mod tests {
     #[test]
     fn test_tidy_keeps_text_and_indentation() {
         assert_eq!(tidy("<p>\n  Hello\n</p>"), "<p>\n  Hello\n</p>");
+    }
+
+    #[test]
+    fn test_tidy_collapses_spaces_between_attributes() {
+        assert_eq!(
+            tidy("<p   class=\"a\"   disabled  >hi</p>"),
+            "<p class=\"a\" disabled>hi</p>"
+        );
+        assert_eq!(tidy("<br   />"), "<br />");
+    }
+
+    #[test]
+    fn test_tidy_keeps_expression_spaces() {
+        assert_eq!(tidy("<p class={a + b} >"), "<p class={a + b}>");
+    }
+
+    #[test]
+    fn test_tidy_keeps_text_spacing() {
+        assert_eq!(tidy("<p>a   b</p>"), "<p>a   b</p>");
     }
 
     #[test]
