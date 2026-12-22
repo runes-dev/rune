@@ -727,3 +727,30 @@ fn parity_element_instance_parameter() {
     assert_eq!(native.status, 0);
     assert!(String::from_utf8_lossy(&native.stdout).contains("<p>Ada</p>"));
 }
+
+#[test]
+fn parity_element_method_call() {
+    let source = write_local_workload(
+        "element-method",
+        concat!(
+            "class User:\n",
+            "    def __init__(self, name: str):\n",
+            "        self.name = name\n\n",
+            "    def label(self):\n",
+            "        return <b>{self.name}</b>\n\n\n",
+            "user = User(\"Ada\")\n",
+            "print(<p>{user.label()}</p>)\n",
+        ),
+    );
+    let native = run_rune_native(&source);
+    let fallback = run_rune_fallback(&source);
+    assert_same(
+        "element method/native-fallback",
+        &source,
+        &native,
+        &fallback,
+    );
+    remove_workload(&source);
+    assert_eq!(native.status, 0);
+    assert!(String::from_utf8_lossy(&native.stdout).contains("<p><b>Ada</b></p>"));
+}

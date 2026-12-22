@@ -39,6 +39,7 @@ struct Generator {
     pointer_signatures: HashMap<String, Vec<String>>,
     pointer_returns: HashMap<String, PointerReturn>,
     classes: HashMap<String, ClassInfo>,
+    methods: HashMap<(String, String), String>,
 }
 
 #[derive(Clone, Default)]
@@ -68,6 +69,32 @@ impl Generator {
         }
         for class in &classes {
             self.classes.insert(class.name.clone(), class_info(class));
+            for method in class
+                .methods
+                .iter()
+                .filter(|method| method.name != "__init__")
+            {
+                let synthetic = synthetic_method(class, method);
+                self.methods.insert(
+                    (class.name.clone(), method.name.clone()),
+                    synthetic.name.clone(),
+                );
+                self.signatures
+                    .insert(synthetic.name.clone(), synthetic.parameters.clone());
+                let mut pointer_parameters = synthetic.string_parameters.clone();
+                pointer_parameters.extend(synthetic.list_parameters.clone());
+                pointer_parameters.extend(
+                    synthetic
+                        .instance_parameters
+                        .iter()
+                        .map(|(parameter, _)| parameter.clone()),
+                );
+                self.pointer_signatures
+                    .insert(synthetic.name.clone(), pointer_parameters);
+                if let Some(kind) = pointer_return(&synthetic) {
+                    self.pointer_returns.insert(synthetic.name.clone(), kind);
+                }
+            }
             if let Some(init) = class
                 .methods
                 .iter()
@@ -102,6 +129,13 @@ impl Generator {
         let mut function_lines = Vec::new();
         for class in &classes {
             function_lines.extend(self.constructor(class));
+            for method in class
+                .methods
+                .iter()
+                .filter(|method| method.name != "__init__")
+            {
+                function_lines.extend(self.function(&synthetic_method(class, method)));
+            }
         }
         for function in &functions {
             function_lines.extend(self.function(function));
@@ -285,7 +319,9 @@ impl Generator {
             } => self.conditional(lines, condition, then_value, else_value, env),
             Expr::FString(parts) => self.fstring(lines, parts, env),
             Expr::Attribute { value, name } => self.attribute(lines, value, name, env),
-            Expr::MethodCall { .. } => panic!("method calls are not compiled"),
+            Expr::MethodCall { object, name, args } => {
+                self.method_call(lines, object, name, args, env)
+            }
         }
     }
 
@@ -776,6 +812,48 @@ impl Generator {
         lines
     }
 
+    fn method_call(
+        &mut self,
+        lines: &mut Vec<String>,
+        object: &Expr,
+        name: &str,
+        args: &[crate::ast::Argument],
+        env: &Env,
+    ) -> CgValue {
+        let object = self.expression(lines, object, env);
+        let class = match &object {
+            CgValue::Instance { class, .. } => class.clone(),
+            _ => panic!("method call needs an instance"),
+        };
+        let Some(method) = self.methods.get(&(class, name.to_string())).cloned() else {
+            panic!("unknown method: {name}");
+        };
+        let mut values = vec![object];
+        for arg in args {
+            values.push(self.expression(lines, &arg.value, env));
+        }
+        let arguments = self.call_arguments(lines, &method, values);
+        let call = self.temp("call");
+        lines.push(format!(
+            "%{call} = call i64 @rune_{}({})",
+            sanitize(&method),
+            arguments.join(", ")
+        ));
+        match self.pointer_returns.get(&method) {
+            Some(PointerReturn::Text) => {
+                let pointer = self.temp("ptr");
+                lines.push(format!("%{pointer} = inttoptr i64 %{call} to ptr"));
+                CgValue::StrPtr(format!("%{pointer}"))
+            }
+            Some(PointerReturn::List) => {
+                let pointer = self.temp("ptr");
+                lines.push(format!("%{pointer} = inttoptr i64 %{call} to ptr"));
+                CgValue::ListPtr(format!("%{pointer}"))
+            }
+            None => CgValue::Int(format!("%{call}")),
+        }
+    }
+
     fn attribute(
         &mut self,
         lines: &mut Vec<String>,
@@ -1176,6 +1254,22 @@ fn bind_targets(lines: &mut Vec<String>, scope: &mut Env, target: &str, value: &
         let part = format!("part{value}_{index}");
         lines.push(format!("%{part} = load i64, ptr %{slot}"));
         scope.insert(name.to_string(), CgValue::Int(format!("%{part}")));
+    }
+}
+
+/// A method as a plain function whose first parameter is the instance.
+fn synthetic_method(class: &Class, method: &Function) -> Function {
+    let mut instance_parameters = method.instance_parameters.clone();
+    if let Some(first) = method.parameters.first() {
+        instance_parameters.push((first.clone(), class.name.clone()));
+    }
+    Function {
+        name: format!("{}_{}", class.name, method.name),
+        parameters: method.parameters.clone(),
+        string_parameters: method.string_parameters.clone(),
+        list_parameters: method.list_parameters.clone(),
+        instance_parameters,
+        body: method.body.clone(),
     }
 }
 

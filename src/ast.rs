@@ -126,8 +126,8 @@ pub fn needs_interpreter(items: &[Item]) -> bool {
         stack: Vec::new(),
         lists: std::collections::HashSet::new(),
         parameter_lists: std::collections::HashSet::new(),
-        classes: std::collections::HashSet::new(),
-        instances: std::collections::HashSet::new(),
+        classes: std::collections::HashMap::new(),
+        instances: std::collections::HashMap::new(),
     };
     for item in items {
         let needs = match item {
@@ -149,9 +149,9 @@ struct Checker<'a> {
     lists: std::collections::HashSet<String>,
     /// List parameters of the function being checked.
     parameter_lists: std::collections::HashSet<String>,
-    /// Classes seen so far, and names assigned an instance of one.
-    classes: std::collections::HashSet<String>,
-    instances: std::collections::HashSet<String>,
+    /// Classes seen so far, and names bound to an instance of one.
+    classes: std::collections::HashMap<String, Class>,
+    instances: std::collections::HashMap<String, String>,
 }
 
 impl Checker<'_> {
@@ -165,7 +165,12 @@ impl Checker<'_> {
         }
         let mut added_instances = Vec::new();
         for (parameter, class) in &function.instance_parameters {
-            if self.classes.contains(class) && self.instances.insert(parameter.clone()) {
+            if self.classes.contains_key(class)
+                && self
+                    .instances
+                    .insert(parameter.clone(), class.clone())
+                    .is_none()
+            {
                 added_instances.push(parameter.clone());
             }
         }
@@ -183,25 +188,78 @@ impl Checker<'_> {
         needs
     }
 
-    /// A class is native when it is one `__init__` of field assignments.
+    /// A class is native when its methods are native with `self` bound.
     fn class(&mut self, class: &Class) -> bool {
-        self.classes.insert(class.name.clone());
+        self.classes.insert(class.name.clone(), class.clone());
         for method in &class.methods {
-            if method.name != "__init__" {
+            if method.name == "__init__"
+                && method
+                    .body
+                    .iter()
+                    .any(|statement| !matches!(statement, Stmt::SetAttribute { .. }))
+            {
                 return true;
             }
-            for statement in &method.body {
-                match statement {
-                    Stmt::SetAttribute { value, .. } => {
-                        if self.expression(value) {
-                            return true;
-                        }
-                    }
-                    _ => return true,
-                }
+            let self_name = method.parameters.first().cloned();
+            if let Some(self_name) = &self_name {
+                self.instances.insert(self_name.clone(), class.name.clone());
+            }
+            let needs = method
+                .body
+                .iter()
+                .any(|statement| self.statement(statement));
+            if let Some(self_name) = &self_name {
+                self.instances.remove(self_name);
+            }
+            if needs {
+                return true;
             }
         }
         false
+    }
+
+    /// A method call is native when the object is an instance of a class
+    /// whose method body is native.
+    fn method_call(&mut self, object: &Expr, name: &str, args: &[Argument]) -> bool {
+        let class_name = match object {
+            Expr::Name(base) => self.instances.get(base).cloned(),
+            _ => None,
+        };
+        let Some(class_name) = class_name else {
+            return true;
+        };
+        let Some(class) = self.classes.get(&class_name).cloned() else {
+            return true;
+        };
+        let Some(method) = class
+            .methods
+            .iter()
+            .find(|method| method.name == name)
+            .cloned()
+        else {
+            return true;
+        };
+        if args.iter().any(|argument| self.expression(&argument.value)) {
+            return true;
+        }
+        let key = format!("{class_name}.{name}");
+        if self.stack.iter().any(|entry| *entry == key) {
+            return true;
+        }
+        self.stack.push(key);
+        let self_name = method.parameters.first().cloned();
+        if let Some(self_name) = &self_name {
+            self.instances.insert(self_name.clone(), class_name.clone());
+        }
+        let needs = method
+            .body
+            .iter()
+            .any(|statement| self.statement(statement));
+        if let Some(self_name) = &self_name {
+            self.instances.remove(self_name);
+        }
+        self.stack.pop();
+        needs
     }
 
     fn statement(&mut self, statement: &Stmt) -> bool {
@@ -222,8 +280,8 @@ impl Checker<'_> {
                         self.lists.insert(name.clone());
                         self.instances.remove(name);
                     }
-                    Expr::Call { name: callee, .. } if self.classes.contains(callee) => {
-                        self.instances.insert(name.clone());
+                    Expr::Call { name: callee, .. } if self.classes.contains_key(callee) => {
+                        self.instances.insert(name.clone(), callee.clone());
                         self.lists.remove(name);
                     }
                     _ => {
@@ -233,7 +291,9 @@ impl Checker<'_> {
                 }
                 self.expression(value)
             }
-            Stmt::SetAttribute { .. } => true,
+            Stmt::SetAttribute { object, value, .. } => {
+                !self.instances.contains_key(object) || self.expression(value)
+            }
         }
     }
 
@@ -241,10 +301,10 @@ impl Checker<'_> {
         match expression {
             Expr::Element(nodes) => self.template(nodes),
             Expr::Attribute { value, .. } => match value.as_ref() {
-                Expr::Name(base) => !self.instances.contains(base),
+                Expr::Name(base) => !self.instances.contains_key(base),
                 _ => true,
             },
-            Expr::MethodCall { .. } => true,
+            Expr::MethodCall { object, name, args } => self.method_call(object, name, args),
             Expr::List(items) => items.iter().any(|item| self.expression(item)),
             Expr::Binary { left, right, .. } => self.expression(left) || self.expression(right),
             Expr::Call { name, args } => self.call(name, args),
@@ -268,7 +328,7 @@ impl Checker<'_> {
     /// A string argument is native only when the callee declares that
     /// parameter as `str`.
     fn call(&mut self, name: &str, args: &[Argument]) -> bool {
-        if self.classes.contains(name) {
+        if self.classes.contains_key(name) {
             return args.iter().any(|argument| self.expression(&argument.value));
         }
         let function = self.functions.get(name).cloned();
@@ -592,7 +652,10 @@ mod tests {
             string_parameters: Vec::new(),
             list_parameters: Vec::new(),
             instance_parameters: Vec::new(),
-            body: Vec::new(),
+            body: vec![Stmt::Expr(Expr::Attribute {
+                value: Box::new(name("x")),
+                name: "y".to_string(),
+            })],
         };
         let class = Class {
             name: "User".to_string(),
