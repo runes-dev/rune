@@ -313,6 +313,12 @@ impl Parser {
                 Ok(Stmt::Pass)
             }
             Token::Try => self.try_statement(),
+            Token::Del => {
+                self.advance();
+                let name = self.take_name()?;
+                self.end_statement()?;
+                Ok(Stmt::Del(name))
+            }
             Token::Assert => {
                 self.advance();
                 let condition = self.expression()?;

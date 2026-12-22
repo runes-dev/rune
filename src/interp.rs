@@ -823,6 +823,12 @@ impl Interpreter {
                 }
                 result
             }
+            Stmt::Del(name) => {
+                if local.remove(name).is_none() {
+                    return Err(format!("NameError: name '{name}' is not defined"));
+                }
+                Ok(Flow::Normal)
+            }
             Stmt::Assert { condition, message } => {
                 if self.eval(condition, local)?.truthy() {
                     Ok(Flow::Normal)
@@ -4010,6 +4016,21 @@ mod tests {
             lines("class A:\n    pass\nclass B(A):\n    pass\nb = B()\nprint(isinstance(b, B), isinstance(b, A), isinstance(b, (int, A)))\n"),
             vec!["True True True"]
         );
+    }
+
+    #[test]
+    fn test_run_deletes_a_name() {
+        assert_eq!(
+            lines("x = 1\ndel x\ntry:\n    print(x)\nexcept NameError:\n    print(\"gone\")\n"),
+            vec!["gone"]
+        );
+    }
+
+    #[test]
+    fn test_run_rejects_deleting_an_undefined_name() {
+        let items = parser::parse("del missing\n").unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
     }
 
     #[test]

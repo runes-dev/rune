@@ -278,6 +278,7 @@ impl Generator {
                 | Stmt::SetSubscript { .. }
                 | Stmt::Try { .. }
                 | Stmt::Assert { .. }
+                | Stmt::Del(_)
                 | Stmt::Raise(_) => panic!("this statement is not compiled"),
                 Stmt::If {
                     condition,

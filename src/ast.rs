@@ -178,6 +178,8 @@ pub enum Stmt {
         condition: Expr,
         message: Option<Expr>,
     },
+    /// `del name`.
+    Del(String),
     SetAttribute {
         object: String,
         name: String,
@@ -536,6 +538,7 @@ impl Checker<'_> {
             | Stmt::SetSubscript { .. }
             | Stmt::Try { .. }
             | Stmt::Assert { .. }
+            | Stmt::Del(_)
             | Stmt::Raise(_) => true,
             Stmt::Pass => false,
             Stmt::Return(value) | Stmt::Expr(value) => self.expression(value),
