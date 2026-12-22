@@ -1331,6 +1331,34 @@ impl Interpreter {
         Ok(scopes)
     }
 
+    /// Replaces the fields of a nested format spec such as `{width}` with
+    /// their values.
+    fn resolve_spec(
+        &mut self,
+        spec: &str,
+        local: &mut HashMap<String, Value>,
+    ) -> Result<String, String> {
+        let mut output = String::new();
+        let mut characters = spec.chars();
+        while let Some(character) = characters.next() {
+            match character {
+                '{' => {
+                    let mut source = String::new();
+                    for next in characters.by_ref() {
+                        if next == '}' {
+                            break;
+                        }
+                        source.push(next);
+                    }
+                    let expression = crate::parser::parse_expression(&source)?;
+                    output.push_str(&self.eval(&expression, local)?.display());
+                }
+                other => output.push(other),
+            }
+        }
+        Ok(output)
+    }
+
     /// Binds one assignment target, unpacking tuples of names.
     fn assign_target(
         &mut self,
@@ -1585,7 +1613,10 @@ impl Interpreter {
                                 evaluated = Value::Str(evaluated.display());
                             }
                             match spec {
-                                Some(spec) => value.push_str(&format_value(&evaluated, spec)?),
+                                Some(spec) => {
+                                    let spec = self.resolve_spec(spec, local)?;
+                                    value.push_str(&format_value(&evaluated, &spec)?);
+                                }
                                 None => value.push_str(&evaluated.display()),
                             }
                         }
@@ -3770,9 +3801,18 @@ fn str_format(
     args: &[Value],
     kwargs: &[(String, Value)],
 ) -> Result<String, String> {
+    let mut automatic = 0usize;
+    str_format_with(template, args, kwargs, &mut automatic)
+}
+
+fn str_format_with(
+    template: &str,
+    args: &[Value],
+    kwargs: &[(String, Value)],
+    automatic: &mut usize,
+) -> Result<String, String> {
     let mut output = String::new();
     let mut characters = template.chars().peekable();
-    let mut automatic = 0usize;
     while let Some(character) = characters.next() {
         match character {
             '{' if characters.peek() == Some(&'{') => {
@@ -3786,14 +3826,23 @@ fn str_format(
             '}' => return Err("ValueError: single '}' encountered in format string".to_string()),
             '{' => {
                 let mut field = String::new();
+                let mut depth = 0usize;
                 loop {
                     let Some(next) = characters.next() else {
                         return Err("ValueError: expected '}' before end of string".to_string());
                     };
-                    if next == '}' {
-                        break;
+                    match next {
+                        '}' if depth == 0 => break,
+                        '}' => {
+                            depth -= 1;
+                            field.push('}');
+                        }
+                        '{' => {
+                            depth += 1;
+                            field.push('{');
+                        }
+                        other => field.push(other),
                     }
-                    field.push(next);
                 }
                 let (name, conversion, spec) = match field.split_once('!') {
                     Some((name, rest)) => {
@@ -3814,10 +3863,10 @@ fn str_format(
                 let base = &name[..base_end];
                 let mut value = if base.is_empty() {
                     let value = args
-                        .get(automatic)
+                        .get(*automatic)
                         .cloned()
                         .ok_or_else(|| "IndexError: replacement index out of range".to_string())?;
-                    automatic += 1;
+                    *automatic += 1;
                     value
                 } else if let Ok(index) = base.parse::<usize>() {
                     args.get(index)
@@ -3857,7 +3906,10 @@ fn str_format(
                     _ => {}
                 }
                 match spec {
-                    Some(spec) => output.push_str(&format_value(&value, &spec)?),
+                    Some(spec) => {
+                        let spec = str_format_with(&spec, args, kwargs, automatic)?;
+                        output.push_str(&format_value(&value, &spec)?);
+                    }
                     None => output.push_str(&value.display()),
                 }
             }
@@ -4964,6 +5016,14 @@ mod tests {
         assert_eq!(
             lines("print(\"{0[1]}\".format([\"a\", \"b\"]))\nprint(\"{0[0]}\".format((\"x\", \"y\")))\nprint(\"{d[key]}\".format(d={\"key\": 42}))\nprint(\"{d[1]}\".format(d={1: \"one\"}) )\nclass Point:\n    def __init__(self, x):\n        self.x = x\nprint(\"{0.x}\".format(Point(7)))\nprint(f\"{Point(9).x}\")\n"),
             vec!["b", "x", "42", "one", "7", "9"]
+        );
+    }
+
+    #[test]
+    fn test_run_resolves_nested_format_specs() {
+        assert_eq!(
+            lines("value = 3.14159\nwidth = 8\nprecision = 2\nprint(f\"{value:{width}.{precision}f}|\")\nprint(\"{:{}}\".format(5, 8))\nprint(\"{value:{width}}\".format(value=7, width=3))\n"),
+            vec!["    3.14|", "       5", "  7"]
         );
     }
 
