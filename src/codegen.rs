@@ -283,6 +283,8 @@ impl Generator {
                 | Stmt::FunctionDef(_)
                 | Stmt::Global(_)
                 | Stmt::Nonlocal(_)
+                | Stmt::Import { .. }
+                | Stmt::FromImport { .. }
                 | Stmt::Raise(_) => panic!("this statement is not compiled"),
                 Stmt::If {
                     condition,

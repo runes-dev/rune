@@ -196,6 +196,17 @@ pub enum Stmt {
     Global(Vec<String>),
     /// `nonlocal a, b`.
     Nonlocal(Vec<String>),
+    /// `import module [as alias]`.
+    Import {
+        module: String,
+        alias: Option<String>,
+    },
+    /// `from module import name [as alias], ...` or `*`.
+    FromImport {
+        module: String,
+        names: Vec<(String, Option<String>)>,
+        star: bool,
+    },
     /// `with expr as name, ...:`.
     With {
         items: Vec<(Expr, Option<String>)>,
@@ -567,6 +578,8 @@ impl Checker<'_> {
             | Stmt::FunctionDef(_)
             | Stmt::Global(_)
             | Stmt::Nonlocal(_)
+            | Stmt::Import { .. }
+            | Stmt::FromImport { .. }
             | Stmt::Raise(_) => true,
             Stmt::Pass => false,
             Stmt::Return(value) | Stmt::Expr(value) => self.expression(value),

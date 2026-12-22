@@ -51,6 +51,8 @@ enum Value {
     Builtin(&'static str),
     /// A class used as a value, such as `Animal` in `Animal.__init__`.
     Class(String),
+    /// An imported module.
+    Module(String),
     /// `super()` inside a method: the class that called and the instance.
     Super {
         class: String,
@@ -221,6 +223,7 @@ impl Value {
             Value::Callable { .. } => "function",
             Value::Builtin(_) => "builtin_function_or_method",
             Value::Class(_) => "type",
+            Value::Module(_) => "module",
             Value::Super { .. } => "super",
             Value::Element(_) => "Element",
             Value::Instance(_) => "object",
@@ -245,6 +248,7 @@ impl Value {
             Value::Callable { .. } => true,
             Value::Builtin(_) => true,
             Value::Class(_) => true,
+            Value::Module(_) => true,
             Value::Super { .. } => true,
             Value::Element(nodes) => !nodes.is_empty(),
             Value::Instance(_) => true,
@@ -316,6 +320,7 @@ impl Value {
             Value::Callable { function, .. } => format!("<function {}>", function.name),
             Value::Builtin(name) => format!("<built-in function {name}>"),
             Value::Class(name) => format!("<class '__main__.{name}'>"),
+            Value::Module(name) => format!("<module '{name}'>"),
             Value::Super { class, .. } => format!("<super: <class '{class}'> >"),
             Value::Element(nodes) => TextRenderer.render(nodes),
             Value::Instance(instance) => {
@@ -674,6 +679,12 @@ pub struct Interpreter {
     global_source: Vec<HashMap<String, Value>>,
     /// Declared global and nonlocal names of each active call.
     control_names: Vec<(Vec<String>, Vec<String>)>,
+    /// The namespace of every imported module.
+    modules: HashMap<String, HashMap<String, Value>>,
+    /// Modules being loaded, to detect circular imports.
+    loading: Vec<String>,
+    /// The namespace of the module being executed, for name lookup.
+    module_scope: Option<std::rc::Rc<std::cell::RefCell<HashMap<String, Value>>>>,
     output: Vec<String>,
     pending: String,
     /// The class and instance of every method being executed, for
@@ -683,41 +694,104 @@ pub struct Interpreter {
 
 impl Interpreter {
     pub fn run(&mut self, items: &[Item]) -> Result<Vec<String>, String> {
+        self.module_scope = Some(std::rc::Rc::new(std::cell::RefCell::new(HashMap::new())));
         let mut scope = HashMap::new();
-        for item in items {
-            match item {
-                Item::Function(function) => {
-                    let defaults = self.evaluate_defaults(&function.defaults, &mut scope)?;
-                    self.defaults.insert(function.name.clone(), defaults);
-                    self.functions
-                        .insert(function.name.clone(), function.clone());
-                }
-                Item::Class(class) => {
-                    let mut evaluated = Vec::new();
-                    for (name, expression) in &class.attributes {
-                        evaluated.push((name.clone(), self.eval(expression, &mut scope)?));
-                    }
-                    self.class_attributes.insert(class.name.clone(), evaluated);
-                    for method in &class.methods {
-                        let defaults = self.evaluate_defaults(&method.defaults, &mut scope)?;
-                        self.method_defaults
-                            .insert((class.name.clone(), method.name.clone()), defaults);
-                    }
-                    self.classes.insert(class.name.clone(), class.clone());
-                }
-                Item::Stmt(statement) => match self.exec(statement, &mut scope)? {
-                    Flow::Normal => {}
-                    Flow::Break | Flow::Continue => {
-                        return Err("'break' outside loop".to_string());
-                    }
-                    Flow::Return(_) => return Err("'return' outside function".to_string()),
-                },
-            }
-        }
+        self.execute(items, &mut scope)?;
         if !self.pending.is_empty() {
             self.output.push(std::mem::take(&mut self.pending));
         }
         Ok(self.output.clone())
+    }
+
+    /// Runs items in a scope, registering functions and classes.
+    fn execute(
+        &mut self,
+        items: &[Item],
+        scope: &mut HashMap<String, Value>,
+    ) -> Result<(), String> {
+        for item in items {
+            match item {
+                Item::Function(function) => {
+                    let defaults = self.evaluate_defaults(&function.defaults, scope)?;
+                    self.defaults
+                        .insert(function.name.clone(), defaults.clone());
+                    self.functions
+                        .insert(function.name.clone(), function.clone());
+                    scope.insert(
+                        function.name.clone(),
+                        Value::Callable {
+                            function: std::rc::Rc::new(function.clone()),
+                            defaults: std::rc::Rc::new(defaults),
+                            closure: None,
+                        },
+                    );
+                }
+                Item::Class(class) => {
+                    let mut evaluated = Vec::new();
+                    for (name, expression) in &class.attributes {
+                        evaluated.push((name.clone(), self.eval(expression, scope)?));
+                    }
+                    self.class_attributes.insert(class.name.clone(), evaluated);
+                    for method in &class.methods {
+                        let defaults = self.evaluate_defaults(&method.defaults, scope)?;
+                        self.method_defaults
+                            .insert((class.name.clone(), method.name.clone()), defaults);
+                    }
+                    self.classes.insert(class.name.clone(), class.clone());
+                    scope.insert(class.name.clone(), Value::Class(class.name.clone()));
+                }
+                Item::Stmt(statement) => {
+                    match self.exec(statement, scope)? {
+                        Flow::Normal => {}
+                        Flow::Break | Flow::Continue => {
+                            return Err("'break' outside loop".to_string());
+                        }
+                        Flow::Return(_) => return Err("'return' outside function".to_string()),
+                    }
+                    if let Some(shared) = &self.module_scope {
+                        *shared.borrow_mut() = scope.clone();
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Loads a module once into its own namespace.
+    fn load_module(&mut self, name: &str) -> Result<(), String> {
+        if self.modules.contains_key(name) {
+            return Ok(());
+        }
+        if self.loading.iter().any(|loading| loading == name) {
+            return Err(format!("ImportError: circular import of '{name}'"));
+        }
+        let base = name.replace('.', "/");
+        let candidates = [format!("{base}.py"), format!("{base}/__init__.py")];
+        let Some(path) = candidates
+            .iter()
+            .find(|candidate| std::path::Path::new(candidate).is_file())
+        else {
+            return Err(format!("ModuleNotFoundError: No module named '{name}'"));
+        };
+        let source = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+        let items = crate::parser::parse(&source)?;
+        self.loading.push(name.to_string());
+        let previous = self
+            .module_scope
+            .replace(std::rc::Rc::new(std::cell::RefCell::new(HashMap::new())));
+        let mut scope = HashMap::new();
+        let result = self.execute(&items, &mut scope);
+        self.module_scope = previous;
+        self.loading.pop();
+        result?;
+        self.modules.insert(name.to_string(), scope);
+        if let Some((parent, child)) = name.rsplit_once('.') {
+            self.modules
+                .entry(parent.to_string())
+                .or_default()
+                .insert(child.to_string(), Value::Module(name.to_string()));
+        }
+        Ok(())
     }
 
     fn evaluate_defaults(
@@ -869,6 +943,43 @@ impl Interpreter {
                     }
                 }
                 result
+            }
+            Stmt::Import { module, alias } => {
+                self.load_module(module)?;
+                let binding = match alias {
+                    Some(alias) => alias.clone(),
+                    None => module.split('.').next().unwrap_or(module).to_string(),
+                };
+                let bound = if alias.is_some() {
+                    Value::Module(module.clone())
+                } else {
+                    Value::Module(module.split('.').next().unwrap_or(module).to_string())
+                };
+                local.insert(binding, bound);
+                Ok(Flow::Normal)
+            }
+            Stmt::FromImport {
+                module,
+                names,
+                star,
+            } => {
+                self.load_module(module)?;
+                let exports = self.modules.get(module).cloned().unwrap_or_default();
+                if *star {
+                    for (name, value) in exports {
+                        if !name.starts_with('_') {
+                            local.insert(name, value);
+                        }
+                    }
+                } else {
+                    for (name, alias) in names {
+                        let value = exports.get(name).cloned().ok_or_else(|| {
+                            format!("ImportError: cannot import name '{name}' from '{module}'")
+                        })?;
+                        local.insert(alias.clone().unwrap_or(name.clone()), value);
+                    }
+                }
+                Ok(Flow::Normal)
             }
             Stmt::Global(names) => {
                 if let Some((globals, _)) = self.control_names.last_mut() {
@@ -1240,6 +1351,11 @@ impl Interpreter {
                 if let Some(value) = local.get(name) {
                     return Ok(value.clone());
                 }
+                if let Some(shared) = &self.module_scope {
+                    if let Some(value) = shared.borrow().get(name) {
+                        return Ok(value.clone());
+                    }
+                }
                 match name.as_str() {
                     "True" => Ok(Value::Bool(true)),
                     "False" => Ok(Value::Bool(false)),
@@ -1355,6 +1471,14 @@ impl Interpreter {
                     Value::Class(class) => self
                         .class_attribute(&class, name)
                         .ok_or_else(|| format!("{class} has no attribute {name}")),
+                    Value::Module(module) => self
+                        .modules
+                        .get(&module)
+                        .and_then(|scope| scope.get(name))
+                        .cloned()
+                        .ok_or_else(|| {
+                            format!("AttributeError: module '{module}' has no attribute '{name}'")
+                        }),
                     other => Err(format!(
                         "cannot read attribute {name} of {}",
                         other.display()
@@ -1635,6 +1759,17 @@ impl Interpreter {
                 Flow::Break | Flow::Continue => Err("loop control outside a loop".to_string()),
             };
         }
+        if let Value::Module(module) = &target {
+            let attribute = self
+                .modules
+                .get(module)
+                .and_then(|scope| scope.get(name))
+                .cloned()
+                .ok_or_else(|| {
+                    format!("AttributeError: module '{module}' has no attribute '{name}'")
+                })?;
+            return self.call_value(attribute, positional, keywords);
+        }
         if !matches!(target, Value::Instance(_)) {
             if !keywords.is_empty() {
                 return Err(format!("{}() got an unexpected keyword argument", name));
@@ -1895,6 +2030,14 @@ impl Interpreter {
             Value::Builtin(name) | Value::Type(name) => self
                 .builtin(name, &positional, &keywords)?
                 .ok_or_else(|| format!("'{name}' is not callable")),
+            Value::Class(name) => {
+                let class = self
+                    .classes
+                    .get(&name)
+                    .cloned()
+                    .ok_or_else(|| format!("NameError: name '{name}' is not defined"))?;
+                self.construct(&class, positional)
+            }
             other => Err(format!("'{}' object is not callable", other.type_name())),
         }
     }
@@ -4475,6 +4618,34 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&directory);
         assert_eq!(result, vec!["missing"]);
+    }
+
+    #[test]
+    fn test_run_imports_a_module() {
+        let directory = std::path::PathBuf::from("tmp").join(format!(
+            "rune_interp_module_m{}_{}",
+            std::process::id(),
+            line!()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(
+            directory.join("helper.py"),
+            "greeting = \"hi\"\n\ndef greet(name):\n    return f\"{greeting} {name}\"\n",
+        )
+        .unwrap();
+        let package = format!("tmp.{}", directory.file_name().unwrap().to_string_lossy());
+        let result = lines(&format!(
+            "from {package}.helper import greet, greeting\nprint(greet(\"Ada\"))\nprint(greeting)\nimport {package}.helper as helper\nprint(helper.greet(\"Bob\"))\nprint(helper.greeting)\n"
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        assert_eq!(result, vec!["hi Ada", "hi", "hi Bob", "hi"]);
+    }
+
+    #[test]
+    fn test_run_rejects_a_missing_module() {
+        let items = parser::parse("import surely_missing_module\n").unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
     }
 
     #[test]

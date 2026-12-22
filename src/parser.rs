@@ -324,6 +324,54 @@ impl Parser {
             }
             Token::Try => self.try_statement(),
             Token::Def => Ok(Stmt::FunctionDef(self.function()?)),
+            Token::Import => {
+                self.advance();
+                let module = self.dotted_name()?;
+                let alias = if matches!(self.peek(), Token::Name(word) if word == "as") {
+                    self.advance();
+                    Some(self.take_name()?)
+                } else {
+                    None
+                };
+                self.end_statement()?;
+                Ok(Stmt::Import { module, alias })
+            }
+            Token::From => {
+                self.advance();
+                let module = self.dotted_name()?;
+                self.expect(&Token::Import)?;
+                if self.peek() == &Token::Star {
+                    self.advance();
+                    self.end_statement()?;
+                    return Ok(Stmt::FromImport {
+                        module,
+                        names: Vec::new(),
+                        star: true,
+                    });
+                }
+                let mut names = Vec::new();
+                loop {
+                    let name = self.take_name()?;
+                    let alias = if matches!(self.peek(), Token::Name(word) if word == "as") {
+                        self.advance();
+                        Some(self.take_name()?)
+                    } else {
+                        None
+                    };
+                    names.push((name, alias));
+                    if self.peek() == &Token::Comma {
+                        self.advance();
+                    } else {
+                        break;
+                    }
+                }
+                self.end_statement()?;
+                Ok(Stmt::FromImport {
+                    module,
+                    names,
+                    star: false,
+                })
+            }
             Token::Global | Token::Nonlocal => {
                 let global = self.peek() == &Token::Global;
                 self.advance();
@@ -509,6 +557,17 @@ impl Parser {
             else_body,
             finally_body,
         })
+    }
+
+    /// A dotted module name such as `a.b.c`.
+    fn dotted_name(&mut self) -> Result<String, String> {
+        let mut name = self.take_name()?;
+        while self.peek() == &Token::Dot {
+            self.advance();
+            name.push('.');
+            name.push_str(&self.take_name()?);
+        }
+        Ok(name)
     }
 
     fn for_loop(&mut self) -> Result<Stmt, String> {
