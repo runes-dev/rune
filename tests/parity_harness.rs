@@ -640,3 +640,34 @@ fn parity_element_unpacking_a_call_returning_a_list() {
     assert_eq!(native.status, 0);
     assert!(String::from_utf8_lossy(&native.stdout).contains("<ul><li>1-2</li><li>3-4</li></ul>"));
 }
+
+#[test]
+fn parity_string_condition() {
+    let source = write_local_workload(
+        "string-condition",
+        "def check(name: str):\n    if name:\n        print(1)\n    else:\n        print(0)\n\n\ncheck(\"x\")\ncheck(\"\")\n",
+    );
+    assert_parity(&source);
+    assert_native_compiles(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn parity_element_condition_on_a_string() {
+    let source = write_local_workload(
+        "element-string-condition",
+        "def badge(name: str):\n    return <p>{ if name: <b>on</b> else: <i>off</i> }</p>\n\n\nprint(badge(\"x\"))\nprint(badge(\"\"))\n",
+    );
+    let native = run_rune_native(&source);
+    let fallback = run_rune_fallback(&source);
+    assert_same(
+        "element string condition/native-fallback",
+        &source,
+        &native,
+        &fallback,
+    );
+    remove_workload(&source);
+    assert_eq!(native.status, 0);
+    assert!(String::from_utf8_lossy(&native.stdout).contains("<p><b>on</b></p>"));
+    assert!(String::from_utf8_lossy(&native.stdout).contains("<p><i>off</i></p>"));
+}

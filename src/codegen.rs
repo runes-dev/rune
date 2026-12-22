@@ -75,6 +75,7 @@ impl Generator {
             "declare i32 @snprintf(ptr, i64, ptr, ...)".to_string(),
             "declare ptr @malloc(i64)".to_string(),
             "declare ptr @strcat(ptr, ptr)".to_string(),
+            "declare i64 @strlen(ptr)".to_string(),
         ];
         let mut output = self.str_globals.clone();
         output.extend(lines);
@@ -175,9 +176,8 @@ impl Generator {
                     then_body,
                     else_body,
                 } => {
-                    let value = self.expression(lines, condition, env).as_int();
-                    let test = self.temp("test");
-                    lines.push(format!("%{test} = icmp ne i64 {value}, 0"));
+                    let value = self.expression(lines, condition, env);
+                    let test = self.truth_test(lines, value);
                     let then_label = self.block("then");
                     let else_label = self.block("else");
                     let merge_label = self.block("merge");
@@ -419,9 +419,8 @@ impl Generator {
                 } => {
                     let expression =
                         crate::parser::parse_expression(condition).expect("template condition");
-                    let value = self.expression(lines, &expression, env).as_int();
-                    let test = self.temp("test");
-                    lines.push(format!("%{test} = icmp ne i64 {value}, 0"));
+                    let value = self.expression(lines, &expression, env);
+                    let test = self.truth_test(lines, value);
                     let then_pointer = self.element_pointer(lines, then_body, env);
                     let else_pointer = self.element_pointer(lines, else_body, env);
                     let chosen = self.temp("chosen");
@@ -559,6 +558,46 @@ impl Generator {
                 _ => panic!("this element node is not compiled"),
             }
         }
+    }
+
+    /// Tests a value the way Python tests it in a condition.
+    fn truth_test(&mut self, lines: &mut Vec<String>, value: CgValue) -> String {
+        match value {
+            CgValue::Int(value) => {
+                let test = self.temp("test");
+                lines.push(format!("%{test} = icmp ne i64 {value}, 0"));
+                test
+            }
+            CgValue::Str(global) => {
+                let len = self.string_len(&global);
+                let pointer = self.temp("str");
+                lines.push(format!(
+                    "%{pointer} = getelementptr inbounds [{len} x i8], ptr @{global}, i64 0, i64 0"
+                ));
+                self.pointer_test(lines, &pointer)
+            }
+            CgValue::StrPtr(pointer) => self.pointer_test(lines, &pointer),
+            CgValue::IntList { len, .. } => {
+                let test = self.temp("test");
+                lines.push(format!("%{test} = icmp ne i64 {len}, 0"));
+                test
+            }
+            CgValue::ListPtr(pointer) => {
+                let length = self.temp("len");
+                lines.push(format!("%{length} = load i64, ptr {pointer}"));
+                let test = self.temp("test");
+                lines.push(format!("%{test} = icmp ne i64 %{length}, 0"));
+                test
+            }
+        }
+    }
+
+    fn pointer_test(&mut self, lines: &mut Vec<String>, pointer: &str) -> String {
+        let length = self.temp("len");
+        lines.push(format!("%{length} = call i64 @strlen(ptr {pointer})"));
+        let test = self.temp("test");
+        lines.push(format!("%{test} = icmp ne i64 %{length}, 0"));
+        test
     }
 
     /// Appends one runtime value to a format string and its arguments.
