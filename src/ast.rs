@@ -71,6 +71,12 @@ pub enum Expr {
         value: Box<Expr>,
         index: Box<Expr>,
     },
+    /// `start:stop:step` inside a subscript; every part is optional.
+    Slice {
+        start: Option<Box<Expr>>,
+        stop: Option<Box<Expr>>,
+        step: Option<Box<Expr>>,
+    },
     Call {
         name: String,
         args: Vec<Argument>,
@@ -506,6 +512,7 @@ impl Checker<'_> {
             | Expr::Or { .. }
             | Expr::Not(_)
             | Expr::Subscript { .. }
+            | Expr::Slice { .. }
             | Expr::Tuple(_)
             | Expr::Dict(_) => true,
             Expr::Call { name, args } => self.call(name, args),

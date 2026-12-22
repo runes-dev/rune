@@ -462,6 +462,7 @@ impl Generator {
             | Expr::Or { .. }
             | Expr::Not(_)
             | Expr::Subscript { .. }
+            | Expr::Slice { .. }
             | Expr::Tuple(_)
             | Expr::Dict(_) => panic!("this expression is not compiled"),
         }

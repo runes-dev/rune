@@ -536,9 +536,8 @@ impl Parser {
             Token::Name(value) => {
                 self.advance();
                 if let Some(element) = self.element(&value)? {
-                    return Ok(element);
-                }
-                if self.peek() == &Token::LParen {
+                    element
+                } else if self.peek() == &Token::LParen {
                     let args = self.arguments()?;
                     ast::call(&value, args)
                 } else {
@@ -549,23 +548,25 @@ impl Parser {
                 self.advance();
                 if self.peek() == &Token::RParen {
                     self.advance();
-                    return Ok(Expr::Tuple(Vec::new()));
-                }
-                let value = self.expression()?;
-                if self.peek() == &Token::Comma {
-                    let mut items = vec![value];
-                    while self.peek() == &Token::Comma {
-                        self.advance();
-                        if self.peek() == &Token::RParen {
-                            break;
+                    Expr::Tuple(Vec::new())
+                } else {
+                    let value = self.expression()?;
+                    if self.peek() == &Token::Comma {
+                        let mut items = vec![value];
+                        while self.peek() == &Token::Comma {
+                            self.advance();
+                            if self.peek() == &Token::RParen {
+                                break;
+                            }
+                            items.push(self.expression()?);
                         }
-                        items.push(self.expression()?);
+                        self.expect(&Token::RParen)?;
+                        Expr::Tuple(items)
+                    } else {
+                        self.expect(&Token::RParen)?;
+                        value
                     }
-                    self.expect(&Token::RParen)?;
-                    return Ok(Expr::Tuple(items));
                 }
-                self.expect(&Token::RParen)?;
-                value
             }
             Token::LBracket => {
                 self.advance();
@@ -626,7 +627,7 @@ impl Parser {
             }
             if self.peek() == &Token::LBracket {
                 self.advance();
-                let index = self.expression()?;
+                let index = self.subscript_index()?;
                 self.expect(&Token::RBracket)?;
                 value = Expr::Subscript {
                     value: Box::new(value),
@@ -649,6 +650,37 @@ impl Parser {
             break;
         }
         Ok(value)
+    }
+
+    /// What sits between `[...]`: an expression or a slice.
+    fn subscript_index(&mut self) -> Result<Expr, String> {
+        let start = if self.peek() == &Token::Colon {
+            None
+        } else {
+            Some(Box::new(self.expression()?))
+        };
+        if self.peek() != &Token::Colon {
+            return start
+                .map(|value| *value)
+                .ok_or_else(|| "expected a subscript".to_string());
+        }
+        self.advance();
+        let stop = if matches!(self.peek(), Token::RBracket | Token::Colon) {
+            None
+        } else {
+            Some(Box::new(self.expression()?))
+        };
+        let step = if self.peek() == &Token::Colon {
+            self.advance();
+            if self.peek() == &Token::RBracket {
+                None
+            } else {
+                Some(Box::new(self.expression()?))
+            }
+        } else {
+            None
+        };
+        Ok(Expr::Slice { start, stop, step })
     }
 
     fn arguments(&mut self) -> Result<Vec<ast::Argument>, String> {
@@ -1113,6 +1145,33 @@ mod tests {
         };
         assert_eq!(name, "name");
         assert!(matches!(*value, Expr::Subscript { .. }));
+    }
+
+    #[test]
+    fn test_parse_reads_every_slice_form() {
+        for (source, start, stop, step) in [
+            ("items[1:3]", true, true, false),
+            ("items[:2]", false, true, false),
+            ("items[3:]", true, false, false),
+            ("items[:]", false, false, false),
+            ("items[::2]", false, false, true),
+            ("items[::-1]", false, false, true),
+        ] {
+            let Expr::Subscript { index, .. } = parse_expression(source).unwrap() else {
+                panic!("expected a subscript");
+            };
+            let Expr::Slice {
+                start: read_start,
+                stop: read_stop,
+                step: read_step,
+            } = *index
+            else {
+                panic!("expected a slice");
+            };
+            assert_eq!(read_start.is_some(), start, "{source}");
+            assert_eq!(read_stop.is_some(), stop, "{source}");
+            assert_eq!(read_step.is_some(), step, "{source}");
+        }
     }
 
     #[test]

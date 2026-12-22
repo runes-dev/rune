@@ -528,9 +528,25 @@ impl Interpreter {
             Expr::Not(value) => Ok(Value::Bool(!self.eval(value, local)?.truthy())),
             Expr::Subscript { value, index } => {
                 let value = self.eval(value, local)?;
+                if let Expr::Slice { start, stop, step } = &**index {
+                    let start = match start {
+                        Some(start) => Some(self.eval(start, local)?.as_int()?),
+                        None => None,
+                    };
+                    let stop = match stop {
+                        Some(stop) => Some(self.eval(stop, local)?.as_int()?),
+                        None => None,
+                    };
+                    let step = match step {
+                        Some(step) => Some(self.eval(step, local)?.as_int()?),
+                        None => None,
+                    };
+                    return slice(&value, start, stop, step);
+                }
                 let index = self.eval(index, local)?;
                 subscript(&value, &index)
             }
+            Expr::Slice { .. } => Err("a slice needs a subscripted value".to_string()),
             Expr::Call { name, args } => self.call(name, args, local),
             Expr::Element(nodes) => Ok(Value::Element(self.eval_template(nodes, local)?)),
             Expr::FString(parts) => {
@@ -1221,6 +1237,83 @@ fn mixed_binary(op: BinaryOp, left: &Value, right: &Value) -> Result<Value, Stri
         }
         BinaryOp::Pow => Ok(Value::Float(left_number.powf(right_number))),
         _ => Err("unsupported operation".to_string()),
+    }
+}
+
+/// `start:stop:step` normalized the way Python does for a sequence of
+/// `length` items.
+fn normalize_slice(
+    start: Option<i64>,
+    stop: Option<i64>,
+    step: i64,
+    length: i64,
+) -> Result<(i64, i64, i64), String> {
+    if step == 0 {
+        return Err("slice step cannot be zero".to_string());
+    }
+    let clamp = |value: i64, low: i64, high: i64| value.max(low).min(high);
+    let normalize = |value: i64, low: i64, high: i64| {
+        clamp(if value < 0 { value + length } else { value }, low, high)
+    };
+    if step > 0 {
+        let start = start.map_or(0, |value| normalize(value, 0, length));
+        let stop = stop.map_or(length, |value| normalize(value, 0, length));
+        Ok((start, stop, step))
+    } else {
+        let start = start.map_or(length - 1, |value| normalize(value, -1, length - 1));
+        let stop = stop.map_or(-1, |value| normalize(value, -1, length - 1));
+        Ok((start, stop, step))
+    }
+}
+
+/// `value[start:stop:step]` for a list, tuple, string or range.
+fn slice(
+    value: &Value,
+    start: Option<i64>,
+    stop: Option<i64>,
+    step: Option<i64>,
+) -> Result<Value, String> {
+    let step = step.unwrap_or(1);
+    let length = value.len()? as i64;
+    let (from, to, step) = normalize_slice(start, stop, step, length)?;
+    let indices: Vec<usize> = {
+        let mut indices = Vec::new();
+        let mut index = from;
+        while (step > 0 && index < to) || (step < 0 && index > to) {
+            indices.push(index as usize);
+            index += step;
+        }
+        indices
+    };
+    match value {
+        Value::List(items) => Ok(Value::List(
+            indices
+                .into_iter()
+                .map(|index| items[index].clone())
+                .collect(),
+        )),
+        Value::Tuple(items) => Ok(Value::Tuple(
+            indices
+                .into_iter()
+                .map(|index| items[index].clone())
+                .collect(),
+        )),
+        Value::Str(text) => {
+            let characters: Vec<char> = text.chars().collect();
+            Ok(Value::Str(
+                indices.into_iter().map(|index| characters[index]).collect(),
+            ))
+        }
+        Value::Range {
+            start,
+            step: range_step,
+            ..
+        } => Ok(Value::Range {
+            start: start + from * range_step,
+            stop: start + to * range_step,
+            step: range_step * step,
+        }),
+        _ => Err(format!("'{}' object is not sliceable", value.type_name())),
     }
 }
 
@@ -2083,6 +2176,29 @@ mod tests {
     #[test]
     fn test_run_indexes_a_tuple() {
         assert_eq!(lines("p = (2, 3)\nprint(p[0], p[-1])\n"), vec!["2 3"]);
+    }
+
+    #[test]
+    fn test_run_slices_lists_strings_and_tuples() {
+        assert_eq!(
+            lines("items = [0, 1, 2, 3, 4]\nprint(items[1:3])\nprint(items[::-1])\nprint(items[4:1:-1])\nprint(\"abcdef\"[1:4])\nprint((1, 2, 3)[1:])\n"),
+            vec!["[1, 2]", "[4, 3, 2, 1, 0]", "[4, 3, 2]", "bcd", "(2, 3)"]
+        );
+    }
+
+    #[test]
+    fn test_run_slices_a_range() {
+        assert_eq!(
+            lines("print(range(10)[2:8:2])\nprint(range(10)[::-1])\n"),
+            vec!["range(2, 8, 2)", "range(9, -1, -1)"]
+        );
+    }
+
+    #[test]
+    fn test_run_rejects_a_zero_slice_step() {
+        let items = parser::parse("print([1, 2][::0])\n").unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
     }
 
     #[test]
