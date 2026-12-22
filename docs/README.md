@@ -4,7 +4,7 @@
 
 - [README](../README.md): what rune is, the command surface and the roadmap.
 - [AGENTS](../AGENTS.md): contract for every change in this repository.
-- [How do I start a new rune project?](init.md): the init command and the generated files.
+- [How do I start a new rune project?](init.md): the new and init commands and the generated files.
 - [How do I run a Python file with rune?](run.md): the run command, its shorthand and its flags.
 - [How do I see which Python runtime rune uses?](python.md): `rune python`, the resolution order, the shipped runtime and the fallback warning.
 - [How do I build an executable with rune?](build.md): the build command, the `dist/` output and the compiled subset.

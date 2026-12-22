@@ -1,6 +1,35 @@
 # How do I start a new rune project?
 
-`rune init [name]` creates a minimal project in the current directory: `main.py` with a program rune compiles ahead of time and a `pyproject.toml` with the project name. Without a name, the current directory name is used.
+`rune new [name]` creates a new project directory, and `rune init [name]` fills the current directory; both write `main.py` and a `pyproject.toml` with the project name.
+
+## A new directory
+
+```bash
+rune new demo
+cd demo
+rune main.py
+```
+
+Without a name, `rune new` asks for one. The prompt uses the current directory name as its default and an empty answer accepts it.
+
+```bash
+$ rune new
+? Project name (workspace): demo
+Created demo
+
+  main.py
+  pyproject.toml
+
+Next steps:
+  cd demo
+  rune main.py
+```
+
+The prompt is colored when the output is a terminal and `NO_COLOR` is unset. Piped input works too: `printf "demo\n" | rune new`.
+
+`rune new` rejects a name that contains a path separator, starts with a dot or a dash, or names a directory that already exists and is not empty. An existing empty directory is reused.
+
+## The current directory
 
 ```bash
 mkdir demo

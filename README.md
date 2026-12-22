@@ -178,6 +178,7 @@ Lowercase names are intrinsic elements. Uppercase names are component calls. Att
 
 ```bash
 rune main.py                  # run a source file
+rune new [name]               # create a project, asking for the name
 rune main.py --watch          # restart on change
 rune venv                     # create the project environment named @rune
 rune venv --active            # print shell commands to enter @rune
@@ -196,7 +197,7 @@ rune task <name>              # run a project script from pyproject.toml
 rune dev                      # run the project script named dev
 ```
 
-The shipped commands today are `rune <file.py>`, `rune run <file.py>`, `rune init [name]`, `rune --watch <file.py>`, `rune build <file.py>`, `rune task [name] [args...]`, `rune test [directory]`, `rune check [--strict] [path...]`, `rune format [path...]`, `rune fmt [path...]`, `rune add|remove <package>`, `rune search <query>`, `rune lock [--check]`, `rune sync|publish [args...]`, `rune serve <file.py> [--host h] [--port p] [--watch]`, `rx <file.py>`, `rune venv`, `rune venv --active`, `rune venv --desactive` and `rune upgrade`. The others are planned. The init command is described in [docs/init.md](docs/init.md) and the run command in [docs/run.md](docs/run.md); `rx` is in [docs/rx.md](docs/rx.md). Watch mode is described in [docs/watch.md](docs/watch.md), the build command in [docs/build.md](docs/build.md), project scripts in [docs/tasks.md](docs/tasks.md), the test command in [docs/test.md](docs/test.md), the check command in [docs/check.md](docs/check.md), the format command in [docs/format.md](docs/format.md), package commands in [docs/packages.md](docs/packages.md) and the serve command in [docs/serve.md](docs/serve.md). `rune upgrade` is described in [docs/upgrade.md](docs/upgrade.md).
+The shipped commands today are `rune <file.py>`, `rune run <file.py>`, `rune init [name]`, `rune new [name]`, `rune --watch <file.py>`, `rune build <file.py>`, `rune task [name] [args...]`, `rune test [directory]`, `rune check [--strict] [path...]`, `rune format [path...]`, `rune fmt [path...]`, `rune add|remove <package>`, `rune search <query>`, `rune lock [--check]`, `rune sync|publish [args...]`, `rune serve <file.py> [--host h] [--port p] [--watch]`, `rx <file.py>`, `rune venv`, `rune venv --active`, `rune venv --desactive` and `rune upgrade`. The others are planned. The init command is described in [docs/init.md](docs/init.md) and the run command in [docs/run.md](docs/run.md); `rx` is in [docs/rx.md](docs/rx.md). Watch mode is described in [docs/watch.md](docs/watch.md), the build command in [docs/build.md](docs/build.md), project scripts in [docs/tasks.md](docs/tasks.md), the test command in [docs/test.md](docs/test.md), the check command in [docs/check.md](docs/check.md), the format command in [docs/format.md](docs/format.md), package commands in [docs/packages.md](docs/packages.md) and the serve command in [docs/serve.md](docs/serve.md). `rune upgrade` is described in [docs/upgrade.md](docs/upgrade.md).
 
 `rune check` warns in normal mode and fails only in strict mode, except for syntax errors, which always fail. Migration is advisory by default. It also reports `R0501` when production source imports a dev-only package, and `rune build` refuses that source before writing a binary.
 
