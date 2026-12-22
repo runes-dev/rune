@@ -313,6 +313,28 @@ impl Parser {
                 Ok(Stmt::Pass)
             }
             Token::Try => self.try_statement(),
+            Token::With => {
+                self.advance();
+                let mut items = Vec::new();
+                loop {
+                    let value = self.expression()?;
+                    let name = if matches!(self.peek(), Token::Name(word) if word == "as") {
+                        self.advance();
+                        Some(self.take_name()?)
+                    } else {
+                        None
+                    };
+                    items.push((value, name));
+                    if self.peek() == &Token::Comma {
+                        self.advance();
+                    } else {
+                        break;
+                    }
+                }
+                self.header()?;
+                let body = self.body()?;
+                Ok(Stmt::With { items, body })
+            }
             Token::Del => {
                 self.advance();
                 let name = self.take_name()?;

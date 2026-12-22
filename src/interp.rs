@@ -20,6 +20,8 @@ enum Value {
     Dict(Vec<(Value, Value)>),
     /// A set, kept unique in insertion order.
     Set(Vec<Value>),
+    /// An open file object.
+    File(Box<FileState>),
     Range {
         start: i64,
         stop: i64,
@@ -167,6 +169,13 @@ impl Value {
             Value::View { items, .. } => Ok(items.clone()),
             Value::Dict(entries) => Ok(entries.iter().map(|(key, _)| key.clone()).collect()),
             Value::Set(items) => Ok(items.clone()),
+            Value::File(state) => Ok(state
+                .data
+                .get(state.position..)
+                .unwrap_or_default()
+                .lines()
+                .map(|line| Value::Str(format!("{line}\n")))
+                .collect()),
             Value::Range { start, stop, step } => Ok((0..range_length(*start, *stop, *step))
                 .map(|index| Value::Int(start + index as i64 * step))
                 .collect()),
@@ -201,6 +210,7 @@ impl Value {
             Value::Tuple(_) => "tuple",
             Value::Dict(_) => "dict",
             Value::Set(_) => "set",
+            Value::File(_) => "TextIOWrapper",
             Value::Range { .. } => "range",
             Value::View { label, .. } => label,
             Value::Type(_) => "type",
@@ -224,6 +234,7 @@ impl Value {
             Value::List(items) | Value::Tuple(items) => !items.is_empty(),
             Value::Dict(entries) => !entries.is_empty(),
             Value::Set(items) => !items.is_empty(),
+            Value::File(_) => true,
             Value::Range { start, stop, step } => range_length(*start, *stop, *step) != 0,
             Value::View { items, .. } => !items.is_empty(),
             Value::Type(_) => true,
@@ -271,6 +282,7 @@ impl Value {
                     .join(", ");
                 format!("{{{inner}}}")
             }
+            Value::File(state) => format!("<file '{}'>", state.path),
             Value::Set(items) => {
                 if items.is_empty() {
                     return "set()".to_string();
@@ -835,6 +847,26 @@ impl Interpreter {
                     }
                 }
                 result
+            }
+            Stmt::With { items, body } => {
+                let mut opened: Vec<(Option<String>, Value)> = Vec::new();
+                for (expression, name) in items {
+                    let value = self.eval(expression, local)?;
+                    if let Some(name) = name {
+                        local.insert(name.clone(), value.clone());
+                    }
+                    opened.push((name.clone(), value));
+                }
+                let flow = self.exec_block(body, local);
+                for (name, value) in opened.into_iter().rev() {
+                    // The body may have written through the bound name.
+                    let value = match name.and_then(|name| local.get(&name).cloned()) {
+                        Some(current) => current,
+                        None => value,
+                    };
+                    close_value(value)?;
+                }
+                flow
             }
             Stmt::Del(name) => {
                 if local.remove(name).is_none() {
@@ -1873,6 +1905,14 @@ impl Interpreter {
                 [value] => Value::List(value.items()?),
                 _ => return Err("list() takes at most 1 argument".to_string()),
             },
+            "open" => {
+                let (path, mode) = match positional {
+                    [path] => (path.as_str()?.to_string(), "r".to_string()),
+                    [path, mode] => (path.as_str()?.to_string(), mode.as_str()?.to_string()),
+                    _ => return Err("open() takes 1 or 2 arguments".to_string()),
+                };
+                Value::File(Box::new(open_file(&path, &mode)?))
+            }
             "set" => match positional {
                 [] => Value::Set(Vec::new()),
                 [value] => {
@@ -2693,6 +2733,121 @@ fn contains(haystack: &Value, needle: &Value) -> Result<bool, String> {
     }
 }
 
+/// An open file: read text in `data`, text written since the last flush
+/// in `written`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileState {
+    path: String,
+    mode: String,
+    data: String,
+    position: usize,
+    written: String,
+    closed: bool,
+}
+
+fn open_file(path: &str, mode: &str) -> Result<FileState, String> {
+    let data = match mode.chars().next() {
+        None | Some('r') => {
+            std::fs::read_to_string(path).map_err(|error| format!("FileNotFoundError: {error}"))?
+        }
+        Some('w') => {
+            std::fs::write(path, "").map_err(|error| format!("OSError: {error}"))?;
+            String::new()
+        }
+        Some('a') => std::fs::read_to_string(path).unwrap_or_default(),
+        Some(kind) => return Err(format!("ValueError: invalid mode '{kind}'")),
+    };
+    Ok(FileState {
+        path: path.to_string(),
+        mode: mode.to_string(),
+        data,
+        position: 0,
+        written: String::new(),
+        closed: false,
+    })
+}
+
+fn flush_file(state: &mut FileState) -> Result<(), String> {
+    if state.written.is_empty() {
+        return Ok(());
+    }
+    let written = std::mem::take(&mut state.written);
+    if state.mode.starts_with('a') {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&state.path)
+            .map_err(|error| format!("OSError: {error}"))?;
+        file.write_all(written.as_bytes())
+            .map_err(|error| format!("OSError: {error}"))?;
+    } else {
+        std::fs::write(&state.path, &written).map_err(|error| format!("OSError: {error}"))?;
+    }
+    Ok(())
+}
+
+fn file_method(state: &mut FileState, name: &str, args: &[Value]) -> Result<Value, String> {
+    if state.closed && name != "close" {
+        return Err("ValueError: I/O operation on closed file".to_string());
+    }
+    match name {
+        "read" => {
+            let text = state.data.get(state.position..).unwrap_or_default();
+            state.position = state.data.len();
+            Ok(Value::Str(text.to_string()))
+        }
+        "readline" => {
+            let rest = state.data.get(state.position..).unwrap_or_default();
+            let line = match rest.find('\n') {
+                Some(index) => &rest[..=index],
+                None => rest,
+            };
+            state.position += line.len();
+            Ok(Value::Str(line.to_string()))
+        }
+        "readlines" => {
+            let rest = state.data.get(state.position..).unwrap_or_default();
+            let lines: Vec<Value> = rest
+                .lines()
+                .map(|line| Value::Str(format!("{line}\n")))
+                .collect();
+            state.position = state.data.len();
+            Ok(Value::List(lines))
+        }
+        "write" => {
+            let text = one_argument(args, "write")?;
+            if state.mode.starts_with('r') {
+                return Err("UnsupportedOperation: not writable".to_string());
+            }
+            let text = text.as_str()?;
+            state.written.push_str(text);
+            Ok(Value::Int(text.chars().count() as i64))
+        }
+        "flush" => {
+            flush_file(state)?;
+            Ok(Value::None)
+        }
+        "close" => {
+            flush_file(state)?;
+            state.closed = true;
+            Ok(Value::None)
+        }
+        _ => Err(format!("'TextIOWrapper' object has no attribute '{name}'")),
+    }
+}
+
+/// Leaves a `with` item: a file flushes and closes.
+fn close_value(value: Value) -> Result<(), String> {
+    match value {
+        Value::File(mut state) => {
+            flush_file(&mut state)?;
+            state.closed = true;
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Inserts a value into a set unless an equal one is present.
 fn set_insert(items: &mut Vec<Value>, value: Value) {
     if !items.iter().any(|item| values_equal(item, &value)) {
@@ -2845,13 +3000,14 @@ fn builtin_method(
     match target {
         Value::Str(text) => string_method(text, name, args),
         Value::Tuple(items) => sequence_method(items, name, args, "tuple"),
-        Value::List(_) | Value::Dict(_) | Value::Set(_) => {
+        Value::List(_) | Value::Dict(_) | Value::Set(_) | Value::File(_) => {
             if let Expr::Name(binding) = object {
                 if let Some(container) = local.get_mut(binding) {
                     match container {
                         Value::List(items) => return list_method(items, name, args),
                         Value::Dict(entries) => return dict_method(entries, name, args),
                         Value::Set(items) => return set_method(items, name, args),
+                        Value::File(state) => return file_method(state, name, args),
                         _ => {}
                     }
                 }
@@ -2860,6 +3016,7 @@ fn builtin_method(
                 Value::List(items) => list_method(&mut items.clone(), name, args),
                 Value::Dict(entries) => dict_method(&mut entries.clone(), name, args),
                 Value::Set(items) => set_method(&mut items.clone(), name, args),
+                Value::File(state) => file_method(&mut state.clone(), name, args),
                 _ => unreachable!("matched above"),
             }
         }
@@ -4134,6 +4291,51 @@ mod tests {
             lines("class A:\n    pass\nclass B(A):\n    pass\nb = B()\nprint(isinstance(b, B), isinstance(b, A), isinstance(b, (int, A)))\n"),
             vec!["True True True"]
         );
+    }
+
+    #[test]
+    fn test_run_writes_and_reads_a_file() {
+        let directory = std::path::PathBuf::from("tmp").join(format!(
+            "rune-interp-file-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let file = directory.join("notes.txt");
+        let path = file.to_string_lossy().into_owned();
+        let source = format!(
+            "with open({path:?}, \"w\") as handle:\n    handle.write(\"one\\ntwo\\n\")\nwith open({path:?}) as handle:\n    print(handle.read())\nwith open({path:?}) as handle:\n    for line in handle:\n        print(line.strip())\nwith open({path:?}, \"a\") as handle:\n    handle.write(\"three\\n\")\nprint(open({path:?}).readlines())\n"
+        );
+        let result = lines(&source);
+        let _ = std::fs::remove_dir_all(&directory);
+        assert_eq!(
+            result,
+            vec![
+                "one",
+                "two",
+                "",
+                "one",
+                "two",
+                "['one\\n', 'two\\n', 'three\\n']"
+            ]
+        );
+    }
+
+    #[test]
+    fn test_run_catches_a_missing_file() {
+        let directory = std::path::PathBuf::from("tmp").join(format!(
+            "rune-interp-missing-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let file = directory.join("absent.txt");
+        let path = file.to_string_lossy().into_owned();
+        let result = lines(&format!(
+            "try:\n    open({path:?})\nexcept FileNotFoundError as error:\n    print(\"missing\")\n"
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        assert_eq!(result, vec!["missing"]);
     }
 
     #[test]

@@ -185,6 +185,11 @@ pub enum Stmt {
     },
     /// `del name`.
     Del(String),
+    /// `with expr as name, ...:`.
+    With {
+        items: Vec<(Expr, Option<String>)>,
+        body: Vec<Stmt>,
+    },
     SetAttribute {
         object: String,
         name: String,
@@ -544,6 +549,7 @@ impl Checker<'_> {
             | Stmt::Try { .. }
             | Stmt::Assert { .. }
             | Stmt::Del(_)
+            | Stmt::With { .. }
             | Stmt::Raise(_) => true,
             Stmt::Pass => false,
             Stmt::Return(value) | Stmt::Expr(value) => self.expression(value),

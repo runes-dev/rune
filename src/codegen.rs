@@ -279,6 +279,7 @@ impl Generator {
                 | Stmt::Try { .. }
                 | Stmt::Assert { .. }
                 | Stmt::Del(_)
+                | Stmt::With { .. }
                 | Stmt::Raise(_) => panic!("this statement is not compiled"),
                 Stmt::If {
                     condition,
