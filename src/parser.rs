@@ -295,7 +295,12 @@ impl Parser {
 
     fn for_loop(&mut self) -> Result<Stmt, String> {
         self.expect(&Token::For)?;
-        let target = self.take_name()?;
+        let mut target = self.take_name()?;
+        while self.peek() == &Token::Comma {
+            self.advance();
+            target.push_str(", ");
+            target.push_str(&self.take_name()?);
+        }
         self.expect(&Token::In)?;
         let iterable = self.expression()?;
         self.header()?;

@@ -18,7 +18,18 @@ enum Value {
     List(Vec<Value>),
     Tuple(Vec<Value>),
     Dict(Vec<(Value, Value)>),
-    Range { start: i64, stop: i64, step: i64 },
+    Range {
+        start: i64,
+        stop: i64,
+        step: i64,
+    },
+    /// A dict view such as `dict_keys([...])`.
+    View {
+        label: &'static str,
+        items: Vec<Value>,
+    },
+    /// A builtin class object such as `int`, used by `type` and `isinstance`.
+    Type(&'static str),
     Element(Vec<Node>),
     Instance(Instance),
 }
@@ -97,10 +108,42 @@ impl Value {
         }
     }
 
+    /// The pairs of a value used to update a dict.
+    fn dict_entries(&self) -> Result<Vec<(Value, Value)>, String> {
+        match self {
+            Value::Dict(entries) => Ok(entries.clone()),
+            Value::List(items) => items
+                .iter()
+                .map(|item| match item {
+                    Value::Tuple(pair) if pair.len() == 2 => Ok((pair[0].clone(), pair[1].clone())),
+                    _ => Err("dictionary update sequence element is not a pair".to_string()),
+                })
+                .collect(),
+            _ => Err(format!("'{}' object is not a mapping", self.type_name())),
+        }
+    }
+
+    /// Whether `value` matches the class named `name` for `isinstance`.
+    fn matches_type(&self, name: &str) -> bool {
+        match name {
+            "int" => matches!(self, Value::Int(_) | Value::Bool(_)),
+            "bool" => matches!(self, Value::Bool(_)),
+            "float" => matches!(self, Value::Float(_)),
+            "str" => matches!(self, Value::Str(_)),
+            "list" => matches!(self, Value::List(_)),
+            "tuple" => matches!(self, Value::Tuple(_)),
+            "dict" => matches!(self, Value::Dict(_)),
+            "range" => matches!(self, Value::Range { .. }),
+            "object" => true,
+            _ => false,
+        }
+    }
+
     /// The items a `for` loop or a template loop visits.
     fn items(&self) -> Result<Vec<Value>, String> {
         match self {
             Value::List(items) | Value::Tuple(items) => Ok(items.clone()),
+            Value::View { items, .. } => Ok(items.clone()),
             Value::Dict(entries) => Ok(entries.iter().map(|(key, _)| key.clone()).collect()),
             Value::Range { start, stop, step } => Ok((0..range_length(*start, *stop, *step))
                 .map(|index| Value::Int(start + index as i64 * step))
@@ -114,6 +157,7 @@ impl Value {
         match self {
             Value::Str(text) => Ok(text.chars().count()),
             Value::List(items) | Value::Tuple(items) => Ok(items.len()),
+            Value::View { items, .. } => Ok(items.len()),
             Value::Dict(entries) => Ok(entries.len()),
             Value::Range { start, stop, step } => Ok(range_length(*start, *stop, *step)),
             _ => Err(format!(
@@ -134,6 +178,8 @@ impl Value {
             Value::Tuple(_) => "tuple",
             Value::Dict(_) => "dict",
             Value::Range { .. } => "range",
+            Value::View { label, .. } => label,
+            Value::Type(_) => "type",
             Value::Element(_) => "Element",
             Value::Instance(_) => "object",
         }
@@ -149,6 +195,8 @@ impl Value {
             Value::List(items) | Value::Tuple(items) => !items.is_empty(),
             Value::Dict(entries) => !entries.is_empty(),
             Value::Range { start, stop, step } => range_length(*start, *stop, *step) != 0,
+            Value::View { items, .. } => !items.is_empty(),
+            Value::Type(_) => true,
             Value::Element(nodes) => !nodes.is_empty(),
             Value::Instance(_) => true,
         }
@@ -195,6 +243,11 @@ impl Value {
                     format!("range({start}, {stop}, {step})")
                 }
             }
+            Value::View { label, items } => {
+                let inner = items.iter().map(Value::repr).collect::<Vec<_>>().join(", ");
+                format!("{label}([{inner}])")
+            }
+            Value::Type(name) => format!("<class '{name}'>"),
             Value::Element(nodes) => TextRenderer.render(nodes),
             Value::Instance(instance) => {
                 let mut fields: Vec<String> = instance
@@ -471,7 +524,7 @@ impl Interpreter {
         }
     }
 
-    fn eval(&mut self, expr: &Expr, local: &HashMap<String, Value>) -> Result<Value, String> {
+    fn eval(&mut self, expr: &Expr, local: &mut HashMap<String, Value>) -> Result<Value, String> {
         match expr {
             Expr::Int(value) => Ok(Value::Int(*value)),
             Expr::Float(value) => Ok(Value::Float(*value)),
@@ -498,6 +551,15 @@ impl Interpreter {
                     "True" => Ok(Value::Bool(true)),
                     "False" => Ok(Value::Bool(false)),
                     "None" => Ok(Value::None),
+                    "int" => Ok(Value::Type("int")),
+                    "float" => Ok(Value::Type("float")),
+                    "bool" => Ok(Value::Type("bool")),
+                    "str" => Ok(Value::Type("str")),
+                    "list" => Ok(Value::Type("list")),
+                    "tuple" => Ok(Value::Type("tuple")),
+                    "dict" => Ok(Value::Type("dict")),
+                    "range" => Ok(Value::Type("range")),
+                    "object" => Ok(Value::Type("object")),
                     _ => Err(format!("undefined name: {name}")),
                 }
             }
@@ -593,7 +655,7 @@ impl Interpreter {
     fn eval_template(
         &mut self,
         nodes: &[Node],
-        local: &HashMap<String, Value>,
+        local: &mut HashMap<String, Value>,
     ) -> Result<Vec<Node>, String> {
         let mut rendered = Vec::new();
         for node in nodes {
@@ -605,7 +667,7 @@ impl Interpreter {
     fn eval_node(
         &mut self,
         node: &Node,
-        local: &HashMap<String, Value>,
+        local: &mut HashMap<String, Value>,
         rendered: &mut Vec<Node>,
     ) -> Result<(), String> {
         match node {
@@ -666,7 +728,7 @@ impl Interpreter {
                 for item in items {
                     let mut scope = local.clone();
                     bind(&mut scope, target, item)?;
-                    rendered.extend(self.eval_template(body, &scope)?);
+                    rendered.extend(self.eval_template(body, &mut scope)?);
                 }
             }
         }
@@ -678,7 +740,7 @@ impl Interpreter {
         name: &str,
         props: &[Attribute],
         children: &[Node],
-        local: &HashMap<String, Value>,
+        local: &mut HashMap<String, Value>,
         rendered: &mut Vec<Node>,
     ) -> Result<(), String> {
         let function = self
@@ -718,7 +780,7 @@ impl Interpreter {
     fn attribute_value(
         &mut self,
         attribute: &Option<AttributeValue>,
-        local: &HashMap<String, Value>,
+        local: &mut HashMap<String, Value>,
     ) -> Result<Value, String> {
         match attribute {
             None => Ok(Value::Int(1)),
@@ -733,7 +795,7 @@ impl Interpreter {
     fn eval_attributes(
         &mut self,
         attributes: &[Attribute],
-        local: &HashMap<String, Value>,
+        local: &mut HashMap<String, Value>,
     ) -> Result<Vec<Attribute>, String> {
         let mut evaluated = Vec::with_capacity(attributes.len());
         for attribute in attributes {
@@ -759,10 +821,18 @@ impl Interpreter {
         object: &Expr,
         name: &str,
         args: &[crate::ast::Argument],
-        local: &HashMap<String, Value>,
+        local: &mut HashMap<String, Value>,
     ) -> Result<Value, String> {
-        let Value::Instance(instance) = self.eval(object, local)? else {
-            return Err(format!("{name} is not a method of a value"));
+        let target = self.eval(object, local)?;
+        let mut values = Vec::with_capacity(args.len());
+        for arg in args {
+            values.push(self.eval(&arg.value, local)?);
+        }
+        if !matches!(target, Value::Instance(_)) {
+            return builtin_method(object, local, &target, name, &values);
+        }
+        let Value::Instance(instance) = target else {
+            unreachable!("checked above");
         };
         let class = self
             .classes
@@ -775,10 +845,6 @@ impl Interpreter {
             .find(|method| method.name == name)
             .cloned()
             .ok_or_else(|| format!("{} has no method {name}", class.name))?;
-        let mut values = Vec::with_capacity(args.len());
-        for arg in args {
-            values.push(self.eval(&arg.value, local)?);
-        }
         if method.parameters.len() != values.len() + 1 {
             return Err(format!(
                 "{} expects {} arguments, got {}",
@@ -856,7 +922,7 @@ impl Interpreter {
         op: BinaryOp,
         left: &Expr,
         right: &Expr,
-        local: &HashMap<String, Value>,
+        local: &mut HashMap<String, Value>,
     ) -> Result<Value, String> {
         let left = self.eval(left, local)?;
         let right = self.eval(right, local)?;
@@ -867,7 +933,7 @@ impl Interpreter {
         &mut self,
         name: &str,
         args: &[crate::ast::Argument],
-        local: &HashMap<String, Value>,
+        local: &mut HashMap<String, Value>,
     ) -> Result<Value, String> {
         let mut positional = Vec::with_capacity(args.len());
         let mut keywords = Vec::new();
@@ -1069,6 +1135,191 @@ impl Interpreter {
                 [value] => Value::List(value.items()?),
                 _ => return Err("list() takes at most 1 argument".to_string()),
             },
+            "tuple" => match positional {
+                [] => Value::Tuple(Vec::new()),
+                [value] => Value::Tuple(value.items()?),
+                _ => return Err("tuple() takes at most 1 argument".to_string()),
+            },
+            "dict" => match positional {
+                [] => Value::Dict(Vec::new()),
+                [value] => Value::Dict(value.dict_entries()?),
+                _ => return Err("dict() takes at most 1 argument".to_string()),
+            },
+            "enumerate" => {
+                let (iterable, mut start) = match positional {
+                    [iterable] => (iterable, 0),
+                    [iterable, start] => (iterable, start.as_int()?),
+                    _ => return Err("enumerate() takes 1 or 2 arguments".to_string()),
+                };
+                for (keyword, value) in keywords {
+                    match keyword.as_str() {
+                        "start" => start = value.as_int()?,
+                        other => {
+                            return Err(format!("enumerate() got an unexpected keyword '{other}'"))
+                        }
+                    }
+                }
+                Value::List(
+                    iterable
+                        .items()?
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, item)| {
+                            Value::Tuple(vec![Value::Int(index as i64 + start), item])
+                        })
+                        .collect(),
+                )
+            }
+            "zip" => {
+                let sequences: Vec<Vec<Value>> = positional
+                    .iter()
+                    .map(Value::items)
+                    .collect::<Result<_, _>>()?;
+                let shortest = sequences.iter().map(Vec::len).min().unwrap_or(0);
+                Value::List(
+                    (0..shortest)
+                        .map(|index| {
+                            Value::Tuple(
+                                sequences
+                                    .iter()
+                                    .map(|sequence| sequence[index].clone())
+                                    .collect(),
+                            )
+                        })
+                        .collect(),
+                )
+            }
+            "sorted" => {
+                let [iterable] = positional else {
+                    return Err(format!(
+                        "sorted expected 1 argument, got {}",
+                        positional.len()
+                    ));
+                };
+                let mut reverse = false;
+                for (keyword, value) in keywords {
+                    match keyword.as_str() {
+                        "reverse" => reverse = value.truthy(),
+                        other => {
+                            return Err(format!("sorted() got an unexpected keyword '{other}'"))
+                        }
+                    }
+                }
+                let mut items = iterable.items()?;
+                let mut error = None;
+                items.sort_by(|a, b| match values_compare(a, b) {
+                    Some(ordering) => ordering,
+                    None => {
+                        error = Some(format!(
+                            "'<' not supported between instances of '{}' and '{}'",
+                            a.type_name(),
+                            b.type_name()
+                        ));
+                        std::cmp::Ordering::Equal
+                    }
+                });
+                if let Some(error) = error {
+                    return Err(error);
+                }
+                if reverse {
+                    items.reverse();
+                }
+                Value::List(items)
+            }
+            "reversed" => {
+                let mut items = one_argument(positional, "reversed")?.items()?;
+                items.reverse();
+                Value::List(items)
+            }
+            "any" => Value::Bool(
+                one_argument(positional, "any")?
+                    .items()?
+                    .iter()
+                    .any(Value::truthy),
+            ),
+            "all" => Value::Bool(
+                one_argument(positional, "all")?
+                    .items()?
+                    .iter()
+                    .all(Value::truthy),
+            ),
+            "repr" => Value::Str(one_argument(positional, "repr")?.repr()),
+            "round" => match positional {
+                [value] => match value {
+                    Value::Int(value) => Value::Int(*value),
+                    other => Value::Int(other.as_float()?.round_ties_even() as i64),
+                },
+                [value, digits] => {
+                    let digits = digits.as_int()?;
+                    let factor = 10f64.powi(digits as i32);
+                    Value::Float((value.as_float()? * factor).round_ties_even() / factor)
+                }
+                _ => return Err("round() takes 1 or 2 arguments".to_string()),
+            },
+            "chr" => {
+                let code = one_argument(positional, "chr")?.as_int()?;
+                match u32::try_from(code).ok().and_then(char::from_u32) {
+                    Some(character) => Value::Str(character.to_string()),
+                    None => return Err("chr() arg not in range".to_string()),
+                }
+            }
+            "ord" => {
+                let text = one_argument(positional, "ord")?.as_str()?;
+                let mut characters = text.chars();
+                match (characters.next(), characters.next()) {
+                    (Some(character), None) => Value::Int(character as i64),
+                    _ => return Err("ord() expected a character".to_string()),
+                }
+            }
+            "hex" => Value::Str(format!(
+                "0x{:x}",
+                one_argument(positional, "hex")?.as_int()?
+            )),
+            "bin" => Value::Str(format!(
+                "0b{:b}",
+                one_argument(positional, "bin")?.as_int()?
+            )),
+            "oct" => Value::Str(format!(
+                "0o{:o}",
+                one_argument(positional, "oct")?.as_int()?
+            )),
+            "pow" => match positional {
+                [base, exponent] => binary_values(BinaryOp::Pow, base, exponent)?,
+                [base, exponent, modulus] => {
+                    let base = base.as_int()?;
+                    let exponent = exponent.as_int()?;
+                    let modulus = modulus.as_int()?;
+                    Value::Int(base.rem_euclid(modulus).pow(exponent as u32) % modulus)
+                }
+                _ => return Err("pow() takes 2 or 3 arguments".to_string()),
+            },
+            "divmod" => {
+                let [a, b] = positional else {
+                    return Err("divmod() takes 2 arguments".to_string());
+                };
+                Value::Tuple(vec![
+                    binary_values(BinaryOp::FloorDiv, a, b)?,
+                    binary_values(BinaryOp::Mod, a, b)?,
+                ])
+            }
+            "type" => match positional {
+                [value] => Value::Type(value.type_name()),
+                _ => return Err("type() takes 1 argument".to_string()),
+            },
+            "isinstance" => {
+                let [value, types] = positional else {
+                    return Err("isinstance() takes 2 arguments".to_string());
+                };
+                let matches = match types {
+                    Value::Type(name) => value.matches_type(name),
+                    Value::Tuple(entries) => entries.iter().any(|entry| match entry {
+                        Value::Type(name) => value.matches_type(name),
+                        _ => false,
+                    }),
+                    _ => return Err("isinstance() arg 2 must be a type".to_string()),
+                };
+                Value::Bool(matches)
+            }
             _ => return Ok(None),
         };
         Ok(Some(value))
@@ -1405,6 +1656,404 @@ fn op_symbol(op: BinaryOp) -> &'static str {
         BinaryOp::Pow => "**",
         BinaryOp::In => "in",
         BinaryOp::NotIn => "not in",
+    }
+}
+
+/// A method of a builtin value. Mutating list and dict methods update the
+/// bound variable when the object is a plain name.
+fn builtin_method(
+    object: &Expr,
+    local: &mut HashMap<String, Value>,
+    target: &Value,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, String> {
+    match target {
+        Value::Str(text) => string_method(text, name, args),
+        Value::Tuple(items) => sequence_method(items, name, args, "tuple"),
+        Value::List(_) | Value::Dict(_) => {
+            if let Expr::Name(binding) = object {
+                if let Some(container) = local.get_mut(binding) {
+                    match container {
+                        Value::List(items) => return list_method(items, name, args),
+                        Value::Dict(entries) => return dict_method(entries, name, args),
+                        _ => {}
+                    }
+                }
+            }
+            match target {
+                Value::List(items) => list_method(&mut items.clone(), name, args),
+                Value::Dict(entries) => dict_method(&mut entries.clone(), name, args),
+                _ => unreachable!("matched above"),
+            }
+        }
+        _ => Err(format!(
+            "'{}' object has no attribute '{name}'",
+            target.type_name()
+        )),
+    }
+}
+
+fn one_argument<'a>(args: &'a [Value], name: &str) -> Result<&'a Value, String> {
+    match args {
+        [value] => Ok(value),
+        [] => Err(format!("{name}() takes exactly one argument (0 given)")),
+        _ => Err(format!("{name}() takes exactly one argument")),
+    }
+}
+
+fn string_method(text: &str, name: &str, args: &[Value]) -> Result<Value, String> {
+    let as_text = |value: &Value| -> Result<String, String> { Ok(value.as_str()?.to_string()) };
+    match name {
+        "upper" => Ok(Value::Str(text.to_uppercase())),
+        "lower" => Ok(Value::Str(text.to_lowercase())),
+        "strip" | "lstrip" | "rstrip" => {
+            let trimmed = match args {
+                [] => match name {
+                    "strip" => text.trim(),
+                    "lstrip" => text.trim_start(),
+                    _ => text.trim_end(),
+                }
+                .to_string(),
+                [chars] => {
+                    let chars: Vec<char> = as_text(chars)?.chars().collect();
+                    let wanted = |c: char| chars.contains(&c);
+                    match name {
+                        "strip" => text.trim_matches(wanted),
+                        "lstrip" => text.trim_start_matches(wanted),
+                        _ => text.trim_end_matches(wanted),
+                    }
+                    .to_string()
+                }
+                _ => return Err(format!("{name}() takes at most one argument")),
+            };
+            Ok(Value::Str(trimmed))
+        }
+        "split" => {
+            let parts: Vec<Value> = match args {
+                [] => text
+                    .split_whitespace()
+                    .map(|part| Value::Str(part.to_string()))
+                    .collect(),
+                [separator] => text
+                    .split(separator.as_str()?)
+                    .map(|part| Value::Str(part.to_string()))
+                    .collect(),
+                _ => return Err("split() takes at most one argument".to_string()),
+            };
+            Ok(Value::List(parts))
+        }
+        "splitlines" => Ok(Value::List(
+            text.lines()
+                .map(|line| Value::Str(line.to_string()))
+                .collect(),
+        )),
+        "join" => {
+            let items = one_argument(args, "join")?.items()?;
+            let mut joined = String::new();
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    joined.push_str(text);
+                }
+                joined.push_str(item.as_str()?);
+            }
+            Ok(Value::Str(joined))
+        }
+        "replace" => {
+            let (old, new, count) = match args {
+                [old, new] => (old.as_str()?, new.as_str()?, None),
+                [old, new, count] => (old.as_str()?, new.as_str()?, Some(count.as_int()? as usize)),
+                _ => return Err("replace() takes 2 or 3 arguments".to_string()),
+            };
+            Ok(Value::Str(match count {
+                Some(count) => text.replacen(old, new, count),
+                None => text.replace(old, new),
+            }))
+        }
+        "startswith" => Ok(Value::Bool(
+            text.starts_with(one_argument(args, "startswith")?.as_str()?),
+        )),
+        "endswith" => Ok(Value::Bool(
+            text.ends_with(one_argument(args, "endswith")?.as_str()?),
+        )),
+        "find" | "index" => {
+            let needle = one_argument(args, name)?.as_str()?.to_string();
+            match text.find(&needle) {
+                Some(index) => Ok(Value::Int(text[..index].chars().count() as i64)),
+                None if name == "find" => Ok(Value::Int(-1)),
+                None => Err(format!("substring not found: '{needle}'")),
+            }
+        }
+        "count" => {
+            let needle = one_argument(args, "count")?.as_str()?.to_string();
+            if needle.is_empty() {
+                return Ok(Value::Int(text.chars().count() as i64 + 1));
+            }
+            Ok(Value::Int(text.matches(&needle).count() as i64))
+        }
+        "capitalize" => {
+            let mut characters = text.chars();
+            let value = match characters.next() {
+                Some(first) => {
+                    first.to_uppercase().collect::<String>() + &characters.as_str().to_lowercase()
+                }
+                None => String::new(),
+            };
+            Ok(Value::Str(value))
+        }
+        "title" => Ok(Value::Str(
+            text.split(' ')
+                .map(|word| {
+                    let mut characters = word.chars();
+                    match characters.next() {
+                        Some(first) => {
+                            first.to_uppercase().collect::<String>()
+                                + &characters.as_str().to_lowercase()
+                        }
+                        None => String::new(),
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" "),
+        )),
+        "isdigit" => Ok(Value::Bool(
+            !text.is_empty() && text.chars().all(|c| c.is_ascii_digit()),
+        )),
+        "isalpha" => Ok(Value::Bool(
+            !text.is_empty() && text.chars().all(char::is_alphabetic),
+        )),
+        "isspace" => Ok(Value::Bool(
+            !text.is_empty() && text.chars().all(char::is_whitespace),
+        )),
+        "isupper" => Ok(Value::Bool(
+            text.chars().any(char::is_uppercase) && !text.chars().any(char::is_lowercase),
+        )),
+        "islower" => Ok(Value::Bool(
+            text.chars().any(char::is_lowercase) && !text.chars().any(char::is_uppercase),
+        )),
+        "zfill" => {
+            let width = one_argument(args, "zfill")?.as_int()? as usize;
+            let padding = width.saturating_sub(text.chars().count());
+            let (sign, rest) = match text.strip_prefix('-') {
+                Some(rest) => ("-", rest),
+                None => ("", text),
+            };
+            Ok(Value::Str(format!("{sign}{}{rest}", "0".repeat(padding))))
+        }
+        _ => Err(format!("'str' object has no attribute '{name}'")),
+    }
+}
+
+fn list_method(items: &mut Vec<Value>, name: &str, args: &[Value]) -> Result<Value, String> {
+    match name {
+        "append" => {
+            items.push(one_argument(args, "append")?.clone());
+            Ok(Value::None)
+        }
+        "extend" => {
+            items.extend(one_argument(args, "extend")?.items()?);
+            Ok(Value::None)
+        }
+        "insert" => {
+            let [index, value] = args else {
+                return Err("insert() takes 2 arguments".to_string());
+            };
+            let index = index.as_int()?;
+            let length = items.len() as i64;
+            let position = if index < 0 { index + length } else { index };
+            let position = position.clamp(0, length) as usize;
+            items.insert(position, value.clone());
+            Ok(Value::None)
+        }
+        "pop" => {
+            let index = match args {
+                [] => -1,
+                [index] => index.as_int()?,
+                _ => return Err("pop() takes at most one argument".to_string()),
+            };
+            let length = items.len() as i64;
+            if length == 0 {
+                return Err("pop from empty list".to_string());
+            }
+            let position = if index < 0 { index + length } else { index };
+            if position < 0 || position >= length {
+                return Err("pop index out of range".to_string());
+            }
+            Ok(items.remove(position as usize))
+        }
+        "remove" => {
+            let needle = one_argument(args, "remove")?;
+            let Some(position) = items.iter().position(|item| values_equal(item, needle)) else {
+                return Err("list.remove(x): x not in list".to_string());
+            };
+            items.remove(position);
+            Ok(Value::None)
+        }
+        "index" => {
+            let needle = one_argument(args, "index")?;
+            match items.iter().position(|item| values_equal(item, needle)) {
+                Some(position) => Ok(Value::Int(position as i64)),
+                None => Err("value is not in list".to_string()),
+            }
+        }
+        "count" => {
+            let needle = one_argument(args, "count")?;
+            Ok(Value::Int(
+                items
+                    .iter()
+                    .filter(|item| values_equal(item, needle))
+                    .count() as i64,
+            ))
+        }
+        "sort" => {
+            let reverse = match args {
+                [] => false,
+                [flag] => flag.truthy(),
+                _ => return Err("sort() takes at most one argument".to_string()),
+            };
+            let mut error = None;
+            items.sort_by(|a, b| match values_compare(a, b) {
+                Some(ordering) => ordering,
+                None => {
+                    error = Some(format!(
+                        "'<' not supported between instances of '{}' and '{}'",
+                        a.type_name(),
+                        b.type_name()
+                    ));
+                    std::cmp::Ordering::Equal
+                }
+            });
+            match error {
+                Some(error) => Err(error),
+                None => {
+                    if reverse {
+                        items.reverse();
+                    }
+                    Ok(Value::None)
+                }
+            }
+        }
+        "reverse" => {
+            items.reverse();
+            Ok(Value::None)
+        }
+        "clear" => {
+            items.clear();
+            Ok(Value::None)
+        }
+        "copy" => Ok(Value::List(items.clone())),
+        _ => Err(format!("'list' object has no attribute '{name}'")),
+    }
+}
+
+fn sequence_method(
+    items: &[Value],
+    name: &str,
+    args: &[Value],
+    type_name: &str,
+) -> Result<Value, String> {
+    match name {
+        "index" => {
+            let needle = one_argument(args, "index")?;
+            match items.iter().position(|item| values_equal(item, needle)) {
+                Some(position) => Ok(Value::Int(position as i64)),
+                None => Err("value is not in sequence".to_string()),
+            }
+        }
+        "count" => {
+            let needle = one_argument(args, "count")?;
+            Ok(Value::Int(
+                items
+                    .iter()
+                    .filter(|item| values_equal(item, needle))
+                    .count() as i64,
+            ))
+        }
+        _ => Err(format!("'{type_name}' object has no attribute '{name}'")),
+    }
+}
+
+fn dict_method(
+    entries: &mut Vec<(Value, Value)>,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, String> {
+    match name {
+        "keys" => Ok(Value::View {
+            label: "dict_keys",
+            items: entries.iter().map(|(key, _)| key.clone()).collect(),
+        }),
+        "values" => Ok(Value::View {
+            label: "dict_values",
+            items: entries.iter().map(|(_, value)| value.clone()).collect(),
+        }),
+        "items" => Ok(Value::View {
+            label: "dict_items",
+            items: entries
+                .iter()
+                .map(|(key, value)| Value::Tuple(vec![key.clone(), value.clone()]))
+                .collect(),
+        }),
+        "get" => {
+            let (key, default) = match args {
+                [key] => (key, Value::None),
+                [key, default] => (key, default.clone()),
+                _ => return Err("get() takes 1 or 2 arguments".to_string()),
+            };
+            Ok(dict_get(entries, key).unwrap_or(default))
+        }
+        "update" => {
+            for (key, value) in one_argument(args, "update")?.dict_entries()? {
+                match entries
+                    .iter_mut()
+                    .find(|(candidate, _)| values_equal(candidate, &key))
+                {
+                    Some(entry) => entry.1 = value,
+                    None => entries.push((key, value)),
+                }
+            }
+            Ok(Value::None)
+        }
+        "pop" => {
+            let (key, default) = match args {
+                [key] => (key, None),
+                [key, default] => (key, Some(default.clone())),
+                _ => return Err("pop() takes 1 or 2 arguments".to_string()),
+            };
+            match entries
+                .iter()
+                .position(|(candidate, _)| values_equal(candidate, key))
+            {
+                Some(position) => Ok(entries.remove(position).1),
+                None => match default {
+                    Some(default) => Ok(default),
+                    None => Err(format!("KeyError: {}", key.repr())),
+                },
+            }
+        }
+        "setdefault" => {
+            let (key, default) = match args {
+                [key] => (key, Value::None),
+                [key, default] => (key, default.clone()),
+                _ => return Err("setdefault() takes 1 or 2 arguments".to_string()),
+            };
+            match entries
+                .iter()
+                .find(|(candidate, _)| values_equal(candidate, key))
+            {
+                Some((_, value)) => Ok(value.clone()),
+                None => {
+                    entries.push((key.clone(), default.clone()));
+                    Ok(default)
+                }
+            }
+        }
+        "clear" => {
+            entries.clear();
+            Ok(Value::None)
+        }
+        "copy" => Ok(Value::Dict(entries.clone())),
+        _ => Err(format!("'dict' object has no attribute '{name}'")),
     }
 }
 
@@ -2199,6 +2848,94 @@ mod tests {
         let items = parser::parse("print([1, 2][::0])\n").unwrap();
         let mut interpreter = Interpreter::default();
         assert!(interpreter.run(&items).is_err());
+    }
+
+    #[test]
+    fn test_run_string_methods() {
+        assert_eq!(
+            lines("text = \"  Hi there  \"\nprint(text.strip())\nprint(text.upper())\nprint(\"a,b\".split(\",\"))\nprint(\"-\".join([\"a\", \"b\"]))\nprint(\"hello\".replace(\"l\", \"L\"))\nprint(\"hello\".find(\"zz\"))\nprint(\"hello\".startswith(\"he\"))\n"),
+            vec![
+                "Hi there",
+                "  HI THERE  ",
+                "['a', 'b']",
+                "a-b",
+                "heLLo",
+                "-1",
+                "True"
+            ]
+        );
+    }
+
+    #[test]
+    fn test_run_rejects_an_unknown_string_method() {
+        let items = parser::parse("\"a\".bogus()\n").unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
+    }
+
+    #[test]
+    fn test_run_mutates_a_list_through_its_methods() {
+        assert_eq!(
+            lines("items = [3, 1, 2]\nitems.append(4)\nitems.sort()\nprint(items)\nprint(items.pop())\nitems.reverse()\nprint(items)\nitems[0] = 9\nprint(items)\n"),
+            vec!["[1, 2, 3, 4]", "4", "[3, 2, 1]", "[9, 2, 1]"]
+        );
+    }
+
+    #[test]
+    fn test_run_rejects_sorting_mixed_types() {
+        let items = parser::parse("items = [1, \"a\"]\nitems.sort()\n").unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
+    }
+
+    #[test]
+    fn test_run_dict_views_display_like_python() {
+        assert_eq!(
+            lines("user = {\"name\": \"Ada\", \"age\": 36}\nprint(user.keys())\nprint(user.values())\nprint(user.items())\nprint(list(user.keys()))\n"),
+            vec![
+                "dict_keys(['name', 'age'])",
+                "dict_values(['Ada', 36])",
+                "dict_items([('name', 'Ada'), ('age', 36)])",
+                "['name', 'age']"
+            ]
+        );
+    }
+
+    #[test]
+    fn test_run_updates_and_pops_a_dict() {
+        assert_eq!(
+            lines("user = {\"a\": 1}\nuser.update({\"b\": 2})\nprint(user)\nprint(user.pop(\"a\"))\nprint(user.get(\"zz\", 0))\nprint(user.setdefault(\"b\", 9))\nprint(user.setdefault(\"c\", 3))\nprint(user)\n"),
+            vec![
+                "{'a': 1, 'b': 2}",
+                "1",
+                "0",
+                "2",
+                "3",
+                "{'b': 2, 'c': 3}"
+            ]
+        );
+    }
+
+    #[test]
+    fn test_run_more_builtins() {
+        assert_eq!(
+            lines("print(enumerate([\"a\"]))\nprint(list(zip([1], [\"a\"])))\nprint(sorted([3, 1, 2]))\nprint(reversed([1, 2]))\nprint(any([0, 1]), all([1, 1]))\nprint(repr(\"hi\"))\nprint(round(2.5), round(3.5), round(2.567, 2))\nprint(chr(65), ord(\"A\"))\nprint(hex(255), bin(5), oct(8))\nprint(pow(2, 10))\nprint(divmod(7, 2))\nprint(type(1))\nprint(isinstance(True, int), isinstance(1.0, int))\n"),
+            vec![
+                "[(0, 'a')]",
+                "[(1, 'a')]",
+                "[1, 2, 3]",
+                "[2, 1]",
+                "True True",
+                "'hi'",
+                "2 4 2.57",
+                "A 65",
+                "0xff 0b101 0o10",
+                "1024",
+                "(3, 1)",
+                "<class 'int'>",
+                "True False"
+            ]
+        );
     }
 
     #[test]
