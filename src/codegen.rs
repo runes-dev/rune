@@ -187,10 +187,10 @@ impl Generator {
             Expr::Binary { op, left, right } => self.binary(lines, *op, left, right, env),
             Expr::Call { name, args } => self.call(lines, name, args, env),
             Expr::Element(nodes) => {
-                if !crate::element::is_static(nodes) {
+                if !crate::element::is_renderable(nodes) {
                     panic!("dynamic element expressions are not compiled");
                 }
-                CgValue::Str(self.string_global(&crate::element::to_text(nodes)))
+                self.element(lines, nodes, env)
             }
             Expr::Conditional {
                 condition,
@@ -272,7 +272,17 @@ impl Generator {
                 },
             }
         }
-        let global = self.string_global(&format);
+        self.format_buffer(lines, &format, arguments)
+    }
+
+    /// Formats a string at run time with snprintf into a fixed buffer.
+    fn format_buffer(
+        &mut self,
+        lines: &mut Vec<String>,
+        format: &str,
+        arguments: Vec<String>,
+    ) -> CgValue {
+        let global = self.string_global(format);
         let len = self.string_len(&global);
         let fmt = self.temp("fmt");
         lines.push(format!(
@@ -292,6 +302,86 @@ impl Generator {
             call_arguments.join(", ")
         ));
         CgValue::StrPtr(format!("%{buffer}"))
+    }
+
+    fn element(
+        &mut self,
+        lines: &mut Vec<String>,
+        nodes: &[crate::element::Node],
+        env: &Env,
+    ) -> CgValue {
+        let mut format = String::new();
+        let mut arguments = Vec::new();
+        self.element_nodes(lines, nodes, env, &mut format, &mut arguments);
+        self.format_buffer(lines, &format, arguments)
+    }
+
+    fn element_nodes(
+        &mut self,
+        lines: &mut Vec<String>,
+        nodes: &[crate::element::Node],
+        env: &Env,
+        format: &mut String,
+        arguments: &mut Vec<String>,
+    ) {
+        use crate::element::{AttributeValue, Node};
+        for node in nodes {
+            match node {
+                Node::Text { value, .. } => format.push_str(&value.replace('%', "%%")),
+                Node::Expression { source, .. } => {
+                    let expression =
+                        crate::parser::parse_expression(source).expect("template expression");
+                    match self.expression(lines, &expression, env) {
+                        CgValue::Int(value) => {
+                            format.push_str("%lld");
+                            arguments.push(format!("i64 {value}"));
+                        }
+                        CgValue::Str(global) => {
+                            format.push_str("%s");
+                            let pointer = self.temp("str");
+                            let len = self.string_len(&global);
+                            lines.push(format!(
+                                "%{pointer} = getelementptr inbounds [{len} x i8], ptr @{global}, i64 0, i64 0"
+                            ));
+                            arguments.push(format!("ptr %{pointer}"));
+                        }
+                        CgValue::StrPtr(pointer) => {
+                            format.push_str("%s");
+                            arguments.push(format!("ptr {pointer}"));
+                        }
+                        CgValue::IntList { .. } => panic!("element of a list not supported"),
+                    }
+                }
+                Node::Element {
+                    tag,
+                    attributes,
+                    children,
+                    ..
+                } => {
+                    format.push('<');
+                    format.push_str(tag);
+                    for attribute in attributes {
+                        format.push(' ');
+                        format.push_str(&attribute.name);
+                        match &attribute.value {
+                            None => {}
+                            Some(AttributeValue::Text(value)) => {
+                                format.push_str("=\"");
+                                format.push_str(&value.replace('%', "%%"));
+                                format.push('"');
+                            }
+                            Some(AttributeValue::Expression(_)) => {
+                                panic!("attribute expressions are not compiled")
+                            }
+                        }
+                    }
+                    format.push('>');
+                    self.element_nodes(lines, children, env, format, arguments);
+                    format.push_str(&format!("</{tag}>"));
+                }
+                _ => panic!("this element node is not compiled"),
+            }
+        }
     }
 
     fn string_global(&mut self, value: &str) -> String {

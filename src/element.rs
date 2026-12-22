@@ -176,8 +176,19 @@ impl Renderer for JsonRenderer {
 
 /// Whether a tree is fully literal, so it can be rendered at compile time.
 pub fn is_static(nodes: &[Node]) -> bool {
+    renderable(nodes, false)
+}
+
+/// Whether a tree can be rendered natively at run time: literal structure
+/// with optional expression leaves.
+pub fn is_renderable(nodes: &[Node]) -> bool {
+    renderable(nodes, true)
+}
+
+fn renderable(nodes: &[Node], expressions: bool) -> bool {
     nodes.iter().all(|node| match node {
         Node::Text { .. } => true,
+        Node::Expression { .. } => expressions,
         Node::Element {
             attributes,
             children,
@@ -186,7 +197,7 @@ pub fn is_static(nodes: &[Node]) -> bool {
             attributes
                 .iter()
                 .all(|attribute| !matches!(attribute.value, Some(AttributeValue::Expression(_))))
-                && is_static(children)
+                && renderable(children, expressions)
         }
         _ => false,
     })
@@ -510,6 +521,7 @@ mod tests {
             position: position(1, 1),
         }];
         assert!(!is_static(&nodes));
+        assert!(is_renderable(&nodes));
         assert!(!is_static(&[Node::Component {
             name: "Badge".to_string(),
             props: Vec::new(),

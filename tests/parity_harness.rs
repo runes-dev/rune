@@ -361,3 +361,22 @@ fn parity_static_element() {
     assert_eq!(native.status, 0);
     assert!(String::from_utf8_lossy(&native.stdout).contains("<p class=\"note\">hi</p>"));
 }
+
+#[test]
+fn parity_element_with_expression() {
+    let source = write_local_workload(
+        "dynamic-element",
+        "value = 7\nprint(<p>value {value}</p>)\n",
+    );
+    let native = run_rune_native(&source);
+    let fallback = run_rune_fallback(&source);
+    assert_same(
+        "dynamic element/native-fallback",
+        &source,
+        &native,
+        &fallback,
+    );
+    remove_workload(&source);
+    assert_eq!(native.status, 0);
+    assert!(String::from_utf8_lossy(&native.stdout).contains("<p>value 7</p>"));
+}

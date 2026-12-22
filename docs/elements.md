@@ -387,7 +387,8 @@ def Detail(name: str, value: str):
 ## Execution
 
 - A fully literal element is compiled to a string constant on the native path.
-- An element with expressions, conditions, loops or components runs in the interpreter; the run command detects it and skips the native cache.
+- An element with expression leaves is rendered natively: the structure becomes a format string and each expression an argument.
+- An element with conditions, loops or components runs in the interpreter; the run command detects it and skips the native cache.
 - The native (LLVM) subset does not compile elements yet. `rune build` on a template file stops with an error instead of writing a launcher.
 - Printing an element renders markup, for example `print(<p>hi</p>)` prints `<p>hi</p>`.
 - A render adapter decides the output: the console adapter renders markup, and the IR adapter renders JSON.

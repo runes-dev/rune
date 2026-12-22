@@ -120,7 +120,10 @@ fn statement_needs_interpreter(statement: &Stmt) -> bool {
                 || then_body.iter().any(statement_needs_interpreter)
                 || else_body.iter().any(statement_needs_interpreter)
         }
-        Stmt::Return(value) | Stmt::Expr(value) => expression_needs_interpreter(value),
+        Stmt::Return(value) => {
+            matches!(value, Expr::Element(_)) || expression_needs_interpreter(value)
+        }
+        Stmt::Expr(value) => expression_needs_interpreter(value),
         Stmt::Assign { value, .. } => expression_needs_interpreter(value),
         Stmt::SetAttribute { .. } => true,
     }
@@ -128,7 +131,7 @@ fn statement_needs_interpreter(statement: &Stmt) -> bool {
 
 fn expression_needs_interpreter(expression: &Expr) -> bool {
     match expression {
-        Expr::Element(nodes) => !crate::element::is_static(nodes),
+        Expr::Element(nodes) => !crate::element::is_renderable(nodes),
         Expr::Attribute { .. } => true,
         Expr::List(items) => items.iter().any(expression_needs_interpreter),
         Expr::Binary { left, right, .. } => {
