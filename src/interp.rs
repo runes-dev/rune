@@ -873,6 +873,31 @@ impl Interpreter {
         Ok(Flow::Normal)
     }
 
+    /// Every scope a comprehension body runs in, one per combination of
+    /// the clauses.
+    fn comprehension_scopes(
+        &mut self,
+        clauses: &[crate::ast::CompClause],
+        scope: &mut HashMap<String, Value>,
+    ) -> Result<Vec<HashMap<String, Value>>, String> {
+        let Some((first, rest)) = clauses.split_first() else {
+            return Ok(vec![scope.clone()]);
+        };
+        let items = self.eval(&first.iterable, scope)?.items()?;
+        let mut scopes = Vec::new();
+        for item in items {
+            let mut inner = scope.clone();
+            bind(&mut inner, &first.target, item)?;
+            if let Some(condition) = &first.condition {
+                if !self.eval(condition, &mut inner)?.truthy() {
+                    continue;
+                }
+            }
+            scopes.extend(self.comprehension_scopes(rest, &mut inner)?);
+        }
+        Ok(scopes)
+    }
+
     /// Binds one assignment target, unpacking tuples of names.
     fn assign_target(
         &mut self,
@@ -975,22 +1000,9 @@ impl Interpreter {
                     defaults: std::rc::Rc::new(evaluated),
                 })
             }
-            Expr::ListComp {
-                element,
-                target,
-                iterable,
-                condition,
-            } => {
-                let items = self.eval(iterable, local)?.items()?;
+            Expr::ListComp { element, clauses } => {
                 let mut values = Vec::new();
-                for item in items {
-                    let mut scope = local.clone();
-                    bind(&mut scope, target, item)?;
-                    if let Some(condition) = condition {
-                        if !self.eval(condition, &mut scope)?.truthy() {
-                            continue;
-                        }
-                    }
+                for mut scope in self.comprehension_scopes(clauses, local)? {
                     values.push(self.eval(element, &mut scope)?);
                 }
                 Ok(Value::List(values))
@@ -998,20 +1010,10 @@ impl Interpreter {
             Expr::DictComp {
                 key,
                 value,
-                target,
-                iterable,
-                condition,
+                clauses,
             } => {
-                let items = self.eval(iterable, local)?.items()?;
                 let mut entries: Vec<(Value, Value)> = Vec::new();
-                for item in items {
-                    let mut scope = local.clone();
-                    bind(&mut scope, target, item)?;
-                    if let Some(condition) = condition {
-                        if !self.eval(condition, &mut scope)?.truthy() {
-                            continue;
-                        }
-                    }
+                for mut scope in self.comprehension_scopes(clauses, local)? {
                     let entry_key = self.eval(key, &mut scope)?;
                     let entry_value = self.eval(value, &mut scope)?;
                     match entries
@@ -3913,6 +3915,18 @@ mod tests {
         assert_eq!(
             lines("print({x: x * 2 for x in range(3)})\nprint({k: len(k) for k in [\"a\", \"bb\"] if len(k) > 1})\n"),
             vec!["{0: 0, 1: 2, 2: 4}", "{'bb': 2}"]
+        );
+    }
+
+    #[test]
+    fn test_run_nests_comprehension_clauses() {
+        assert_eq!(
+            lines("nested = [[1, 2], [3, 4]]\nprint([item for row in nested for item in row])\nprint([(a, b) for a in [1, 2] for b in [3, 4] if a < b])\nprint({a: b for a in [1, 2] for b in [\"x\", \"y\"]})\n"),
+            vec![
+                "[1, 2, 3, 4]",
+                "[(1, 3), (1, 4), (2, 3), (2, 4)]",
+                "{1: 'y', 2: 'y'}"
+            ]
         );
     }
 

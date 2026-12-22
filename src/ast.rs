@@ -41,20 +41,16 @@ pub enum Expr {
     List(Vec<Expr>),
     Tuple(Vec<Expr>),
     Dict(Vec<(Expr, Expr)>),
-    /// `[element for target in iterable if condition]`.
+    /// `[element for target in iterable if condition ...]`.
     ListComp {
         element: Box<Expr>,
-        target: String,
-        iterable: Box<Expr>,
-        condition: Option<Box<Expr>>,
+        clauses: Vec<CompClause>,
     },
-    /// `{key: value for target in iterable if condition}`.
+    /// `{key: value for target in iterable if condition ...}`.
     DictComp {
         key: Box<Expr>,
         value: Box<Expr>,
-        target: String,
-        iterable: Box<Expr>,
-        condition: Option<Box<Expr>>,
+        clauses: Vec<CompClause>,
     },
     /// `lambda parameters: body`.
     Lambda {
@@ -183,6 +179,14 @@ pub enum Stmt {
         value: Expr,
     },
     Expr(Expr),
+}
+
+/// One `for target in iterable [if condition]` of a comprehension.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CompClause {
+    pub target: String,
+    pub iterable: Expr,
+    pub condition: Option<Expr>,
 }
 
 /// One `except` clause of a `try` statement.

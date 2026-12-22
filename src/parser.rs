@@ -716,12 +716,10 @@ impl Parser {
                     loop {
                         let item = self.expression()?;
                         if items.is_empty() && self.peek() == &Token::For {
-                            let (target, iterable, condition) = self.comprehension()?;
+                            let clauses = self.comprehension_clauses()?;
                             comprehension = Some(Expr::ListComp {
                                 element: Box::new(item),
-                                target,
-                                iterable: Box::new(iterable),
-                                condition: condition.map(Box::new),
+                                clauses,
                             });
                             break;
                         }
@@ -775,13 +773,11 @@ impl Parser {
                         self.expect(&Token::Colon)?;
                         let value = self.expression()?;
                         if entries.is_empty() && self.peek() == &Token::For {
-                            let (target, iterable, condition) = self.comprehension()?;
+                            let clauses = self.comprehension_clauses()?;
                             comprehension = Some(Expr::DictComp {
                                 key: Box::new(key),
                                 value: Box::new(value),
-                                target,
-                                iterable: Box::new(iterable),
-                                condition: condition.map(Box::new),
+                                clauses,
                             });
                             break;
                         }
@@ -842,24 +838,38 @@ impl Parser {
         Ok(value)
     }
 
-    /// The `for target in iterable [if condition]` of a comprehension.
-    fn comprehension(&mut self) -> Result<(String, Expr, Option<Expr>), String> {
-        self.expect(&Token::For)?;
-        let mut target = self.take_name()?;
-        while self.peek() == &Token::Comma {
+    /// Every `for target in iterable [if condition]` of a comprehension.
+    fn comprehension_clauses(&mut self) -> Result<Vec<ast::CompClause>, String> {
+        let mut clauses = Vec::new();
+        while self.peek() == &Token::For {
             self.advance();
-            target.push_str(", ");
-            target.push_str(&self.take_name()?);
+            let mut target = self.take_name()?;
+            while self.peek() == &Token::Comma {
+                self.advance();
+                target.push_str(", ");
+                target.push_str(&self.take_name()?);
+            }
+            self.expect(&Token::In)?;
+            let iterable = self.or_expr()?;
+            let mut condition = None;
+            while self.peek() == &Token::If {
+                self.advance();
+                let filter = self.or_expr()?;
+                condition = Some(match condition {
+                    None => filter,
+                    Some(previous) => Expr::And {
+                        left: Box::new(previous),
+                        right: Box::new(filter),
+                    },
+                });
+            }
+            clauses.push(ast::CompClause {
+                target,
+                iterable,
+                condition,
+            });
         }
-        self.expect(&Token::In)?;
-        let iterable = self.or_expr()?;
-        let condition = if self.peek() == &Token::If {
-            self.advance();
-            Some(self.or_expr()?)
-        } else {
-            None
-        };
-        Ok((target, iterable, condition))
+        Ok(clauses)
     }
 
     /// What sits between `[...]`: an expression or a slice.
@@ -1390,12 +1400,8 @@ mod tests {
 
     #[test]
     fn test_parse_reads_a_list_comprehension() {
-        let Expr::ListComp {
-            element,
-            target,
-            iterable,
-            condition,
-        } = parse_expression("[x * 2 for x in items if x]").unwrap()
+        let Expr::ListComp { element, clauses } =
+            parse_expression("[x * 2 for x in items if x]").unwrap()
         else {
             panic!("expected a list comprehension");
         };
@@ -1403,18 +1409,31 @@ mod tests {
             *element,
             ast::binary(BinaryOp::Mul, ast::name("x"), ast::int(2))
         );
-        assert_eq!(target, "x");
-        assert_eq!(*iterable, ast::name("items"));
-        assert!(condition.is_some());
+        assert_eq!(clauses.len(), 1);
+        assert_eq!(clauses[0].target, "x");
+        assert_eq!(clauses[0].iterable, ast::name("items"));
+        assert!(clauses[0].condition.is_some());
+    }
+
+    #[test]
+    fn test_parse_reads_nested_comprehension_clauses() {
+        let Expr::ListComp { clauses, .. } =
+            parse_expression("[item for row in rows for item in row]").unwrap()
+        else {
+            panic!("expected a list comprehension");
+        };
+        assert_eq!(clauses.len(), 2);
+        assert_eq!(clauses[1].target, "item");
+        assert_eq!(clauses[1].iterable, ast::name("row"));
     }
 
     #[test]
     fn test_parse_reads_a_dict_comprehension() {
-        let Expr::DictComp { target, .. } = parse_expression("{k: 1 for k in items}").unwrap()
+        let Expr::DictComp { clauses, .. } = parse_expression("{k: 1 for k in items}").unwrap()
         else {
             panic!("expected a dict comprehension");
         };
-        assert_eq!(target, "k");
+        assert_eq!(clauses[0].target, "k");
     }
 
     #[test]
