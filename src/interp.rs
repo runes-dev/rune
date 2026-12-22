@@ -3747,6 +3747,22 @@ fn builtin_method(
     }
 }
 
+/// An attribute of a value in a format field.
+fn field_attribute(value: &Value, name: &str) -> Result<Value, String> {
+    match value {
+        Value::Instance(instance) => instance.fields.get(name).cloned().ok_or_else(|| {
+            format!(
+                "AttributeError: '{}' object has no attribute '{name}'",
+                instance.class
+            )
+        }),
+        other => Err(format!(
+            "AttributeError: '{}' object has no attribute '{name}'",
+            other.type_name()
+        )),
+    }
+}
+
 /// `"template".format(*args, **kwargs)`, sharing the f-string format
 /// engine.
 fn str_format(
@@ -3794,24 +3810,47 @@ fn str_format(
                         None => (field.clone(), None, None),
                     },
                 };
-                let mut value = if name.is_empty() {
+                let base_end = name.find(['.', '[']).unwrap_or(name.len());
+                let base = &name[..base_end];
+                let mut value = if base.is_empty() {
                     let value = args
                         .get(automatic)
                         .cloned()
                         .ok_or_else(|| "IndexError: replacement index out of range".to_string())?;
                     automatic += 1;
                     value
-                } else if let Ok(index) = name.parse::<usize>() {
+                } else if let Ok(index) = base.parse::<usize>() {
                     args.get(index)
                         .cloned()
                         .ok_or_else(|| "IndexError: replacement index out of range".to_string())?
                 } else {
                     kwargs
                         .iter()
-                        .find(|(keyword, _)| *keyword == name)
+                        .find(|(keyword, _)| *keyword == base)
                         .map(|(_, value)| value.clone())
-                        .ok_or_else(|| format!("KeyError: '{name}'"))?
+                        .ok_or_else(|| format!("KeyError: '{base}'"))?
                 };
+                let mut rest = &name[base_end..];
+                while !rest.is_empty() {
+                    if let Some(after) = rest.strip_prefix('.') {
+                        let end = after.find(['.', '[']).unwrap_or(after.len());
+                        value = field_attribute(&value, &after[..end])?;
+                        rest = &after[end..];
+                    } else if let Some(after) = rest.strip_prefix('[') {
+                        let end = after.find(']').ok_or_else(|| {
+                            "ValueError: missing ']' in format string".to_string()
+                        })?;
+                        let key_text = &after[..end];
+                        let key = match key_text.parse::<i64>() {
+                            Ok(number) => Value::Int(number),
+                            Err(_) => Value::Str(key_text.to_string()),
+                        };
+                        value = subscript(&value, &key)?;
+                        rest = &after[end + 1..];
+                    } else {
+                        return Err(format!("ValueError: invalid field name '{name}'"));
+                    }
+                }
                 match conversion {
                     Some('r') => value = Value::Str(value.repr()),
                     Some('s') => value = Value::Str(value.display()),
@@ -4917,6 +4956,14 @@ mod tests {
                 "{literal}",
                 "'hi'"
             ]
+        );
+    }
+
+    #[test]
+    fn test_run_formats_with_field_access() {
+        assert_eq!(
+            lines("print(\"{0[1]}\".format([\"a\", \"b\"]))\nprint(\"{0[0]}\".format((\"x\", \"y\")))\nprint(\"{d[key]}\".format(d={\"key\": 42}))\nprint(\"{d[1]}\".format(d={1: \"one\"}) )\nclass Point:\n    def __init__(self, x):\n        self.x = x\nprint(\"{0.x}\".format(Point(7)))\nprint(f\"{Point(9).x}\")\n"),
+            vec!["b", "x", "42", "one", "7", "9"]
         );
     }
 
