@@ -625,24 +625,72 @@ fn reindent(source: &str, base: usize) -> String {
     let Some(first) = lines.next() else {
         return String::new();
     };
-    let rest: Vec<&str> = lines.collect();
-    let minimum = rest
-        .iter()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| line.len() - line.trim_start_matches(' ').len())
-        .min();
-    let Some(minimum) = minimum else {
-        return first.to_string();
-    };
     let mut output = String::from(first);
-    for line in rest {
+    let mut brackets = depth_after(first, 0);
+    let mut statements: Vec<usize> = Vec::new();
+    for line in lines {
+        let content = line.trim_start_matches(' ');
+        if content.is_empty() {
+            continue;
+        }
+        let original = line.len() - content.len();
+        while statements.last().is_some_and(|indent| *indent >= original) {
+            statements.pop();
+        }
+        let closing = content.starts_with("</") || content.starts_with('}');
+        let level = brackets.saturating_sub(usize::from(closing));
         output.push('\n');
-        let indent = line.len() - line.trim_start_matches(' ').len();
-        let shifted = indent.saturating_sub(minimum) + base;
-        output.push_str(&" ".repeat(shifted));
-        output.push_str(line.trim_start_matches(' '));
+        output.push_str(&" ".repeat(base + 4 * (level + statements.len())));
+        output.push_str(content);
+        if content.ends_with(':') && !content.starts_with('<') && !content.starts_with('{') {
+            statements.push(original);
+        }
+        brackets = depth_after(content, brackets);
     }
     output
+}
+
+/// Nested tag and brace depth after one line.
+fn depth_after(line: &str, mut depth: usize) -> usize {
+    let characters: Vec<char> = line.chars().collect();
+    let mut quote: Option<char> = None;
+    let mut index = 0;
+    while index < characters.len() {
+        let character = characters[index];
+        if let Some(open) = quote {
+            if character == open {
+                quote = None;
+            }
+            index += 1;
+            continue;
+        }
+        match character {
+            '"' | '\'' => quote = Some(character),
+            '<' => {
+                if characters.get(index + 1) == Some(&'/') {
+                    depth = depth.saturating_sub(1);
+                    while index < characters.len() && characters[index] != '>' {
+                        index += 1;
+                    }
+                } else if matches!(characters.get(index + 1), Some(next) if next.is_alphabetic() || *next == '>')
+                {
+                    let mut end = index + 1;
+                    while end < characters.len() && characters[end] != '>' {
+                        end += 1;
+                    }
+                    if characters.get(end.wrapping_sub(1)) != Some(&'/') {
+                        depth += 1;
+                    }
+                    index = end;
+                }
+            }
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        index += 1;
+    }
+    depth
 }
 
 /// Normalizes spacing inside tags, never inside text or expressions.
@@ -905,7 +953,14 @@ mod tests {
 
     #[test]
     fn test_tidy_keeps_an_aligned_template() {
-        assert_eq!(tidy("<p>\n  Hello\n</p>"), "<p>\n  Hello\n</p>");
+        assert_eq!(tidy("<p>\n  Hello\n</p>"), "<p>\n    Hello\n</p>");
+    }
+
+    #[test]
+    fn test_tidy_indents_statement_bodies() {
+        let source = "<header>\n  {\n      if user.is_admin:\n          <AdminBadge />\n      else:\n          <UserBadge />\n  }\n</header>";
+        let expected = "<header>\n    {\n        if user.is_admin:\n            <AdminBadge />\n        else:\n            <UserBadge />\n    }\n</header>";
+        assert_eq!(tidy(source), expected);
     }
 
     #[test]
@@ -945,14 +1000,14 @@ mod tests {
 
     #[test]
     fn test_tidy_drops_blank_lines() {
-        assert_eq!(tidy("<p>\n\n  Hello\n\n</p>"), "<p>\n  Hello\n</p>");
+        assert_eq!(tidy("<p>\n\n  Hello\n\n</p>"), "<p>\n    Hello\n</p>");
     }
 
     #[test]
     fn test_tidy_keeps_one_line_per_tag() {
         assert_eq!(
             tidy("<header>\n  <p>hi</p>\n  <b>x</b>\n</header>"),
-            "<header>\n  <p>hi</p>\n  <b>x</b>\n</header>"
+            "<header>\n    <p>hi</p>\n    <b>x</b>\n</header>"
         );
     }
 
