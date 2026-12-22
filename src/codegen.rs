@@ -28,6 +28,7 @@ struct Generator {
     next: usize,
     str_globals: Vec<String>,
     signatures: HashMap<String, Vec<String>>,
+    string_returns: std::collections::HashSet<String>,
 }
 
 type Env = HashMap<String, CgValue>;
@@ -46,6 +47,9 @@ impl Generator {
         for function in &functions {
             self.signatures
                 .insert(function.name.clone(), function.parameters.clone());
+            if returns_string(function) {
+                self.string_returns.insert(function.name.clone());
+            }
         }
         let mut function_lines = Vec::new();
         for function in &functions {
@@ -57,6 +61,7 @@ impl Generator {
             "@rune_str_fmt = private constant [4 x i8] c\"%s\\0A\\00\"".to_string(),
             "declare i32 @printf(ptr, ...)".to_string(),
             "declare i32 @snprintf(ptr, i64, ptr, ...)".to_string(),
+            "declare ptr @malloc(i64)".to_string(),
         ];
         let mut output = self.str_globals.clone();
         output.extend(lines);
@@ -124,7 +129,8 @@ impl Generator {
         for statement in body {
             match statement {
                 Stmt::Return(expr) => {
-                    let value = self.expression(lines, expr, env).as_int();
+                    let value = self.expression(lines, expr, env);
+                    let value = self.as_i64(lines, value);
                     lines.push(format!("store i64 {value}, ptr %retval"));
                     lines.push(format!("br label %{exit}"));
                     return true;
@@ -289,7 +295,7 @@ impl Generator {
             "%{fmt} = getelementptr inbounds [{len} x i8], ptr @{global}, i64 0, i64 0"
         ));
         let buffer = self.temp("buf");
-        lines.push(format!("%{buffer} = alloca [256 x i8]"));
+        lines.push(format!("%{buffer} = call ptr @malloc(i64 256)"));
         let mut call_arguments = vec![
             format!("ptr %{buffer}"),
             "i64 256".to_string(),
@@ -574,7 +580,35 @@ impl Generator {
             sanitize(name),
             arguments.join(", ")
         ));
+        if self.string_returns.contains(name) {
+            let pointer = self.temp("ptr");
+            lines.push(format!("%{pointer} = inttoptr i64 %{temp} to ptr"));
+            return CgValue::StrPtr(format!("%{pointer}"));
+        }
         CgValue::Int(format!("%{temp}"))
+    }
+
+    /// One i64 representation for the return slot.
+    fn as_i64(&mut self, lines: &mut Vec<String>, value: CgValue) -> String {
+        match value {
+            CgValue::Int(value) => value,
+            CgValue::Str(global) => {
+                let len = self.string_len(&global);
+                let pointer = self.temp("str");
+                lines.push(format!(
+                    "%{pointer} = getelementptr inbounds [{len} x i8], ptr @{global}, i64 0, i64 0"
+                ));
+                let integer = self.temp("int");
+                lines.push(format!("%{integer} = ptrtoint ptr %{pointer} to i64"));
+                format!("%{integer}")
+            }
+            CgValue::StrPtr(pointer) => {
+                let integer = self.temp("int");
+                lines.push(format!("%{integer} = ptrtoint ptr {pointer} to i64"));
+                format!("%{integer}")
+            }
+            CgValue::IntList { .. } => panic!("cannot return a list"),
+        }
     }
 
     /// Places keyword arguments in parameter order when the signature is known.
@@ -642,6 +676,21 @@ impl Generator {
 
 fn symbol(name: &str) -> String {
     format!("rune_{}", sanitize(name))
+}
+
+fn returns_string(function: &Function) -> bool {
+    fn has_string_return(statement: &Stmt) -> bool {
+        match statement {
+            Stmt::Return(Expr::Element(_) | Expr::FString(_) | Expr::String(_)) => true,
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => then_body.iter().any(has_string_return) || else_body.iter().any(has_string_return),
+            _ => false,
+        }
+    }
+    function.body.iter().any(has_string_return)
 }
 
 fn sanitize(name: &str) -> String {

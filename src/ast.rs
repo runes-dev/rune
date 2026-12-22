@@ -120,9 +120,7 @@ fn statement_needs_interpreter(statement: &Stmt) -> bool {
                 || then_body.iter().any(statement_needs_interpreter)
                 || else_body.iter().any(statement_needs_interpreter)
         }
-        Stmt::Return(value) => {
-            matches!(value, Expr::Element(_)) || expression_needs_interpreter(value)
-        }
+        Stmt::Return(value) => expression_needs_interpreter(value),
         Stmt::Expr(value) => expression_needs_interpreter(value),
         Stmt::Assign { value, .. } => expression_needs_interpreter(value),
         Stmt::SetAttribute { .. } => true,
@@ -137,9 +135,10 @@ fn expression_needs_interpreter(expression: &Expr) -> bool {
         Expr::Binary { left, right, .. } => {
             expression_needs_interpreter(left) || expression_needs_interpreter(right)
         }
-        Expr::Call { args, .. } => args
-            .iter()
-            .any(|argument| expression_needs_interpreter(&argument.value)),
+        Expr::Call { args, .. } => args.iter().any(|argument| {
+            matches!(argument.value, Expr::String(_) | Expr::FString(_))
+                || expression_needs_interpreter(&argument.value)
+        }),
         Expr::FString(parts) => parts.iter().any(|part| match part {
             FStringPart::Text(_) => false,
             FStringPart::Value(value) => expression_needs_interpreter(value),

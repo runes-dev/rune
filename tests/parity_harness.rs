@@ -415,3 +415,22 @@ fn parity_element_with_loop() {
     assert_eq!(native.status, 0);
     assert!(String::from_utf8_lossy(&native.stdout).contains("<ul><li>1</li><li>2</li></ul>"));
 }
+
+#[test]
+fn parity_element_returned_from_function() {
+    let source = write_local_workload(
+        "element-return",
+        "def label(n: int):\n    return <p>value {n}</p>\n\n\nprint(label(7))\n",
+    );
+    let native = run_rune_native(&source);
+    let fallback = run_rune_fallback(&source);
+    assert_same(
+        "element return/native-fallback",
+        &source,
+        &native,
+        &fallback,
+    );
+    remove_workload(&source);
+    assert_eq!(native.status, 0);
+    assert!(String::from_utf8_lossy(&native.stdout).contains("<p>value 7</p>"));
+}
