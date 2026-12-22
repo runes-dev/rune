@@ -20,6 +20,46 @@ pub fn parse_expression(source: &str) -> Result<Expr, String> {
     Ok(value)
 }
 
+/// Builds the statement for `targets = value`.
+fn assign_statement(targets: Vec<Expr>, value: Expr) -> Stmt {
+    if let [target] = targets.as_slice() {
+        match target {
+            Expr::Name(name) => {
+                return Stmt::Assign {
+                    name: name.clone(),
+                    value,
+                }
+            }
+            Expr::Attribute {
+                value: object,
+                name,
+            } => {
+                if let Expr::Name(object) = &**object {
+                    return Stmt::SetAttribute {
+                        object: object.clone(),
+                        name: name.clone(),
+                        value,
+                    };
+                }
+            }
+            Expr::Subscript {
+                value: object,
+                index,
+            } => {
+                if let Expr::Name(object) = &**object {
+                    return Stmt::SetSubscript {
+                        object: object.clone(),
+                        index: (**index).clone(),
+                        value,
+                    };
+                }
+            }
+            _ => {}
+        }
+    }
+    Stmt::AssignTargets { targets, value }
+}
+
 #[derive(Clone, PartialEq)]
 enum Annotation {
     Plain,
@@ -188,77 +228,69 @@ impl Parser {
                 self.end_statement()?;
                 Ok(Stmt::Return(value))
             }
-            Token::Name(_)
-                if self.tokens.get(self.position + 1) == Some(&Token::Dot)
-                    && matches!(self.tokens.get(self.position + 2), Some(Token::Name(_)))
-                    && self.tokens.get(self.position + 3) == Some(&Token::Eq) =>
-            {
-                let object = self.take_name()?;
-                self.expect(&Token::Dot)?;
-                let name = self.take_name()?;
-                self.expect(&Token::Eq)?;
-                let value = self.expression()?;
-                self.end_statement()?;
-                Ok(Stmt::SetAttribute {
-                    object,
-                    name,
-                    value,
-                })
-            }
-            Token::Name(_) if self.tokens.get(self.position + 1) == Some(&Token::Eq) => {
-                let Token::Name(name) = self.peek().clone() else {
-                    unreachable!();
-                };
-                self.advance();
-                self.advance();
-                let value = self.expression()?;
-                self.end_statement()?;
-                Ok(Stmt::Assign { name, value })
-            }
-            Token::Name(_)
-                if matches!(
-                    self.tokens.get(self.position + 1),
-                    Some(
-                        Token::PlusEq
-                            | Token::MinusEq
-                            | Token::StarEq
-                            | Token::SlashEq
-                            | Token::SlashSlashEq
-                            | Token::PercentEq
-                            | Token::StarStarEq
-                    )
-                ) =>
-            {
-                let Token::Name(name) = self.peek().clone() else {
-                    unreachable!();
-                };
-                self.advance();
-                let op = match self.peek() {
-                    Token::PlusEq => BinaryOp::Add,
-                    Token::MinusEq => BinaryOp::Sub,
-                    Token::StarEq => BinaryOp::Mul,
-                    Token::SlashEq => BinaryOp::Div,
-                    Token::SlashSlashEq => BinaryOp::FloorDiv,
-                    Token::PercentEq => BinaryOp::Mod,
-                    Token::StarStarEq => BinaryOp::Pow,
-                    _ => unreachable!(),
-                };
-                self.advance();
-                let value = self.expression()?;
-                self.end_statement()?;
-                Ok(Stmt::AugAssign { name, op, value })
-            }
-            Token::Name(_) => {
-                let value = self.expression()?;
-                self.end_statement()?;
-                Ok(Stmt::Expr(value))
-            }
-            _ => {
-                let value = self.expression()?;
-                self.end_statement()?;
-                Ok(Stmt::Expr(value))
-            }
+            _ => self.expression_statement(),
         }
+    }
+
+    /// An expression, an assignment, a chained assignment or an
+    /// augmented assignment.
+    fn expression_statement(&mut self) -> Result<Stmt, String> {
+        let first = self.loose_expression()?;
+        if let Some(op) = self.augmented_operator() {
+            self.advance();
+            let value = self.expression()?;
+            self.end_statement()?;
+            let Expr::Name(name) = first else {
+                return Err("augmented assignment target must be a name".to_string());
+            };
+            return Ok(Stmt::AugAssign { name, op, value });
+        }
+        if self.peek() != &Token::Eq {
+            self.end_statement()?;
+            return Ok(Stmt::Expr(first));
+        }
+        let mut targets = Vec::new();
+        let mut current = first;
+        while self.peek() == &Token::Eq {
+            self.advance();
+            targets.push(current);
+            current = self.loose_expression()?;
+        }
+        self.end_statement()?;
+        Ok(assign_statement(targets, current))
+    }
+
+    fn augmented_operator(&self) -> Option<BinaryOp> {
+        match self.peek() {
+            Token::PlusEq => Some(BinaryOp::Add),
+            Token::MinusEq => Some(BinaryOp::Sub),
+            Token::StarEq => Some(BinaryOp::Mul),
+            Token::SlashEq => Some(BinaryOp::Div),
+            Token::SlashSlashEq => Some(BinaryOp::FloorDiv),
+            Token::PercentEq => Some(BinaryOp::Mod),
+            Token::StarStarEq => Some(BinaryOp::Pow),
+            _ => None,
+        }
+    }
+
+    /// A bare comma-separated expression, as on both sides of an assignment.
+    fn loose_expression(&mut self) -> Result<Expr, String> {
+        let first = self.expression()?;
+        if self.peek() != &Token::Comma {
+            return Ok(first);
+        }
+        let mut items = vec![first];
+        while self.peek() == &Token::Comma {
+            self.advance();
+            if matches!(
+                self.peek(),
+                Token::Newline | Token::Eq | Token::Eof | Token::RParen
+            ) {
+                break;
+            }
+            items.push(self.expression()?);
+        }
+        Ok(Expr::Tuple(items))
     }
 
     fn for_loop(&mut self) -> Result<Stmt, String> {
@@ -387,8 +419,10 @@ impl Parser {
         self.comparison()
     }
 
+    /// One or more comparisons. `a < b < c` becomes `a < b and b < c`.
     fn comparison(&mut self) -> Result<Expr, String> {
         let mut left = self.additive()?;
+        let mut chained: Option<Expr> = None;
         loop {
             let op = match self.peek() {
                 Token::Lt => BinaryOp::Lt,
@@ -397,13 +431,26 @@ impl Parser {
                 Token::Ge => BinaryOp::Ge,
                 Token::EqEq => BinaryOp::Eq,
                 Token::Ne => BinaryOp::Ne,
+                Token::In => BinaryOp::In,
+                Token::Not if self.tokens.get(self.position + 1) == Some(&Token::In) => {
+                    self.advance();
+                    BinaryOp::NotIn
+                }
                 _ => break,
             };
             self.advance();
             let right = self.additive()?;
-            left = ast::binary(op, left, right);
+            let comparison = ast::binary(op, left.clone(), right.clone());
+            chained = Some(match chained {
+                None => comparison,
+                Some(previous) => Expr::And {
+                    left: Box::new(previous),
+                    right: Box::new(comparison),
+                },
+            });
+            left = right;
         }
-        Ok(left)
+        Ok(chained.unwrap_or(left))
     }
 
     fn additive(&mut self) -> Result<Expr, String> {
@@ -500,7 +547,23 @@ impl Parser {
             }
             Token::LParen => {
                 self.advance();
+                if self.peek() == &Token::RParen {
+                    self.advance();
+                    return Ok(Expr::Tuple(Vec::new()));
+                }
                 let value = self.expression()?;
+                if self.peek() == &Token::Comma {
+                    let mut items = vec![value];
+                    while self.peek() == &Token::Comma {
+                        self.advance();
+                        if self.peek() == &Token::RParen {
+                            break;
+                        }
+                        items.push(self.expression()?);
+                    }
+                    self.expect(&Token::RParen)?;
+                    return Ok(Expr::Tuple(items));
+                }
                 self.expect(&Token::RParen)?;
                 value
             }
@@ -522,6 +585,28 @@ impl Parser {
                 }
                 self.expect(&Token::RBracket)?;
                 Expr::List(items)
+            }
+            Token::LBrace => {
+                self.advance();
+                let mut entries = Vec::new();
+                if self.peek() != &Token::RBrace {
+                    loop {
+                        let key = self.expression()?;
+                        self.expect(&Token::Colon)?;
+                        let value = self.expression()?;
+                        entries.push((key, value));
+                        if self.peek() == &Token::Comma {
+                            self.advance();
+                            if self.peek() == &Token::RBrace {
+                                break;
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                self.expect(&Token::RBrace)?;
+                Expr::Dict(entries)
             }
             other => return Err(format!("expected expression, found {other:?}")),
         };
@@ -1028,6 +1113,105 @@ mod tests {
         };
         assert_eq!(name, "name");
         assert!(matches!(*value, Expr::Subscript { .. }));
+    }
+
+    #[test]
+    fn test_parse_reads_a_dict_literal() {
+        let Expr::Dict(entries) = parse_expression("{\"a\": 1, \"b\": 2}").unwrap() else {
+            panic!("expected a dict");
+        };
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].0, Expr::String("a".to_string()));
+        assert_eq!(entries[0].1, ast::int(1));
+    }
+
+    #[test]
+    fn test_parse_reads_a_tuple_literal_and_a_singleton() {
+        assert_eq!(
+            parse_expression("(1, 2)").unwrap(),
+            Expr::Tuple(vec![ast::int(1), ast::int(2)])
+        );
+        assert_eq!(
+            parse_expression("(1,)").unwrap(),
+            Expr::Tuple(vec![ast::int(1)])
+        );
+        assert_eq!(parse_expression("()").unwrap(), Expr::Tuple(Vec::new()));
+    }
+
+    #[test]
+    fn test_parse_keeps_parentheses_as_grouping() {
+        assert_eq!(
+            parse_expression("(1 + 2) * 3").unwrap(),
+            ast::binary(
+                BinaryOp::Mul,
+                ast::binary(BinaryOp::Add, ast::int(1), ast::int(2)),
+                ast::int(3)
+            )
+        );
+    }
+
+    #[test]
+    fn test_parse_chains_comparisons() {
+        let Expr::And { left, right } = parse_expression("1 < 2 < 3").unwrap() else {
+            panic!("expected an and chain");
+        };
+        assert!(matches!(
+            *left,
+            Expr::Binary {
+                op: BinaryOp::Lt,
+                ..
+            }
+        ));
+        assert!(matches!(
+            *right,
+            Expr::Binary {
+                op: BinaryOp::Lt,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn test_parse_reads_membership() {
+        assert_eq!(
+            parse_expression("x in items").unwrap(),
+            ast::binary(BinaryOp::In, ast::name("x"), ast::name("items"))
+        );
+        assert_eq!(
+            parse_expression("x not in items").unwrap(),
+            ast::binary(BinaryOp::NotIn, ast::name("x"), ast::name("items"))
+        );
+    }
+
+    #[test]
+    fn test_parse_reads_multiple_assignment_targets() {
+        let items = parse("a, b = 1, 2\n").unwrap();
+        let Item::Stmt(Stmt::AssignTargets { targets, value }) = &items[0] else {
+            panic!("expected a multi-target assignment");
+        };
+        assert_eq!(targets.len(), 1);
+        assert!(matches!(&targets[0], Expr::Tuple(_)));
+        assert!(matches!(value, Expr::Tuple(_)));
+    }
+
+    #[test]
+    fn test_parse_reads_a_chained_assignment() {
+        let items = parse("x = y = 10\n").unwrap();
+        let Item::Stmt(Stmt::AssignTargets { targets, value }) = &items[0] else {
+            panic!("expected a multi-target assignment");
+        };
+        assert_eq!(targets, &vec![ast::name("x"), ast::name("y")]);
+        assert_eq!(value, &ast::int(10));
+    }
+
+    #[test]
+    fn test_parse_reads_a_subscript_assignment() {
+        let items = parse("d[\"k\"] = 1\n").unwrap();
+        let Item::Stmt(Stmt::SetSubscript { object, index, .. }) = &items[0] else {
+            panic!("expected a subscript assignment");
+        };
+        assert_eq!(object, "d");
+        assert_eq!(index, &Expr::String("k".to_string()));
     }
 
     #[test]

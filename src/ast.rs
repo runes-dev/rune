@@ -33,6 +33,8 @@ pub enum Expr {
     String(String),
     Name(String),
     List(Vec<Expr>),
+    Tuple(Vec<Expr>),
+    Dict(Vec<(Expr, Expr)>),
     Element(Vec<Node>),
     FString(Vec<FStringPart>),
     Attribute {
@@ -90,6 +92,8 @@ pub enum BinaryOp {
     Ge,
     Eq,
     Ne,
+    In,
+    NotIn,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -119,6 +123,17 @@ pub enum Stmt {
     AugAssign {
         name: String,
         op: BinaryOp,
+        value: Expr,
+    },
+    /// `a = b = value` or `a, b = value`.
+    AssignTargets {
+        targets: Vec<Expr>,
+        value: Expr,
+    },
+    /// `container[index] = value`.
+    SetSubscript {
+        object: String,
+        index: Expr,
         value: Expr,
     },
     SetAttribute {
@@ -430,8 +445,13 @@ impl Checker<'_> {
             Stmt::While { condition, body } => {
                 self.expression(condition) || body.iter().any(|stmt| self.statement(stmt))
             }
-            // Loop control and augmented assignment stay in the interpreter.
-            Stmt::Break | Stmt::Continue | Stmt::AugAssign { .. } => true,
+            // Loop control, augmented assignment and multi-target
+            // assignment stay in the interpreter.
+            Stmt::Break
+            | Stmt::Continue
+            | Stmt::AugAssign { .. }
+            | Stmt::AssignTargets { .. }
+            | Stmt::SetSubscript { .. } => true,
             Stmt::Pass => false,
             Stmt::Return(value) | Stmt::Expr(value) => self.expression(value),
             Stmt::Assign { name, value } => {
@@ -482,7 +502,12 @@ impl Checker<'_> {
                     ) && (self.is_string(left) || self.is_string(right)))
             }
             // The native codegen does not lower these yet.
-            Expr::And { .. } | Expr::Or { .. } | Expr::Not(_) | Expr::Subscript { .. } => true,
+            Expr::And { .. }
+            | Expr::Or { .. }
+            | Expr::Not(_)
+            | Expr::Subscript { .. }
+            | Expr::Tuple(_)
+            | Expr::Dict(_) => true,
             Expr::Call { name, args } => self.call(name, args),
             Expr::FString(parts) => parts.iter().any(|part| match part {
                 FStringPart::Text(_) => false,

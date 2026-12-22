@@ -985,6 +985,41 @@ fn parity_control_flow() {
 }
 
 #[test]
+fn parity_data_structures() {
+    let source = write_local_workload(
+        "data-structures",
+        concat!(
+            "point = (2, 3)\n",
+            "print(point, point[0], point[-1])\n",
+            "user = {\"name\": \"Ada\", \"age\": 36}\n",
+            "user[\"age\"] = 37\n",
+            "user[\"city\"] = \"Paris\"\n",
+            "print(user)\n",
+            "print(len(user))\n",
+            "for key in user:\n",
+            "    print(key)\n",
+            "a, b = 1, 2\n",
+            "a, b = b, a\n",
+            "print(a, b)\n",
+            "x = y = 10\n",
+            "print(x, y)\n",
+            "print(30 in [10, 20, 30])\n",
+            "print(5 not in [10])\n",
+            "print(\"ad\" in \"Ada\")\n",
+            "print(2 in range(5))\n",
+            "print(1 < 2 < 3)\n",
+            "print([1, \"a\", 2.5, True, None, (1, 2), {\"k\": \"v\"}])\n",
+            "print((\"it's\", 'say \"hi\"'))\n",
+            "items = [10, 20, 30]\n",
+            "items[1] = 9\n",
+            "print(items)\n",
+        ),
+    );
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn parity_print_options() {
     let source = write_local_workload(
         "print-options",

@@ -16,6 +16,8 @@ enum Value {
     Float(f64),
     Str(String),
     List(Vec<Value>),
+    Tuple(Vec<Value>),
+    Dict(Vec<(Value, Value)>),
     Range { start: i64, stop: i64, step: i64 },
     Element(Vec<Node>),
     Instance(Instance),
@@ -98,7 +100,8 @@ impl Value {
     /// The items a `for` loop or a template loop visits.
     fn items(&self) -> Result<Vec<Value>, String> {
         match self {
-            Value::List(items) => Ok(items.clone()),
+            Value::List(items) | Value::Tuple(items) => Ok(items.clone()),
+            Value::Dict(entries) => Ok(entries.iter().map(|(key, _)| key.clone()).collect()),
             Value::Range { start, stop, step } => Ok((0..range_length(*start, *stop, *step))
                 .map(|index| Value::Int(start + index as i64 * step))
                 .collect()),
@@ -110,7 +113,8 @@ impl Value {
     fn len(&self) -> Result<usize, String> {
         match self {
             Value::Str(text) => Ok(text.chars().count()),
-            Value::List(items) => Ok(items.len()),
+            Value::List(items) | Value::Tuple(items) => Ok(items.len()),
+            Value::Dict(entries) => Ok(entries.len()),
             Value::Range { start, stop, step } => Ok(range_length(*start, *stop, *step)),
             _ => Err(format!(
                 "object of type '{}' has no len()",
@@ -127,6 +131,8 @@ impl Value {
             Value::Float(_) => "float",
             Value::Str(_) => "str",
             Value::List(_) => "list",
+            Value::Tuple(_) => "tuple",
+            Value::Dict(_) => "dict",
             Value::Range { .. } => "range",
             Value::Element(_) => "Element",
             Value::Instance(_) => "object",
@@ -140,13 +146,15 @@ impl Value {
             Value::Int(value) => *value != 0,
             Value::Float(value) => *value != 0.0,
             Value::Str(value) => !value.is_empty(),
-            Value::List(items) => !items.is_empty(),
+            Value::List(items) | Value::Tuple(items) => !items.is_empty(),
+            Value::Dict(entries) => !entries.is_empty(),
             Value::Range { start, stop, step } => range_length(*start, *stop, *step) != 0,
             Value::Element(nodes) => !nodes.is_empty(),
             Value::Instance(_) => true,
         }
     }
 
+    /// `str(value)`: what `print` writes.
     fn display(&self) -> String {
         match self {
             Value::None => "None".to_string(),
@@ -161,12 +169,24 @@ impl Value {
             Value::Float(value) => format_float(*value),
             Value::Str(value) => value.clone(),
             Value::List(items) => {
-                let inner = items
+                let inner = items.iter().map(Value::repr).collect::<Vec<_>>().join(", ");
+                format!("[{inner}]")
+            }
+            Value::Tuple(items) => {
+                let inner = items.iter().map(Value::repr).collect::<Vec<_>>().join(", ");
+                if items.len() == 1 {
+                    format!("({inner},)")
+                } else {
+                    format!("({inner})")
+                }
+            }
+            Value::Dict(entries) => {
+                let inner = entries
                     .iter()
-                    .map(Value::display)
+                    .map(|(key, value)| format!("{}: {}", key.repr(), value.repr()))
                     .collect::<Vec<_>>()
                     .join(", ");
-                format!("[{inner}]")
+                format!("{{{inner}}}")
             }
             Value::Range { start, stop, step } => {
                 if *step == 1 {
@@ -187,6 +207,40 @@ impl Value {
             }
         }
     }
+
+    /// `repr(value)`: what `print` writes for an item inside a container.
+    fn repr(&self) -> String {
+        match self {
+            Value::Str(text) => python_string_repr(text),
+            _ => self.display(),
+        }
+    }
+}
+
+/// `repr` of a Python string: quoted, preferring single quotes.
+fn python_string_repr(text: &str) -> String {
+    let quote = if text.contains('\'') && !text.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut output = String::new();
+    output.push(quote);
+    for character in text.chars() {
+        match character {
+            '\\' => output.push_str("\\\\"),
+            '\n' => output.push_str("\\n"),
+            '\r' => output.push_str("\\r"),
+            '\t' => output.push_str("\\t"),
+            c if c == quote => {
+                output.push('\\');
+                output.push(c);
+            }
+            c => output.push(c),
+        }
+    }
+    output.push(quote);
+    output
 }
 
 /// How a statement ends: normally, or by leaving its block.
@@ -271,6 +325,23 @@ impl Interpreter {
                 local.insert(name.clone(), result);
                 Ok(Flow::Normal)
             }
+            Stmt::AssignTargets { targets, value } => {
+                let value = self.eval(value, local)?;
+                for target in targets {
+                    self.assign_target(target, value.clone(), local)?;
+                }
+                Ok(Flow::Normal)
+            }
+            Stmt::SetSubscript {
+                object,
+                index,
+                value,
+            } => {
+                let index = self.eval(index, local)?;
+                let value = self.eval(value, local)?;
+                set_subscript(local, object, &index, value)?;
+                Ok(Flow::Normal)
+            }
             Stmt::SetAttribute {
                 object,
                 name,
@@ -340,11 +411,85 @@ impl Interpreter {
         Ok(Flow::Normal)
     }
 
+    /// Binds one assignment target, unpacking tuples of names.
+    fn assign_target(
+        &mut self,
+        target: &Expr,
+        value: Value,
+        local: &mut HashMap<String, Value>,
+    ) -> Result<(), String> {
+        match target {
+            Expr::Name(name) => {
+                local.insert(name.clone(), value);
+                Ok(())
+            }
+            Expr::Tuple(targets) => {
+                let items = match value {
+                    Value::List(items) | Value::Tuple(items) => items,
+                    other => {
+                        return Err(format!("cannot unpack {}", other.type_name()));
+                    }
+                };
+                if items.len() != targets.len() {
+                    return Err(format!(
+                        "cannot unpack {} values into {} targets",
+                        items.len(),
+                        targets.len()
+                    ));
+                }
+                for (target, item) in targets.iter().zip(items) {
+                    self.assign_target(target, item, local)?;
+                }
+                Ok(())
+            }
+            Expr::Attribute {
+                value: object,
+                name,
+            } => {
+                let Expr::Name(object) = &**object else {
+                    return Err("unsupported assignment target".to_string());
+                };
+                match local.get_mut(object) {
+                    Some(Value::Instance(instance)) => {
+                        instance.fields.insert(name.clone(), value);
+                        Ok(())
+                    }
+                    _ => Err(format!("cannot set {object}.{name}: not an instance")),
+                }
+            }
+            Expr::Subscript {
+                value: object,
+                index,
+            } => {
+                let Expr::Name(object) = &**object else {
+                    return Err("unsupported assignment target".to_string());
+                };
+                let index = self.eval(index, local)?;
+                set_subscript(local, object, &index, value)
+            }
+            _ => Err("unsupported assignment target".to_string()),
+        }
+    }
+
     fn eval(&mut self, expr: &Expr, local: &HashMap<String, Value>) -> Result<Value, String> {
         match expr {
             Expr::Int(value) => Ok(Value::Int(*value)),
             Expr::Float(value) => Ok(Value::Float(*value)),
             Expr::String(value) => Ok(Value::Str(value.clone())),
+            Expr::Tuple(items) => {
+                let mut values = Vec::with_capacity(items.len());
+                for item in items {
+                    values.push(self.eval(item, local)?);
+                }
+                Ok(Value::Tuple(values))
+            }
+            Expr::Dict(entries) => {
+                let mut values = Vec::with_capacity(entries.len());
+                for (key, value) in entries {
+                    values.push((self.eval(key, local)?, self.eval(value, local)?));
+                }
+                Ok(Value::Dict(values))
+            }
             Expr::Name(name) => {
                 if let Some(value) = local.get(name) {
                     return Ok(value.clone());
@@ -922,8 +1067,15 @@ fn values_equal(left: &Value, right: &Value) -> bool {
         (Value::Float(a), Value::Float(b)) => a == b,
         (Value::Int(a), Value::Float(b)) | (Value::Float(b), Value::Int(a)) => *a as f64 == *b,
         (Value::Str(a), Value::Str(b)) => a == b,
-        (Value::List(a), Value::List(b)) => {
+        (Value::List(a), Value::List(b)) | (Value::Tuple(a), Value::Tuple(b)) => {
             a.len() == b.len() && a.iter().zip(b).all(|(x, y)| values_equal(x, y))
+        }
+        (Value::Dict(a), Value::Dict(b)) => {
+            a.len() == b.len()
+                && a.iter().all(|(key, value)| match dict_get(b, key) {
+                    Some(other) => values_equal(value, &other),
+                    None => false,
+                })
         }
         _ => match (left.int_value(), right.int_value()) {
             (Some(a), Some(b)) => a == b,
@@ -949,6 +1101,9 @@ fn values_compare(left: &Value, right: &Value) -> Option<std::cmp::Ordering> {
 
 /// One binary operation with Python semantics.
 fn binary_values(op: BinaryOp, left: &Value, right: &Value) -> Result<Value, String> {
+    if matches!(op, BinaryOp::In | BinaryOp::NotIn) {
+        return mixed_binary(op, left, right);
+    }
     let (Some(left_int), Some(right_int)) = (left.int_value(), right.int_value()) else {
         return mixed_binary(op, left, right);
     };
@@ -994,6 +1149,7 @@ fn binary_values(op: BinaryOp, left: &Value, right: &Value) -> Result<Value, Str
         BinaryOp::Ge => Ok(Value::Bool(left >= right)),
         BinaryOp::Eq => Ok(Value::Bool(left == right)),
         BinaryOp::Ne => Ok(Value::Bool(left != right)),
+        BinaryOp::In | BinaryOp::NotIn => unreachable!("membership is routed to mixed_binary"),
     }
 }
 
@@ -1002,6 +1158,11 @@ fn mixed_binary(op: BinaryOp, left: &Value, right: &Value) -> Result<Value, Stri
     match op {
         BinaryOp::Eq => return Ok(Value::Bool(values_equal(left, right))),
         BinaryOp::Ne => return Ok(Value::Bool(!values_equal(left, right))),
+        BinaryOp::In | BinaryOp::NotIn => {
+            let found = contains(right, left)?;
+            let result = if op == BinaryOp::In { found } else { !found };
+            return Ok(Value::Bool(result));
+        }
         BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Le | BinaryOp::Ge => {
             let ordering = values_compare(left, right).ok_or_else(|| {
                 format!(
@@ -1063,11 +1224,45 @@ fn mixed_binary(op: BinaryOp, left: &Value, right: &Value) -> Result<Value, Stri
     }
 }
 
+/// Whether `needle` is in `haystack`, for the `in` operator.
+fn contains(haystack: &Value, needle: &Value) -> Result<bool, String> {
+    match haystack {
+        Value::Str(text) => Ok(text.contains(needle.as_str()?)),
+        Value::List(items) | Value::Tuple(items) => {
+            Ok(items.iter().any(|item| values_equal(item, needle)))
+        }
+        Value::Dict(entries) => Ok(entries.iter().any(|(key, _)| values_equal(key, needle))),
+        Value::Range { start, stop, step } => {
+            let needle = needle.as_int()?;
+            if *step > 0 {
+                Ok(needle >= *start && needle < *stop && (needle - start) % step == 0)
+            } else {
+                Ok(needle <= *start && needle > *stop && (start - needle) % -step == 0)
+            }
+        }
+        _ => Err(format!(
+            "argument of type '{}' is not iterable",
+            haystack.type_name()
+        )),
+    }
+}
+
+/// The value for a dict key, following Python equality.
+fn dict_get(entries: &[(Value, Value)], key: &Value) -> Option<Value> {
+    entries
+        .iter()
+        .find(|(candidate, _)| values_equal(candidate, key))
+        .map(|(_, value)| value.clone())
+}
+
 /// `value[index]` with Python's negative index and bounds rules.
 fn subscript(value: &Value, index: &Value) -> Result<Value, String> {
+    if let Value::Dict(entries) = value {
+        return dict_get(entries, index).ok_or_else(|| format!("KeyError: {}", index.repr()));
+    }
     let index = index.as_int()?;
     let length = match value {
-        Value::List(_) | Value::Str(_) | Value::Range { .. } => value.len()?,
+        Value::List(_) | Value::Tuple(_) | Value::Str(_) | Value::Range { .. } => value.len()?,
         _ => {
             return Err(format!(
                 "'{}' object is not subscriptable",
@@ -1085,7 +1280,7 @@ fn subscript(value: &Value, index: &Value) -> Result<Value, String> {
     }
     let position = position as usize;
     match value {
-        Value::List(items) => Ok(items[position].clone()),
+        Value::List(items) | Value::Tuple(items) => Ok(items[position].clone()),
         Value::Str(text) => Ok(Value::Str(
             text.chars()
                 .nth(position)
@@ -1115,6 +1310,46 @@ fn op_symbol(op: BinaryOp) -> &'static str {
         BinaryOp::FloorDiv => "//",
         BinaryOp::Mod => "%",
         BinaryOp::Pow => "**",
+        BinaryOp::In => "in",
+        BinaryOp::NotIn => "not in",
+    }
+}
+
+/// Sets `object[index]` in a local list or dict.
+fn set_subscript(
+    local: &mut HashMap<String, Value>,
+    object: &str,
+    index: &Value,
+    value: Value,
+) -> Result<(), String> {
+    let container = local
+        .get_mut(object)
+        .ok_or_else(|| format!("undefined name: {object}"))?;
+    match container {
+        Value::List(items) => {
+            let index = index.as_int()?;
+            let length = items.len() as i64;
+            let position = if index < 0 { index + length } else { index };
+            if position < 0 || position >= length {
+                return Err("index out of range".to_string());
+            }
+            items[position as usize] = value;
+            Ok(())
+        }
+        Value::Dict(entries) => {
+            match entries
+                .iter_mut()
+                .find(|(candidate, _)| values_equal(candidate, index))
+            {
+                Some(entry) => entry.1 = value,
+                None => entries.push((index.clone(), value)),
+            }
+            Ok(())
+        }
+        other => Err(format!(
+            "'{}' object does not support item assignment",
+            other.type_name()
+        )),
     }
 }
 
@@ -1128,8 +1363,9 @@ fn bind(scope: &mut HashMap<String, Value>, target: &str, value: Value) -> Resul
         scope.insert(target.trim().to_string(), value);
         return Ok(());
     }
-    let Value::List(items) = value else {
-        return Err(format!("cannot unpack a value into {target}"));
+    let items = match value {
+        Value::List(items) | Value::Tuple(items) => items,
+        _ => return Err(format!("cannot unpack a value into {target}")),
     };
     if items.len() != targets.len() {
         return Err(format!(
@@ -1784,5 +2020,76 @@ mod tests {
         let items = parser::parse("break\n").unwrap();
         let mut interpreter = Interpreter::default();
         assert!(interpreter.run(&items).is_err());
+    }
+
+    #[test]
+    fn test_run_reads_and_writes_dict_items() {
+        assert_eq!(
+            lines("user = {\"name\": \"Ada\"}\nuser[\"age\"] = 36\nprint(user)\nprint(user[\"name\"])\n"),
+            vec!["{'name': 'Ada', 'age': 36}", "Ada"]
+        );
+    }
+
+    #[test]
+    fn test_run_rejects_a_missing_dict_key() {
+        let items = parser::parse("d = {}\nprint(d[\"k\"])\n").unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
+    }
+
+    #[test]
+    fn test_run_writes_a_list_item() {
+        assert_eq!(
+            lines("items = [1, 2, 3]\nitems[1] = 9\nitems[-1] = 7\nprint(items)\n"),
+            vec!["[1, 9, 7]"]
+        );
+    }
+
+    #[test]
+    fn test_run_rejects_an_out_of_range_item_assignment() {
+        let items = parser::parse("items = [1]\nitems[2] = 0\n").unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
+    }
+
+    #[test]
+    fn test_run_swaps_with_tuple_unpacking() {
+        assert_eq!(
+            lines("a, b = 1, 2\na, b = b, a\nprint(a, b)\n"),
+            vec!["2 1"]
+        );
+    }
+
+    #[test]
+    fn test_run_assigns_a_chain() {
+        assert_eq!(lines("x = y = 10\nprint(x, y)\n"), vec!["10 10"]);
+    }
+
+    #[test]
+    fn test_run_rejects_unpacking_a_length_mismatch() {
+        let items = parser::parse("a, b = [1]\n").unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
+    }
+
+    #[test]
+    fn test_run_membership() {
+        assert_eq!(
+            lines("print(30 in [10, 20, 30])\nprint(5 not in [10])\nprint(\"Ad\" in \"Ada\")\nprint(2 in range(5))\nprint(\"k\" in {\"k\": 1})\n"),
+            vec!["True", "True", "True", "True", "True"]
+        );
+    }
+
+    #[test]
+    fn test_run_indexes_a_tuple() {
+        assert_eq!(lines("p = (2, 3)\nprint(p[0], p[-1])\n"), vec!["2 3"]);
+    }
+
+    #[test]
+    fn test_run_reprs_container_items() {
+        assert_eq!(
+            lines("print([1, \"a\", 2.5, True, None, (1, 2), {\"k\": \"v\"}])\n"),
+            vec!["[1, 'a', 2.5, True, None, (1, 2), {'k': 'v'}]"]
+        );
     }
 }

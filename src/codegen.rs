@@ -271,9 +271,11 @@ impl Generator {
                 }
                 Stmt::SetAttribute { .. } => panic!("attributes are not compiled"),
                 Stmt::Pass => {}
-                Stmt::Break | Stmt::Continue | Stmt::AugAssign { .. } => {
-                    panic!("this statement is not compiled")
-                }
+                Stmt::Break
+                | Stmt::Continue
+                | Stmt::AugAssign { .. }
+                | Stmt::AssignTargets { .. }
+                | Stmt::SetSubscript { .. } => panic!("this statement is not compiled"),
                 Stmt::If {
                     condition,
                     then_body,
@@ -456,9 +458,12 @@ impl Generator {
             Expr::MethodCall { object, name, args } => {
                 self.method_call(lines, object, name, args, env)
             }
-            Expr::And { .. } | Expr::Or { .. } | Expr::Not(_) | Expr::Subscript { .. } => {
-                panic!("this expression is not compiled")
-            }
+            Expr::And { .. }
+            | Expr::Or { .. }
+            | Expr::Not(_)
+            | Expr::Subscript { .. }
+            | Expr::Tuple(_)
+            | Expr::Dict(_) => panic!("this expression is not compiled"),
         }
     }
 
@@ -1200,9 +1205,9 @@ impl Generator {
                 lines.push(format!("%{temp} = icmp ne i64 {left}, {right}"));
                 return self.bool_value(lines, &temp);
             }
-            BinaryOp::FloorDiv => {
+            BinaryOp::FloorDiv | BinaryOp::In | BinaryOp::NotIn => {
                 // Routed to the interpreter by `needs_interpreter`.
-                panic!("floor division is not compiled");
+                panic!("this operator is not compiled");
             }
             BinaryOp::Pow => {
                 // Routed to the interpreter by `needs_interpreter`.
