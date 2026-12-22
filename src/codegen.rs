@@ -65,6 +65,7 @@ impl Generator {
             "declare i32 @printf(ptr, ...)".to_string(),
             "declare i32 @snprintf(ptr, i64, ptr, ...)".to_string(),
             "declare ptr @malloc(i64)".to_string(),
+            "declare ptr @strcat(ptr, ptr)".to_string(),
         ];
         let mut output = self.str_globals.clone();
         output.extend(lines);
@@ -440,19 +441,57 @@ impl Generator {
                         crate::parser::parse_expression(iterable).expect("template loop");
                     let CgValue::IntList { ptr, len } = self.expression(lines, &expression, env)
                     else {
-                        panic!("a native loop needs a list literal");
+                        panic!("a native loop needs a list value");
                     };
-                    for index in 0..len {
-                        let element_ptr = self.temp("elem");
-                        lines.push(format!(
-                            "%{element_ptr} = getelementptr inbounds [{len} x i64], ptr %{ptr}, i64 0, i64 {index}"
-                        ));
-                        let value = self.temp("val");
-                        lines.push(format!("%{value} = load i64, ptr %{element_ptr}"));
-                        let mut scope = env.clone();
-                        scope.insert(target.clone(), CgValue::Int(format!("%{value}")));
-                        self.element_nodes(lines, body, &scope, format, arguments);
-                    }
+                    let length = self.temp("len");
+                    lines.push(format!("%{length} = alloca i64"));
+                    lines.push(format!("store i64 {len}, ptr %{length}"));
+                    let index = self.temp("index");
+                    lines.push(format!("%{index} = alloca i64"));
+                    lines.push(format!("store i64 0, ptr %{index}"));
+                    let accumulator = self.temp("acc");
+                    lines.push(format!("%{accumulator} = call ptr @malloc(i64 65536)"));
+                    lines.push(format!("store i8 0, ptr %{accumulator}"));
+                    let check = self.block("loop");
+                    let loop_body = self.block("loop_body");
+                    let done = self.block("loop_done");
+                    lines.push(format!("br label %{check}"));
+                    lines.push(format!("{check}:"));
+                    let current = self.temp("i");
+                    lines.push(format!("%{current} = load i64, ptr %{index}"));
+                    let limit = self.temp("limit");
+                    lines.push(format!("%{limit} = load i64, ptr %{length}"));
+                    let more = self.temp("more");
+                    lines.push(format!("%{more} = icmp slt i64 %{current}, %{limit}"));
+                    lines.push(format!("br i1 %{more}, label %{loop_body}, label %{done}"));
+                    lines.push(format!("{loop_body}:"));
+                    let element_ptr = self.temp("elem");
+                    lines.push(format!(
+                        "%{element_ptr} = getelementptr inbounds [{len} x i64], ptr %{ptr}, i64 0, i64 %{current}"
+                    ));
+                    let value = self.temp("val");
+                    lines.push(format!("%{value} = load i64, ptr %{element_ptr}"));
+                    let mut scope = env.clone();
+                    scope.insert(target.clone(), CgValue::Int(format!("%{value}")));
+                    let mut body_format = String::new();
+                    let mut body_arguments = Vec::new();
+                    self.element_nodes(lines, body, &scope, &mut body_format, &mut body_arguments);
+                    let CgValue::StrPtr(part) =
+                        self.format_buffer(lines, &body_format, body_arguments)
+                    else {
+                        unreachable!("format_buffer returns a string pointer")
+                    };
+                    let appended = self.temp("cat");
+                    lines.push(format!(
+                        "%{appended} = call ptr @strcat(ptr %{accumulator}, ptr {part})"
+                    ));
+                    let next = self.temp("next");
+                    lines.push(format!("%{next} = add i64 %{current}, 1"));
+                    lines.push(format!("store i64 %{next}, ptr %{index}"));
+                    lines.push(format!("br label %{check}"));
+                    lines.push(format!("{done}:"));
+                    format.push_str("%s");
+                    arguments.push(format!("ptr %{accumulator}"));
                 }
                 Node::Component { name, props, .. } => {
                     let parameters = self.signatures.get(name).cloned().unwrap_or_default();
