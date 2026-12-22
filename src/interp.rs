@@ -1133,6 +1133,15 @@ impl Interpreter {
                 if let Some((_, nonlocals)) = self.control_names.last_mut() {
                     nonlocals.extend(names.iter().cloned());
                 }
+                // Another closure may have written the shared name since this
+                // function was created, so the caller scope wins.
+                if let Some(source) = self.global_source.last() {
+                    for name in names {
+                        if let Some(value) = source.get(name) {
+                            local.insert(name.clone(), value.clone());
+                        }
+                    }
+                }
                 Ok(Flow::Normal)
             }
             Stmt::FunctionDef(function) => {
@@ -5399,6 +5408,14 @@ mod tests {
         assert_eq!(
             lines("def outer():\n    count = 0\n    def bump():\n        nonlocal count\n        count += 1\n    bump()\n    bump()\n    return count\nprint(outer())\n"),
             vec!["2"]
+        );
+    }
+
+    #[test]
+    fn test_run_shares_a_nonlocal_between_two_closures() {
+        assert_eq!(
+            lines("def make():\n    x = 0\n    def a():\n        nonlocal x\n        x += 1\n        return x\n    def b():\n        nonlocal x\n        x += 1\n        return x\n    return a, b\na, b = make()\nprint(a(), b(), a())\n"),
+            vec!["1 2 3"]
         );
     }
 

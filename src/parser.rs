@@ -450,7 +450,8 @@ impl Parser {
             }
             Token::Return => {
                 self.advance();
-                let value = self.expression()?;
+                // `return a, b` returns a tuple.
+                let value = self.loose_expression()?;
                 self.end_statement()?;
                 Ok(Stmt::Return(value))
             }
