@@ -49,6 +49,19 @@ fn run_rune_native(source: &Path) -> Observed {
     }
 }
 
+fn run_rune_fallback(source: &Path) -> Observed {
+    let output = rune_bin()
+        .arg(source)
+        .arg("--fallback")
+        .output()
+        .expect("run rune fallback");
+    Observed {
+        status: output.status.code().unwrap_or(-1),
+        stdout: output.stdout,
+        stderr: normalize_rune_stderr(&output.stderr),
+    }
+}
+
 fn run_cpython(source: &Path) -> Observed {
     let output = Command::new(python_bin())
         .arg(source)
@@ -226,4 +239,79 @@ print(total)
 "#,
     );
     assert_parity(&source);
+}
+
+fn write_local_workload(name: &str, content: &str) -> PathBuf {
+    let directory = repo_root()
+        .join("tmp")
+        .join(format!("rune-parity-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    let source = directory.join(format!("{name}.py"));
+    std::fs::write(&source, content).unwrap();
+    source
+}
+
+fn remove_workload(source: &Path) {
+    if let Some(directory) = source.parent() {
+        let _ = std::fs::remove_dir_all(directory);
+    }
+}
+
+#[test]
+fn parity_two_parameter_function() {
+    let source = write_local_workload(
+        "two-params",
+        "def add(a: int, b: int) -> int:\n    return a + b\n\n\nprint(add(2, 3))\n",
+    );
+    assert_parity(&source);
+    assert_native_compiles(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn parity_zero_argument_function() {
+    let source = write_local_workload(
+        "zero-params",
+        "def answer():\n    return 42\n\n\nprint(answer())\n",
+    );
+    assert_parity(&source);
+    assert_native_compiles(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn parity_element_component_condition_and_loop() {
+    let source = write_local_workload(
+        "element",
+        concat!(
+            "def Button(label: str, items: list[str]):\n",
+            "    return <button class={label}>{label}</button>\n\n\n",
+            "def Tag(name: str, value: int):\n",
+            "    return <i>{name}{value}</i>\n\n\n",
+            "def Badge(active: int):\n",
+            "    return <span>{ if active: <b>on</b> else: <i>off</i> }</span>\n\n\n",
+            "def Items(items: list[int]):\n",
+            "    return <ul>{ for item in items: <li>{item}</li> }</ul>\n\n\n",
+            "print(Button(\"primary\", [\"a\"]))\n",
+            "print(<Tag value={2} name=\"n\" />)\n",
+            "print(Badge(1))\n",
+            "print(Badge(0))\n",
+            "print(Items([1, 2]))\n",
+        ),
+    );
+    let native = run_rune_native(&source);
+    let fallback = run_rune_fallback(&source);
+    assert_same("element/native-fallback", &source, &native, &fallback);
+    remove_workload(&source);
+    assert_eq!(native.status, 0);
+    let stdout = String::from_utf8_lossy(&native.stdout);
+    assert!(stdout.contains("\"tag\":\"button\""));
+    assert!(stdout.contains("\"value\":\"primary\""));
+    assert!(stdout.contains("\"tag\":\"i\""));
+    assert!(stdout.contains("\"tag\":\"b\""));
+    assert!(stdout.contains(
+        "\"tag\":\"i\",\"attributes\":[],\"children\":[{\"kind\":\"text\",\"value\":\"off\""
+    ));
+    assert_eq!(stdout.matches("\"tag\":\"li\"").count(), 2);
 }

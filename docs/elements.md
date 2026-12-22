@@ -384,6 +384,13 @@ def Detail(name: str, value: str):
 ]
 ```
 
+## Execution
+
+- Element templates run in the interpreter. The run command detects an element, skips the native cache and evaluates the template.
+- The native (LLVM) subset does not compile elements yet. `rune build` on a template file stops with an error instead of writing a launcher.
+- `--emit-ir` prints the element IR as JSON.
+- The default run and `--fallback` share the same interpreter, and their output is compared by the parity tests.
+
 ## What a parser test must cover
 
 - nested tags, children and self-closing tags
