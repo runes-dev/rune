@@ -51,23 +51,51 @@ impl Parser {
         self.expect(&Token::Def)?;
         let name = self.take_name()?;
         self.expect(&Token::LParen)?;
-        let parameter = self.take_name()?;
-        if self.peek() == &Token::Colon {
-            self.advance();
-            self.take_name()?;
-        }
+        let parameters = self.parameters()?;
         self.expect(&Token::RParen)?;
         if self.peek() == &Token::Arrow {
             self.advance();
-            self.take_name()?;
+            self.skip_annotation()?;
         }
         self.header()?;
         let body = self.body()?;
         Ok(Function {
             name,
-            parameter,
+            parameters,
             body,
         })
+    }
+
+    fn parameters(&mut self) -> Result<Vec<String>, String> {
+        let mut parameters = Vec::new();
+        while self.peek() != &Token::RParen {
+            parameters.push(self.take_name()?);
+            if self.peek() == &Token::Colon {
+                self.advance();
+                self.skip_annotation()?;
+            }
+            if self.peek() == &Token::Comma {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        Ok(parameters)
+    }
+
+    /// Skips one annotation, including subscripts such as `list[str]`.
+    fn skip_annotation(&mut self) -> Result<(), String> {
+        self.take_name()?;
+        while self.peek() == &Token::LBracket {
+            self.advance();
+            self.skip_annotation()?;
+            while self.peek() == &Token::Comma {
+                self.advance();
+                self.skip_annotation()?;
+            }
+            self.expect(&Token::RBracket)?;
+        }
+        Ok(())
     }
 
     fn statement(&mut self) -> Result<Stmt, String> {
@@ -187,9 +215,22 @@ impl Parser {
                 }
                 if self.peek() == &Token::LParen {
                     self.advance();
-                    let arg = self.expression()?;
+                    let mut args = Vec::new();
+                    if self.peek() != &Token::RParen {
+                        loop {
+                            args.push(self.expression()?);
+                            if self.peek() == &Token::Comma {
+                                self.advance();
+                                if self.peek() == &Token::RParen {
+                                    break;
+                                }
+                            } else {
+                                break;
+                            }
+                        }
+                    }
                     self.expect(&Token::RParen)?;
-                    return Ok(ast::call(&value, arg));
+                    return Ok(ast::call(&value, args));
                 }
                 Ok(ast::name(&value))
             }
@@ -346,5 +387,56 @@ mod tests {
     #[test]
     fn test_parse_rejects_an_unknown_element_marker() {
         assert!(parse("x = __rune_element_9__(0)\n").is_err());
+    }
+
+    #[test]
+    fn test_parse_reads_multiple_parameters() {
+        let items = parse("def f(a, b: int) -> int:\n    return a + b\n").unwrap();
+        let Item::Function(function) = &items[0] else {
+            panic!("expected a function");
+        };
+        assert_eq!(function.parameters, vec!["a".to_string(), "b".to_string()]);
+    }
+
+    #[test]
+    fn test_parse_reads_no_parameters() {
+        let items = parse("def f():\n    return 1\n").unwrap();
+        let Item::Function(function) = &items[0] else {
+            panic!("expected a function");
+        };
+        assert!(function.parameters.is_empty());
+    }
+
+    #[test]
+    fn test_parse_skips_subscript_annotations() {
+        let source =
+            "def Button(label: str, items: list[str]) -> Borrowed[list[str]]:\n    return label\n";
+        let items = parse(source).unwrap();
+        let Item::Function(function) = &items[0] else {
+            panic!("expected a function");
+        };
+        assert_eq!(function.parameters.len(), 2);
+    }
+
+    #[test]
+    fn test_parse_reads_a_call_with_several_arguments() {
+        let items = parse("print(add(1, 2))\n").unwrap();
+        let Item::Stmt(Stmt::Expr(Expr::Call { args, .. })) = &items[0] else {
+            panic!("expected a call");
+        };
+        let Expr::Call { name, args: inner } = &args[0] else {
+            panic!("expected an inner call");
+        };
+        assert_eq!(name, "add");
+        assert_eq!(inner.len(), 2);
+    }
+
+    #[test]
+    fn test_parse_reads_a_call_without_arguments() {
+        let items = parse("print(f())\n").unwrap();
+        let Item::Stmt(Stmt::Expr(Expr::Call { args, .. })) = &items[0] else {
+            panic!("expected a call");
+        };
+        assert!(matches!(&args[0], Expr::Call { name, args } if name == "f" && args.is_empty()));
     }
 }

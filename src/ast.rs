@@ -14,7 +14,7 @@ pub enum Expr {
     },
     Call {
         name: String,
-        arg: Box<Expr>,
+        args: Vec<Expr>,
     },
 }
 
@@ -43,7 +43,7 @@ pub enum Stmt {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Function {
     pub name: String,
-    pub parameter: String,
+    pub parameters: Vec<String>,
     pub body: Vec<Stmt>,
 }
 
@@ -69,10 +69,10 @@ pub fn binary(op: BinaryOp, left: Expr, right: Expr) -> Expr {
     }
 }
 
-pub fn call(name: &str, arg: Expr) -> Expr {
+pub fn call(name: &str, args: Vec<Expr>) -> Expr {
     Expr::Call {
         name: name.to_string(),
-        arg: Box::new(arg),
+        args,
     }
 }
 

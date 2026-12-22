@@ -59,18 +59,23 @@ impl Generator {
 
     fn function(&mut self, function: &Function) -> Vec<String> {
         let name = symbol(&function.name);
+        let parameters: Vec<String> = function
+            .parameters
+            .iter()
+            .map(|parameter| format!("i64 %{}", sanitize(parameter)))
+            .collect();
         let mut lines = vec![
-            format!(
-                "define i64 @{name}(i64 %{}) {{",
-                sanitize(&function.parameter)
-            ),
+            format!("define i64 @{name}({}) {{", parameters.join(", ")),
             "entry:".to_string(),
             "%retval = alloca i64".to_string(),
         ];
-        let mut env = Env::from([(
-            function.parameter.clone(),
-            CgValue::Int(format!("%{}", sanitize(&function.parameter))),
-        )]);
+        let mut env = Env::new();
+        for parameter in &function.parameters {
+            env.insert(
+                parameter.clone(),
+                CgValue::Int(format!("%{}", sanitize(parameter))),
+            );
+        }
         let exit = self.block("exit");
         let terminated = self.statements(&mut lines, &function.body, &mut env, &exit);
         self.close_function(&mut lines, terminated, &exit);
@@ -171,7 +176,7 @@ impl Generator {
                 .unwrap_or_else(|| panic!("unknown name in codegen: {name}")),
             Expr::List(items) => self.list(lines, items, env),
             Expr::Binary { op, left, right } => self.binary(lines, *op, left, right, env),
-            Expr::Call { name, arg } => self.call(lines, name, arg, env),
+            Expr::Call { name, args } => self.call(lines, name, args, env),
             Expr::Element(_) => panic!("element expressions are not compiled"),
         }
     }
@@ -231,13 +236,19 @@ impl Generator {
         CgValue::Int(format!("%{temp}"))
     }
 
-    fn call(&mut self, lines: &mut Vec<String>, name: &str, arg: &Expr, env: &Env) -> CgValue {
-        let value = self.expression(lines, arg, env);
+    fn call(&mut self, lines: &mut Vec<String>, name: &str, args: &[Expr], env: &Env) -> CgValue {
+        let mut values = Vec::with_capacity(args.len());
+        for arg in args {
+            values.push(self.expression(lines, arg, env));
+        }
         if name == "print" {
+            let [value] = values.as_slice() else {
+                panic!("print expects one argument in codegen");
+            };
             match value {
                 CgValue::Str(global) => {
                     let ptr = self.temp("str");
-                    let len = self.string_len(&global);
+                    let len = self.string_len(global);
                     lines.push(format!(
                         "%{ptr} = getelementptr inbounds [{len} x i8], ptr @{global}, i64 0, i64 0"
                     ));
@@ -257,9 +268,10 @@ impl Generator {
             return CgValue::Int("0".to_string());
         }
         if name == "sum" {
-            let CgValue::IntList { ptr, len } = value else {
+            let [CgValue::IntList { ptr, len }] = values.as_slice() else {
                 panic!("sum expects an int list in codegen");
             };
+            let len = *len;
             let total_slot = self.temp("sum");
             lines.push(format!("%{total_slot} = alloca i64"));
             lines.push(format!("store i64 0, ptr %{total_slot}"));
@@ -280,11 +292,15 @@ impl Generator {
             lines.push(format!("%{result} = load i64, ptr %{total_slot}"));
             return CgValue::Int(format!("%{result}"));
         }
-        let int_value = value.as_int();
+        let arguments: Vec<String> = values
+            .iter()
+            .map(|value| format!("i64 {}", value.as_int()))
+            .collect();
         let temp = self.temp("call");
         lines.push(format!(
-            "%{temp} = call i64 @rune_{}(i64 {int_value})",
-            sanitize(name)
+            "%{temp} = call i64 @rune_{}({})",
+            sanitize(name),
+            arguments.join(", ")
         ));
         CgValue::Int(format!("%{temp}"))
     }

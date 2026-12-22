@@ -126,7 +126,7 @@ impl Interpreter {
                 Ok(Value::List(values))
             }
             Expr::Binary { op, left, right } => self.binary(*op, left, right, local),
-            Expr::Call { name, arg } => self.call(name, arg, local),
+            Expr::Call { name, args } => self.call(name, args, local),
             Expr::Element(nodes) => Ok(Value::Element(self.eval_template(nodes, local)?)),
         }
     }
@@ -167,8 +167,7 @@ impl Interpreter {
                 });
             }
             Node::Component { name, props, .. } => {
-                let values = self.eval_props(props, local)?;
-                self.render_component(name, &values, rendered)?;
+                self.render_component(name, props, local, rendered)?;
             }
             Node::Expression { source, position } => {
                 let expression = crate::parser::parse_expression(source)?;
@@ -215,7 +214,8 @@ impl Interpreter {
     fn render_component(
         &mut self,
         name: &str,
-        values: &[Value],
+        props: &[Attribute],
+        local: &HashMap<String, Value>,
         rendered: &mut Vec<Node>,
     ) -> Result<(), String> {
         let function = self
@@ -224,12 +224,12 @@ impl Interpreter {
             .cloned()
             .ok_or_else(|| format!("undefined component: {name}"))?;
         let mut scope = HashMap::new();
-        match values {
-            [] => {}
-            [value] => {
-                scope.insert(function.parameter.clone(), value.clone());
+        for prop in props {
+            if !function.parameters.contains(&prop.name) {
+                return Err(format!("component {name} has no prop {}", prop.name));
             }
-            _ => return Err(format!("component {name} takes at most one prop")),
+            let value = self.attribute_value(&prop.value, local)?;
+            scope.insert(prop.name.clone(), value);
         }
         match self.exec_block(&function.body, &mut scope)? {
             Some(Value::Element(nodes)) => rendered.extend(nodes),
@@ -237,6 +237,21 @@ impl Interpreter {
             None => {}
         }
         Ok(())
+    }
+
+    fn attribute_value(
+        &mut self,
+        attribute: &Option<AttributeValue>,
+        local: &HashMap<String, Value>,
+    ) -> Result<Value, String> {
+        match attribute {
+            None => Ok(Value::Int(1)),
+            Some(AttributeValue::Text(text)) => Ok(Value::Str(text.clone())),
+            Some(AttributeValue::Expression(source)) => {
+                let expression = crate::parser::parse_expression(source)?;
+                self.eval(&expression, local)
+            }
+        }
     }
 
     fn eval_attributes(
@@ -263,26 +278,6 @@ impl Interpreter {
         Ok(evaluated)
     }
 
-    fn eval_props(
-        &mut self,
-        props: &[Attribute],
-        local: &HashMap<String, Value>,
-    ) -> Result<Vec<Value>, String> {
-        let mut values = Vec::with_capacity(props.len());
-        for prop in props {
-            let value = match &prop.value {
-                None => Value::Int(1),
-                Some(AttributeValue::Text(text)) => Value::Str(text.clone()),
-                Some(AttributeValue::Expression(source)) => {
-                    let expression = crate::parser::parse_expression(source)?;
-                    self.eval(&expression, local)?
-                }
-            };
-            values.push(value);
-        }
-        Ok(values)
-    }
-
     fn binary(
         &mut self,
         op: BinaryOp,
@@ -302,16 +297,22 @@ impl Interpreter {
     fn call(
         &mut self,
         name: &str,
-        arg: &Expr,
+        args: &[Expr],
         local: &HashMap<String, Value>,
     ) -> Result<Value, String> {
-        let value = self.eval(arg, local)?;
+        let mut values = Vec::with_capacity(args.len());
+        for arg in args {
+            values.push(self.eval(arg, local)?);
+        }
         if name == "print" {
+            let [value] = values.as_slice() else {
+                return Err("print expects one argument".to_string());
+            };
             self.output.push(value.display());
             return Ok(Value::Int(0));
         }
         if name == "sum" {
-            let Value::List(items) = value else {
+            let [Value::List(items)] = values.as_slice() else {
                 return Err("sum expects a list".to_string());
             };
             let mut total = 0i64;
@@ -325,7 +326,15 @@ impl Interpreter {
             .get(name)
             .cloned()
             .ok_or_else(|| format!("undefined function: {name}"))?;
-        let mut scope = HashMap::from([(function.parameter.clone(), value)]);
+        if function.parameters.len() != values.len() {
+            return Err(format!(
+                "{name} expects {} arguments, got {}",
+                function.parameters.len(),
+                values.len()
+            ));
+        }
+        let mut scope: HashMap<String, Value> =
+            function.parameters.iter().cloned().zip(values).collect();
         match self.exec_block(&function.body, &mut scope)? {
             Some(result) => Ok(result),
             None => Ok(Value::Int(0)),
@@ -440,14 +449,51 @@ mod tests {
 
     #[test]
     fn test_run_passes_a_bare_prop_as_true() {
-        let output =
-            lines("def Badge(flag):\n    return <b>{flag}</b>\nprint(<Badge disabled />)\n");
+        let output = lines("def Badge(flag):\n    return <b>{flag}</b>\nprint(<Badge flag />)\n");
         assert!(output[0].contains("\"value\":\"1\""));
     }
 
     #[test]
-    fn test_run_rejects_two_props_on_a_component() {
-        let source = "def Badge(label):\n    return <b>{label}</b>\nprint(<Badge a={1} b={2} />)\n";
+    fn test_run_rejects_an_unknown_prop_on_a_component() {
+        let source =
+            "def Badge(label):\n    return <b>{label}</b>\nprint(<Badge label=\"x\" other=\"y\" />)\n";
+        let items = parser::parse(source).unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
+    }
+
+    #[test]
+    fn test_run_binds_a_prop_by_name_to_its_parameter() {
+        let output = lines(
+            "def Pair(first, second):\n    return <b>{first}{second}</b>\nprint(<Pair second=\"2\" first=\"1\" />)\n",
+        );
+        assert!(output[0].contains("\"value\":\"1\""));
+        assert!(output[0].contains("\"value\":\"2\""));
+    }
+
+    #[test]
+    fn test_run_calls_a_two_parameter_function() {
+        let output = lines("def add(a, b):\n    return a + b\nprint(add(2, 3))\n");
+        assert_eq!(output, vec!["5".to_string()]);
+    }
+
+    #[test]
+    fn test_run_calls_a_function_with_no_arguments() {
+        let output = lines("def answer():\n    return 42\nprint(answer())\n");
+        assert_eq!(output, vec!["42".to_string()]);
+    }
+
+    #[test]
+    fn test_run_rejects_a_wrong_argument_count() {
+        let source = "def add(a, b):\n    return a + b\nprint(add(2))\n";
+        let items = parser::parse(source).unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
+    }
+
+    #[test]
+    fn test_run_rejects_print_without_an_argument() {
+        let source = "print()\n";
         let items = parser::parse(source).unwrap();
         let mut interpreter = Interpreter::default();
         assert!(interpreter.run(&items).is_err());
