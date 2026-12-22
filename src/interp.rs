@@ -1654,10 +1654,13 @@ impl Interpreter {
                         .ok_or_else(|| {
                             format!("AttributeError: module '{module}' has no attribute '{name}'")
                         }),
-                    other => Err(format!(
-                        "cannot read attribute {name} of {}",
-                        other.display()
-                    )),
+                    other => match field_attribute(&other, name) {
+                        Ok(value) => Ok(value),
+                        Err(_) => Err(format!(
+                            "cannot read attribute {name} of {}",
+                            other.display()
+                        )),
+                    },
                 }
             }
             Expr::Conditional {
@@ -5066,6 +5069,21 @@ mod tests {
             lines("print(\"{0.real}\".format(5))\nprint(\"{0.imag}\".format(2.5))\nprint(\"{0.numerator}/{0.denominator}\".format(3))\nprint(\"{0.real}\".format(True))\n"),
             vec!["5", "0.0", "3/1", "1"]
         );
+    }
+
+    #[test]
+    fn test_run_reads_numeric_attributes() {
+        assert_eq!(
+            lines("print((5).real)\nx = 2.5\nprint(x.real, x.imag)\nprint(True.numerator, True.denominator)\nprint((6).numerator + (6).denominator)\n"),
+            vec!["5", "2.5 0.0", "1 1", "7"]
+        );
+    }
+
+    #[test]
+    fn test_run_rejects_an_unknown_numeric_attribute() {
+        let items = parser::parse("print((5).bogus)\n").unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
     }
 
     #[test]
