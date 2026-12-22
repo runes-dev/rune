@@ -1053,6 +1053,16 @@ fn parity_class_inheritance() {
 }
 
 #[test]
+fn parity_stdlib_import() {
+    let source = write_local_workload(
+        "stdlib-import",
+        "import keyword\nprint(keyword.iskeyword(\"if\"), keyword.iskeyword(\"hello\"))\nfrom keyword import issoftkeyword\nprint(issoftkeyword(\"match\"))\n",
+    );
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn parity_print_options() {
     let source = write_local_workload(
         "print-options",

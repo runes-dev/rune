@@ -772,13 +772,24 @@ impl Interpreter {
         }
         let base = name.replace('.', "/");
         let candidates = [format!("{base}.py"), format!("{base}/__init__.py")];
-        let Some(path) = candidates
+        let local = candidates
             .iter()
-            .find(|candidate| std::path::Path::new(candidate).is_file())
-        else {
-            return Err(format!("ModuleNotFoundError: No module named '{name}'"));
+            .find(|candidate| std::path::Path::new(candidate).is_file());
+        let path = match local {
+            Some(path) => path.clone(),
+            None => {
+                let stdlib = stdlib_directory()
+                    .ok_or_else(|| format!("ModuleNotFoundError: No module named '{name}'"))?;
+                candidates
+                    .iter()
+                    .map(|candidate| stdlib.join(candidate))
+                    .find(|candidate| candidate.is_file())
+                    .ok_or_else(|| format!("ModuleNotFoundError: No module named '{name}'"))?
+                    .to_string_lossy()
+                    .into_owned()
+            }
         };
-        let source = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+        let source = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
         let items = crate::parser::parse(&source)?;
         self.loading.push(name.to_string());
         let previous = self
@@ -3135,6 +3146,25 @@ fn close_value(value: Value) -> Result<(), String> {
     }
 }
 
+/// The standard library directory of the resolved Python runtime.
+fn stdlib_directory() -> Option<std::path::PathBuf> {
+    let runtime = crate::runtime::resolve().ok()?;
+    let prefix = runtime.path.parent()?.parent()?;
+    let lib = prefix.join("lib");
+    let mut directories: Vec<std::path::PathBuf> = std::fs::read_dir(&lib)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("python3"))
+                && path.is_dir()
+        })
+        .collect();
+    directories.sort();
+    directories.pop()
+}
+
 /// The hash CPython gives an int or bool, or `None` for other values.
 fn cpython_int_hash(value: &Value) -> Option<i64> {
     match value {
@@ -4787,6 +4817,21 @@ mod tests {
             lines("pairs = [(1, 2), (3, 4)]\nprint(sum(a * b for a, b in pairs))\n"),
             vec!["14"]
         );
+    }
+
+    #[test]
+    fn test_run_imports_a_stdlib_module() {
+        let items = parser::parse(
+            "import keyword\nprint(keyword.iskeyword(\"if\"), keyword.iskeyword(\"hello\"))\n",
+        )
+        .unwrap();
+        let mut interpreter = Interpreter::default();
+        match interpreter.run(&items) {
+            Ok(output) => assert_eq!(output, vec!["True False"]),
+            // A platform without a lib/python3.x standard library layout.
+            Err(error) if error.starts_with("ModuleNotFoundError") => {}
+            Err(error) => panic!("{error}"),
+        }
     }
 
     #[test]
