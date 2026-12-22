@@ -87,6 +87,8 @@ pub struct Function {
     pub parameters: Vec<String>,
     /// Parameters annotated `str`, passed as pointers by the native ABI.
     pub string_parameters: Vec<String>,
+    /// Parameters annotated `list[...]`, passed as heap list pointers.
+    pub list_parameters: Vec<String>,
     pub body: Vec<Stmt>,
 }
 
@@ -139,10 +141,20 @@ struct Checker<'a> {
 
 impl Checker<'_> {
     fn function(&mut self, function: &Function) -> bool {
-        function
+        let mut added = Vec::new();
+        for parameter in &function.list_parameters {
+            if self.lists.insert(parameter.clone()) {
+                added.push(parameter.clone());
+            }
+        }
+        let needs = function
             .body
             .iter()
-            .any(|statement| self.statement(statement))
+            .any(|statement| self.statement(statement));
+        for parameter in added {
+            self.lists.remove(&parameter);
+        }
+        needs
     }
 
     fn statement(&mut self, statement: &Stmt) -> bool {
@@ -395,6 +407,7 @@ mod tests {
             name: "f".to_string(),
             parameters: Vec::new(),
             string_parameters: Vec::new(),
+            list_parameters: Vec::new(),
             body: vec![statement],
         };
         assert!(!needs_interpreter(&[Item::Function(function)]));

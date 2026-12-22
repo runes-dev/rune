@@ -12,6 +12,7 @@ enum CgValue {
     Str(String),
     StrPtr(String),
     IntList { ptr: String, len: usize },
+    ListPtr(String),
 }
 
 impl CgValue {
@@ -28,7 +29,7 @@ struct Generator {
     next: usize,
     str_globals: Vec<String>,
     signatures: HashMap<String, Vec<String>>,
-    string_signatures: HashMap<String, Vec<String>>,
+    pointer_signatures: HashMap<String, Vec<String>>,
     string_returns: std::collections::HashSet<String>,
 }
 
@@ -48,8 +49,10 @@ impl Generator {
         for function in &functions {
             self.signatures
                 .insert(function.name.clone(), function.parameters.clone());
-            self.string_signatures
-                .insert(function.name.clone(), function.string_parameters.clone());
+            let mut pointer_parameters = function.string_parameters.clone();
+            pointer_parameters.extend(function.list_parameters.clone());
+            self.pointer_signatures
+                .insert(function.name.clone(), pointer_parameters);
             if returns_string(function) {
                 self.string_returns.insert(function.name.clone());
             }
@@ -80,7 +83,9 @@ impl Generator {
             .parameters
             .iter()
             .map(|parameter| {
-                let kind = if function.string_parameters.contains(parameter) {
+                let kind = if function.string_parameters.contains(parameter)
+                    || function.list_parameters.contains(parameter)
+                {
                     "ptr"
                 } else {
                     "i64"
@@ -98,6 +103,8 @@ impl Generator {
             let value = format!("%{}", sanitize(parameter));
             let value = if function.string_parameters.contains(parameter) {
                 CgValue::StrPtr(value)
+            } else if function.list_parameters.contains(parameter) {
+                CgValue::ListPtr(value)
             } else {
                 CgValue::Int(value)
             };
@@ -286,7 +293,7 @@ impl Generator {
                         format.push_str("%s");
                         arguments.push(format!("ptr {pointer}"));
                     }
-                    CgValue::IntList { .. } => {
+                    CgValue::IntList { .. } | CgValue::ListPtr(_) => {
                         panic!("f-string of a list not supported in codegen")
                     }
                 },
@@ -381,7 +388,9 @@ impl Generator {
                             format.push_str("%s");
                             arguments.push(format!("ptr {pointer}"));
                         }
-                        CgValue::IntList { .. } => panic!("element of a list not supported"),
+                        CgValue::IntList { .. } | CgValue::ListPtr(_) => {
+                            panic!("element of a list not supported")
+                        }
                     }
                 }
                 Node::Element {
@@ -439,13 +448,16 @@ impl Generator {
                 } => {
                     let expression =
                         crate::parser::parse_expression(iterable).expect("template loop");
-                    let CgValue::IntList { ptr, len } = self.expression(lines, &expression, env)
-                    else {
-                        panic!("a native loop needs a list value");
+                    let base = match self.expression(lines, &expression, env) {
+                        CgValue::IntList { ptr, .. } => format!("%{ptr}"),
+                        CgValue::ListPtr(pointer) => pointer,
+                        _ => panic!("a native loop needs a list value"),
                     };
                     let length = self.temp("len");
                     lines.push(format!("%{length} = alloca i64"));
-                    lines.push(format!("store i64 {len}, ptr %{length}"));
+                    let limit_value = self.temp("limit_value");
+                    lines.push(format!("%{limit_value} = load i64, ptr {base}"));
+                    lines.push(format!("store i64 %{limit_value}, ptr %{length}"));
                     let index = self.temp("index");
                     lines.push(format!("%{index} = alloca i64"));
                     lines.push(format!("store i64 0, ptr %{index}"));
@@ -465,9 +477,11 @@ impl Generator {
                     lines.push(format!("%{more} = icmp slt i64 %{current}, %{limit}"));
                     lines.push(format!("br i1 %{more}, label %{loop_body}, label %{done}"));
                     lines.push(format!("{loop_body}:"));
+                    let offset = self.temp("offset");
+                    lines.push(format!("%{offset} = add i64 %{current}, 1"));
                     let element_ptr = self.temp("elem");
                     lines.push(format!(
-                        "%{element_ptr} = getelementptr inbounds [{len} x i64], ptr %{ptr}, i64 0, i64 %{current}"
+                        "%{element_ptr} = getelementptr inbounds i64, ptr {base}, i64 %{offset}"
                     ));
                     let value = self.temp("val");
                     lines.push(format!("%{value} = load i64, ptr %{element_ptr}"));
@@ -559,13 +573,20 @@ impl Generator {
 
     fn list(&mut self, lines: &mut Vec<String>, items: &[Expr], env: &Env) -> CgValue {
         let len = items.len();
+        let width = len + 1;
         let ptr = self.temp("list");
-        lines.push(format!("%{ptr} = alloca [{len} x i64]"));
+        lines.push(format!("%{ptr} = alloca [{width} x i64]"));
+        let header = self.temp("header");
+        lines.push(format!(
+            "%{header} = getelementptr inbounds [{width} x i64], ptr %{ptr}, i64 0, i64 0"
+        ));
+        lines.push(format!("store i64 {len}, ptr %{header}"));
         for (index, item) in items.iter().enumerate() {
             let value = self.expression(lines, item, env).as_int();
             let slot = self.temp("slot");
             lines.push(format!(
-                "%{slot} = getelementptr inbounds [{len} x i64], ptr %{ptr}, i64 0, i64 {index}"
+                "%{slot} = getelementptr inbounds [{width} x i64], ptr %{ptr}, i64 0, i64 {}",
+                index + 1
             ));
             lines.push(format!("store i64 {value}, ptr %{slot}"));
         }
@@ -635,7 +656,9 @@ impl Generator {
                         "%{temp} = call i32 (ptr, ...) @printf(ptr @rune_str_fmt, ptr {pointer})"
                     ));
                 }
-                CgValue::IntList { .. } => panic!("print of list not supported in codegen"),
+                CgValue::IntList { .. } | CgValue::ListPtr(_) => {
+                    panic!("print of list not supported in codegen")
+                }
             }
             return CgValue::Int("0".to_string());
         }
@@ -650,7 +673,9 @@ impl Generator {
             for index in 0..len {
                 let elem_ptr = self.temp("elem");
                 lines.push(format!(
-                    "%{elem_ptr} = getelementptr inbounds [{len} x i64], ptr %{ptr}, i64 0, i64 {index}"
+                    "%{elem_ptr} = getelementptr inbounds [{} x i64], ptr %{ptr}, i64 0, i64 {}",
+                    len + 1,
+                    index + 1
                 ));
                 let elem = self.temp("val");
                 lines.push(format!("%{elem} = load i64, ptr %{elem_ptr}"));
@@ -689,17 +714,17 @@ impl Generator {
         values: Vec<CgValue>,
     ) -> Vec<String> {
         let parameters = self.signatures.get(name).cloned().unwrap_or_default();
-        let string_parameters = self
-            .string_signatures
+        let pointer_parameters = self
+            .pointer_signatures
             .get(name)
             .cloned()
             .unwrap_or_default();
         let mut arguments = Vec::with_capacity(values.len());
         for (index, value) in values.into_iter().enumerate() {
-            let is_string = parameters
+            let is_pointer = parameters
                 .get(index)
-                .is_some_and(|parameter| string_parameters.contains(parameter));
-            if is_string {
+                .is_some_and(|parameter| pointer_parameters.contains(parameter));
+            if is_pointer {
                 let pointer = self.as_ptr(lines, value);
                 arguments.push(format!("ptr {pointer}"));
             } else {
@@ -721,12 +746,13 @@ impl Generator {
                 format!("%{pointer}")
             }
             CgValue::StrPtr(pointer) => pointer,
+            CgValue::IntList { ptr, .. } => format!("%{ptr}"),
+            CgValue::ListPtr(pointer) => pointer,
             CgValue::Int(value) => {
                 let pointer = self.temp("ptr");
                 lines.push(format!("%{pointer} = inttoptr i64 {value} to ptr"));
                 format!("%{pointer}")
             }
-            CgValue::IntList { .. } => panic!("cannot pass a list as a string"),
         }
     }
 
@@ -748,7 +774,7 @@ impl Generator {
                 lines.push(format!("%{integer} = ptrtoint ptr {pointer} to i64"));
                 format!("%{integer}")
             }
-            CgValue::IntList { .. } => panic!("cannot return a list"),
+            CgValue::IntList { .. } | CgValue::ListPtr(_) => panic!("cannot return a list"),
         }
     }
 

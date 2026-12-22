@@ -20,6 +20,13 @@ pub fn parse_expression(source: &str) -> Result<Expr, String> {
     Ok(value)
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Annotation {
+    Plain,
+    Str,
+    List,
+}
+
 struct Parser {
     tokens: Vec<Token>,
     templates: Vec<Vec<Node>>,
@@ -52,7 +59,7 @@ impl Parser {
         self.expect(&Token::Def)?;
         let name = self.take_name()?;
         self.expect(&Token::LParen)?;
-        let (parameters, string_parameters) = self.parameters()?;
+        let (parameters, string_parameters, list_parameters) = self.parameters()?;
         self.expect(&Token::RParen)?;
         if self.peek() == &Token::Arrow {
             self.advance();
@@ -64,23 +71,27 @@ impl Parser {
             name,
             parameters,
             string_parameters,
+            list_parameters,
             body,
         })
     }
 
-    fn parameters(&mut self) -> Result<(Vec<String>, Vec<String>), String> {
+    fn parameters(&mut self) -> Result<(Vec<String>, Vec<String>, Vec<String>), String> {
         let mut parameters = Vec::new();
         let mut string_parameters = Vec::new();
+        let mut list_parameters = Vec::new();
         while self.peek() != &Token::RParen {
             let name = self.take_name()?;
-            let mut is_string = false;
+            let mut annotation = Annotation::Plain;
             if self.peek() == &Token::Colon {
                 self.advance();
-                is_string = self.skip_annotation()?;
+                annotation = self.skip_annotation()?;
             }
             parameters.push(name.clone());
-            if is_string {
-                string_parameters.push(name);
+            match annotation {
+                Annotation::Str => string_parameters.push(name),
+                Annotation::List => list_parameters.push(name),
+                Annotation::Plain => {}
             }
             if self.peek() == &Token::Comma {
                 self.advance();
@@ -88,17 +99,19 @@ impl Parser {
                 break;
             }
         }
-        Ok((parameters, string_parameters))
+        Ok((parameters, string_parameters, list_parameters))
     }
 
     /// Skips one annotation, including subscripts such as `list[str]`.
-    /// Skips one annotation and reports whether it is `str`.
-    fn skip_annotation(&mut self) -> Result<bool, String> {
-        let mut is_string = matches!(self.peek(), Token::Name(name) if name == "str")
-            && self.tokens.get(self.position + 1) != Some(&Token::LBracket);
+    /// Skips one annotation and reports the type the ABI carries.
+    fn skip_annotation(&mut self) -> Result<Annotation, String> {
+        let mut annotation = match self.peek() {
+            Token::Name(name) if name == "str" => Annotation::Str,
+            Token::Name(name) if name == "list" => Annotation::List,
+            _ => Annotation::Plain,
+        };
         self.take_name()?;
         while self.peek() == &Token::LBracket {
-            is_string = false;
             self.advance();
             self.skip_annotation()?;
             while self.peek() == &Token::Comma {
@@ -107,7 +120,15 @@ impl Parser {
             }
             self.expect(&Token::RBracket)?;
         }
-        Ok(is_string)
+        if matches!(annotation, Annotation::List)
+            && !matches!(
+                self.tokens.get(self.position.wrapping_sub(1)),
+                Some(Token::RBracket)
+            )
+        {
+            annotation = Annotation::Plain;
+        }
+        Ok(annotation)
     }
 
     fn class(&mut self) -> Result<ast::Class, String> {
