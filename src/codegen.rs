@@ -9,6 +9,8 @@ pub fn emit_ir(items: &[Item]) -> String {
 #[derive(Clone, Debug)]
 enum CgValue {
     Int(String),
+    /// An i64 that holds 0 or 1 and prints as `False` or `True`.
+    Bool(String),
     Str(String),
     StrPtr(String),
     IntList {
@@ -33,6 +35,7 @@ impl CgValue {
     fn as_int(&self) -> String {
         match self {
             CgValue::Int(value) => value.clone(),
+            CgValue::Bool(value) => value.clone(),
             _ => panic!("expected int value in codegen"),
         }
     }
@@ -267,6 +270,23 @@ impl Generator {
                     env.insert(name.clone(), value);
                 }
                 Stmt::SetAttribute { .. } => panic!("attributes are not compiled"),
+                Stmt::Pass => {}
+                Stmt::Break
+                | Stmt::Continue
+                | Stmt::AugAssign { .. }
+                | Stmt::AugAssignTarget { .. }
+                | Stmt::AssignTargets { .. }
+                | Stmt::SetSubscript { .. }
+                | Stmt::Try { .. }
+                | Stmt::Assert { .. }
+                | Stmt::Del(_)
+                | Stmt::With { .. }
+                | Stmt::FunctionDef(_)
+                | Stmt::Global(_)
+                | Stmt::Nonlocal(_)
+                | Stmt::Import { .. }
+                | Stmt::FromImport { .. }
+                | Stmt::Raise(_) => panic!("this statement is not compiled"),
                 Stmt::If {
                     condition,
                     then_body,
@@ -284,9 +304,125 @@ impl Generator {
                     self.branch(lines, else_body, env, &else_label, &merge_label, exit);
                     lines.push(format!("{merge_label}:"));
                 }
+                Stmt::For {
+                    target,
+                    iterable,
+                    body,
+                    ..
+                } => {
+                    self.for_loop(lines, target, iterable, body, env, exit);
+                }
+                Stmt::While {
+                    condition, body, ..
+                } => {
+                    self.while_loop(lines, condition, body, env, exit);
+                }
             }
         }
         false
+    }
+
+    fn for_loop(
+        &mut self,
+        lines: &mut Vec<String>,
+        target: &str,
+        iterable: &Expr,
+        body: &[Stmt],
+        env: &mut Env,
+        exit: &str,
+    ) {
+        let iterable_val = self.expression(lines, iterable, env);
+        let (base_ptr, len) = match iterable_val {
+            CgValue::IntList { ptr, len, .. } => (format!("%{ptr}"), len),
+            CgValue::ListPtr(pointer) => {
+                let len_reg = self.temp("len");
+                lines.push(format!("%{len_reg} = load i64, ptr {pointer}"));
+                (pointer, 0) // len will be loaded dynamically
+            }
+            _ => panic!("for loop iterable must be a list"),
+        };
+
+        let index_reg = self.temp("idx");
+        lines.push(format!("%{index_reg} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{index_reg}"));
+
+        let check_label = self.block("for_check");
+        let body_label = self.block("for_body");
+        let done_label = self.block("for_done");
+
+        lines.push(format!("br label %{check_label}"));
+        lines.push(format!("{check_label}:"));
+
+        let current_idx = self.temp("cur_idx");
+        lines.push(format!("%{current_idx} = load i64, ptr %{index_reg}"));
+
+        let limit = if len > 0 {
+            len.to_string()
+        } else {
+            let limit_reg = self.temp("limit");
+            lines.push(format!("%{limit_reg} = load i64, ptr {base_ptr}"));
+            format!("%{limit_reg}")
+        };
+
+        let cond = self.temp("cond");
+        lines.push(format!("%{cond} = icmp slt i64 %{current_idx}, {limit}"));
+        lines.push(format!(
+            "br i1 %{cond}, label %{body_label}, label %{done_label}"
+        ));
+
+        lines.push(format!("{body_label}:"));
+
+        let elem_ptr = self.temp("elem_ptr");
+        let offset = self.temp("offset");
+        lines.push(format!("%{offset} = add i64 %{current_idx}, 1"));
+        lines.push(format!(
+            "%{elem_ptr} = getelementptr inbounds i64, ptr {base_ptr}, i64 %{offset}"
+        ));
+        let elem_val = self.temp("elem_val");
+        lines.push(format!("%{elem_val} = load i64, ptr %{elem_ptr}"));
+
+        env.insert(target.to_string(), CgValue::Int(format!("%{elem_val}")));
+
+        let terminated = self.statements(lines, body, env, exit);
+        if !terminated {
+            let next_idx = self.temp("next_idx");
+            lines.push(format!("%{next_idx} = add i64 %{current_idx}, 1"));
+            lines.push(format!("store i64 %{next_idx}, ptr %{index_reg}"));
+            lines.push(format!("br label %{check_label}"));
+        }
+
+        lines.push(format!("{done_label}:"));
+        env.remove(target);
+    }
+
+    fn while_loop(
+        &mut self,
+        lines: &mut Vec<String>,
+        condition: &Expr,
+        body: &[Stmt],
+        env: &mut Env,
+        exit: &str,
+    ) {
+        let check_label = self.block("while_check");
+        let body_label = self.block("while_body");
+        let done_label = self.block("while_done");
+
+        lines.push(format!("br label %{check_label}"));
+        lines.push(format!("{check_label}:"));
+
+        let cond_val = self.expression(lines, condition, env);
+        let test = self.truth_test(lines, cond_val);
+        lines.push(format!(
+            "br i1 %{test}, label %{body_label}, label %{done_label}"
+        ));
+
+        lines.push(format!("{body_label}:"));
+        let terminated = self.statements(lines, body, env, exit);
+        if !terminated {
+            lines.push(format!("br label %{check_label}"));
+        }
+
+        lines.push(format!("{done_label}:"));
     }
 
     fn branch(
@@ -307,11 +443,16 @@ impl Generator {
     fn expression(&mut self, lines: &mut Vec<String>, expr: &Expr, env: &Env) -> CgValue {
         match expr {
             Expr::Int(value) => CgValue::Int(value.to_string()),
+            Expr::Float(_) => panic!("floats are not compiled"),
             Expr::String(value) => CgValue::Str(self.string_global(value)),
-            Expr::Name(name) => env
-                .get(name)
-                .cloned()
-                .unwrap_or_else(|| panic!("unknown name in codegen: {name}")),
+            Expr::Name(name) => match env.get(name).cloned() {
+                Some(value) => value,
+                None => match name.as_str() {
+                    "True" => CgValue::Bool("1".to_string()),
+                    "False" => CgValue::Bool("0".to_string()),
+                    _ => panic!("unknown name in codegen: {name}"),
+                },
+            },
             Expr::List(items) => self.list(lines, items, env),
             Expr::Binary { op, left, right } => self.binary(lines, *op, left, right, env),
             Expr::Call { name, args } => self.call(lines, name, args, env),
@@ -331,6 +472,19 @@ impl Generator {
             Expr::MethodCall { object, name, args } => {
                 self.method_call(lines, object, name, args, env)
             }
+            Expr::And { .. }
+            | Expr::Or { .. }
+            | Expr::Not(_)
+            | Expr::Subscript { .. }
+            | Expr::Slice { .. }
+            | Expr::Tuple(_)
+            | Expr::Dict(_)
+            | Expr::Set(_)
+            | Expr::SetComp { .. }
+            | Expr::GenExpr { .. }
+            | Expr::ListComp { .. }
+            | Expr::DictComp { .. }
+            | Expr::Lambda { .. } => panic!("this expression is not compiled"),
         }
     }
 
@@ -380,28 +534,44 @@ impl Generator {
         for part in parts {
             match part {
                 FStringPart::Text(text) => format.push_str(&text.replace('%', "%%")),
-                FStringPart::Value(expr) => match self.expression(lines, expr, env) {
-                    CgValue::Str(global) => {
-                        format.push_str("%s");
-                        let pointer = self.temp("str");
-                        let len = self.string_len(&global);
-                        lines.push(format!(
+                FStringPart::Value {
+                    expression,
+                    conversion,
+                    spec,
+                } if conversion.is_none() && spec.is_none() => {
+                    match self.expression(lines, expression, env) {
+                        CgValue::Str(global) => {
+                            format.push_str("%s");
+                            let pointer = self.temp("str");
+                            let len = self.string_len(&global);
+                            lines.push(format!(
                             "%{pointer} = getelementptr inbounds [{len} x i8], ptr @{global}, i64 0, i64 0"
                         ));
-                        arguments.push(format!("ptr %{pointer}"));
+                            arguments.push(format!("ptr %{pointer}"));
+                        }
+                        CgValue::Int(value) => {
+                            format.push_str("%lld");
+                            arguments.push(format!("i64 {value}"));
+                        }
+                        CgValue::Bool(value) => {
+                            format.push_str("%s");
+                            let pointer = self.bool_text(lines, &value);
+                            arguments.push(format!("ptr {pointer}"));
+                        }
+                        CgValue::StrPtr(pointer) => {
+                            format.push_str("%s");
+                            arguments.push(format!("ptr {pointer}"));
+                        }
+                        CgValue::IntList { .. }
+                        | CgValue::ListPtr(_)
+                        | CgValue::Instance { .. } => {
+                            panic!("f-string of this value not supported in codegen")
+                        }
                     }
-                    CgValue::Int(value) => {
-                        format.push_str("%lld");
-                        arguments.push(format!("i64 {value}"));
-                    }
-                    CgValue::StrPtr(pointer) => {
-                        format.push_str("%s");
-                        arguments.push(format!("ptr {pointer}"));
-                    }
-                    CgValue::IntList { .. } | CgValue::ListPtr(_) | CgValue::Instance { .. } => {
-                        panic!("f-string of this value not supported in codegen")
-                    }
-                },
+                }
+                FStringPart::Value { .. } => {
+                    panic!("a converted or formatted f-string field is not compiled")
+                }
             }
         }
         self.format_buffer(lines, &format, arguments)
@@ -703,10 +873,41 @@ impl Generator {
         }
     }
 
+    /// Turns an i1 register into the 0 or 1 of a Python bool.
+    fn bool_value(&mut self, lines: &mut Vec<String>, test: &str) -> CgValue {
+        let value = self.temp("bool");
+        lines.push(format!("%{value} = zext i1 %{test} to i64"));
+        CgValue::Bool(format!("%{value}"))
+    }
+
+    /// The pointer to `True` or `False` for a bool register.
+    fn bool_text(&mut self, lines: &mut Vec<String>, value: &str) -> String {
+        let test = self.temp("booltest");
+        lines.push(format!("%{test} = icmp ne i64 {value}, 0"));
+        let when_true = self.string_pointer(lines, "True");
+        let when_false = self.string_pointer(lines, "False");
+        let chosen = self.temp("booltext");
+        lines.push(format!(
+            "%{chosen} = select i1 %{test}, ptr {when_true}, ptr {when_false}"
+        ));
+        chosen
+    }
+
+    /// The pointer to a literal string global.
+    fn string_pointer(&mut self, lines: &mut Vec<String>, value: &str) -> String {
+        let global = self.string_global(value);
+        let len = self.string_len(&global);
+        let pointer = self.temp("str");
+        lines.push(format!(
+            "%{pointer} = getelementptr inbounds [{len} x i8], ptr @{global}, i64 0, i64 0"
+        ));
+        pointer
+    }
+
     /// Tests a value the way Python tests it in a condition.
     fn truth_test(&mut self, lines: &mut Vec<String>, value: CgValue) -> String {
         match value {
-            CgValue::Int(value) => {
+            CgValue::Int(value) | CgValue::Bool(value) => {
                 let test = self.temp("test");
                 lines.push(format!("%{test} = icmp ne i64 {value}, 0"));
                 test
@@ -760,6 +961,11 @@ impl Generator {
             CgValue::Int(value) => {
                 format.push_str("%lld");
                 arguments.push(format!("i64 {value}"));
+            }
+            CgValue::Bool(value) => {
+                format.push_str("%s");
+                let pointer = self.bool_text(lines, &value);
+                arguments.push(format!("ptr {pointer}"));
             }
             CgValue::Str(global) => {
                 format.push_str("%s");
@@ -1004,11 +1210,40 @@ impl Generator {
         match op {
             BinaryOp::Add => lines.push(format!("%{temp} = add i64 {left}, {right}")),
             BinaryOp::Sub => lines.push(format!("%{temp} = sub i64 {left}, {right}")),
+            BinaryOp::Mul => lines.push(format!("%{temp} = mul i64 {left}, {right}")),
+            BinaryOp::Div => lines.push(format!("%{temp} = sdiv i64 {left}, {right}")),
+            BinaryOp::Mod => lines.push(format!("%{temp} = srem i64 {left}, {right}")),
             BinaryOp::Lt => {
                 lines.push(format!("%{temp} = icmp slt i64 {left}, {right}"));
-                let value = self.temp("bool");
-                lines.push(format!("%{value} = zext i1 %{temp} to i64"));
-                return CgValue::Int(format!("%{value}"));
+                return self.bool_value(lines, &temp);
+            }
+            BinaryOp::Gt => {
+                lines.push(format!("%{temp} = icmp sgt i64 {left}, {right}"));
+                return self.bool_value(lines, &temp);
+            }
+            BinaryOp::Le => {
+                lines.push(format!("%{temp} = icmp sle i64 {left}, {right}"));
+                return self.bool_value(lines, &temp);
+            }
+            BinaryOp::Ge => {
+                lines.push(format!("%{temp} = icmp sge i64 {left}, {right}"));
+                return self.bool_value(lines, &temp);
+            }
+            BinaryOp::Eq => {
+                lines.push(format!("%{temp} = icmp eq i64 {left}, {right}"));
+                return self.bool_value(lines, &temp);
+            }
+            BinaryOp::Ne => {
+                lines.push(format!("%{temp} = icmp ne i64 {left}, {right}"));
+                return self.bool_value(lines, &temp);
+            }
+            BinaryOp::FloorDiv | BinaryOp::In | BinaryOp::NotIn => {
+                // Routed to the interpreter by `needs_interpreter`.
+                panic!("this operator is not compiled");
+            }
+            BinaryOp::Pow => {
+                // Routed to the interpreter by `needs_interpreter`.
+                panic!("pow is not compiled");
             }
         }
         CgValue::Int(format!("%{temp}"))
@@ -1045,6 +1280,13 @@ impl Generator {
                     let temp = self.temp("call");
                     lines.push(format!(
                         "%{temp} = call i32 (ptr, ...) @printf(ptr @rune_fmt, i64 {int_value})"
+                    ));
+                }
+                CgValue::Bool(bool_value) => {
+                    let pointer = self.bool_text(lines, bool_value);
+                    let temp = self.temp("call");
+                    lines.push(format!(
+                        "%{temp} = call i32 (ptr, ...) @printf(ptr @rune_str_fmt, ptr {pointer})"
                     ));
                 }
                 CgValue::StrPtr(pointer) => {
@@ -1187,7 +1429,7 @@ impl Generator {
             CgValue::StrPtr(pointer) => pointer,
             CgValue::IntList { ptr, .. } => format!("%{ptr}"),
             CgValue::ListPtr(pointer) => pointer,
-            CgValue::Int(value) => {
+            CgValue::Int(value) | CgValue::Bool(value) => {
                 let pointer = self.temp("ptr");
                 lines.push(format!("%{pointer} = inttoptr i64 {value} to ptr"));
                 format!("%{pointer}")
@@ -1198,7 +1440,7 @@ impl Generator {
 
     fn as_i64(&mut self, lines: &mut Vec<String>, value: CgValue) -> String {
         match value {
-            CgValue::Int(value) => value,
+            CgValue::Int(value) | CgValue::Bool(value) => value,
             CgValue::Str(global) => {
                 let len = self.string_len(&global);
                 let pointer = self.temp("str");
@@ -1333,6 +1575,10 @@ fn synthetic_method(class: &Class, method: &Function) -> Function {
     Function {
         name: format!("{}_{}", class.name, method.name),
         parameters: method.parameters.clone(),
+        defaults: method.defaults.clone(),
+        keyword_only: method.keyword_only.clone(),
+        vararg: method.vararg.clone(),
+        kwarg: method.kwarg.clone(),
         string_parameters: method.string_parameters.clone(),
         list_parameters: method.list_parameters.clone(),
         instance_parameters,

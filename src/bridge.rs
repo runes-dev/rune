@@ -586,6 +586,50 @@ mod tests {
     }
 
     #[test]
+    fn test_run_source_def_main_preserves_script_replaced_main_module() {
+        let workspace = Workspace::new("def-main-module-replacement");
+        let path = workspace.write(
+            "main.py",
+            "import sys\n\nreplacement = type(sys.modules[__name__])(\"replacement\")\n\ndef main():\n    pass\n\nsys.modules[__name__] = replacement\n",
+        );
+        let bridge = bridge();
+        let original_main = Python::attach(|py| {
+            let sys = py.import("sys").unwrap();
+            let modules = sys
+                .getattr("modules")
+                .unwrap()
+                .cast_into::<PyDict>()
+                .unwrap();
+            modules
+                .get_item("__main__")
+                .unwrap()
+                .unwrap()
+                .clone()
+                .unbind()
+        });
+        bridge.run_source(&path, &[]).unwrap();
+        let replacement_name = Python::attach(|py| {
+            let sys = py.import("sys").unwrap();
+            let modules = sys
+                .getattr("modules")
+                .unwrap()
+                .cast_into::<PyDict>()
+                .unwrap();
+            let current = modules.get_item("__main__").unwrap().unwrap();
+            let name = current
+                .getattr("__name__")
+                .unwrap()
+                .extract::<String>()
+                .unwrap();
+            modules
+                .set_item("__main__", original_main.bind(py))
+                .unwrap();
+            name
+        });
+        assert_eq!(replacement_name, "replacement");
+    }
+
+    #[test]
     fn test_run_source_def_main_is_called_without_duplicate() {
         let workspace = Workspace::new("def-main");
         let path = workspace.write(
@@ -593,6 +637,28 @@ mod tests {
             "import sys\n\ndef main():\n    print(sys.argv[1])\n",
         );
         let (code, stdout, stderr) = run(&bridge(), &path, &["hello"]);
+        assert_eq!((code, stdout.as_str(), stderr.as_str()), (0, "hello\n", ""));
+    }
+
+    #[test]
+    fn test_run_source_def_main_with_leading_future_import() {
+        let workspace = Workspace::new("def-main-leading-future");
+        let path = workspace.write(
+            "main.py",
+            "from __future__ import annotations\n\ndef main():\n    print(\"hello\")\n",
+        );
+        let (code, stdout, stderr) = run(&bridge(), &path, &[]);
+        assert_eq!((code, stdout.as_str(), stderr.as_str()), (0, "hello\n", ""));
+    }
+
+    #[test]
+    fn test_run_source_def_main_with_multiline_return_annotation() {
+        let workspace = Workspace::new("def-main-multiline-return");
+        let path = workspace.write(
+            "main.py",
+            "def main() -> (\n    None\n):\n    print(\"hello\")\n",
+        );
+        let (code, stdout, stderr) = run(&bridge(), &path, &[]);
         assert_eq!((code, stdout.as_str(), stderr.as_str()), (0, "hello\n", ""));
     }
 

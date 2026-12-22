@@ -855,6 +855,224 @@ fn parity_long_rendered_element() {
 }
 
 #[test]
+fn parity_for_and_while_loops() {
+    let source = write_local_workload(
+        "loops",
+        concat!(
+            "total = 0\n",
+            "for value in [1, 2, 3]:\n",
+            "    total = total + value\n",
+            "print(total)\n",
+            "for index in range(3):\n",
+            "    print(index)\n",
+            "n = 3\n",
+            "while n:\n",
+            "    print(n)\n",
+            "    n = n - 1\n",
+        ),
+    );
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn parity_arithmetic_operators() {
+    let source = write_local_workload(
+        "arithmetic",
+        concat!(
+            "print(10 / 3)\n",
+            "print(10 // 3)\n",
+            "print(-7 // 2)\n",
+            "print(-7 % 3)\n",
+            "print(7 % -3)\n",
+            "print(2 ** 10)\n",
+            "print(2 ** -1)\n",
+            "print(2 ** 3 ** 2)\n",
+            "print(-2 ** 2)\n",
+            "print(1.5 + 2)\n",
+            "print(3.0 * 2)\n",
+            "print(5.0)\n",
+            "print(1e16)\n",
+        ),
+    );
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn parity_comparisons_and_booleans() {
+    let source = write_local_workload(
+        "comparisons",
+        concat!(
+            "print(1 < 2)\n",
+            "print(2 <= 2)\n",
+            "print(3 > 2)\n",
+            "print(3 >= 4)\n",
+            "print(1 == 1)\n",
+            "print(1 != 1)\n",
+            "print(\"a\" < \"b\")\n",
+            "print(1 == 1.0)\n",
+            "print(\"a\" == \"a\")\n",
+        ),
+    );
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn parity_builtins() {
+    let source = write_local_workload(
+        "builtins",
+        concat!(
+            "print(len(\"abc\"))\n",
+            "print(len([1, 2]))\n",
+            "print(len(range(5)))\n",
+            "print(str(12))\n",
+            "print(int(\"7\"))\n",
+            "print(float(2))\n",
+            "print(bool(0))\n",
+            "print(abs(-3))\n",
+            "print(min(3, 1, 2))\n",
+            "print(max([4, 9, 2]))\n",
+            "print(sum(range(4)))\n",
+            "print(sum([1, 2], 10))\n",
+            "print(range(3))\n",
+            "print(range(1, 7, 2))\n",
+        ),
+    );
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn parity_control_flow() {
+    let source = write_local_workload(
+        "control-flow",
+        concat!(
+            "def classify(n):\n",
+            "    if n < 0:\n",
+            "        return \"negative\"\n",
+            "    elif n == 0:\n",
+            "        return \"zero\"\n",
+            "    else:\n",
+            "        return \"positive\"\n",
+            "for n in [-1, 0, 1]:\n",
+            "    print(classify(n))\n",
+            "total = 0\n",
+            "for v in [1, 2, 3, 4, 5]:\n",
+            "    if v % 2 == 0:\n",
+            "        continue\n",
+            "    if v > 4:\n",
+            "        break\n",
+            "    total += v\n",
+            "print(total)\n",
+            "x = 0\n",
+            "while True:\n",
+            "    x += 1\n",
+            "    if x > 2:\n",
+            "        break\n",
+            "print(x)\n",
+            "print(1 and 2)\n",
+            "print(0 or \"x\")\n",
+            "print(not 1)\n",
+            "items = [10, 20, 30]\n",
+            "print(items[0], items[-1])\n",
+            "print(\"abc\"[1])\n",
+        ),
+    );
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn parity_data_structures() {
+    let source = write_local_workload(
+        "data-structures",
+        concat!(
+            "point = (2, 3)\n",
+            "print(point, point[0], point[-1])\n",
+            "user = {\"name\": \"Ada\", \"age\": 36}\n",
+            "user[\"age\"] = 37\n",
+            "user[\"city\"] = \"Paris\"\n",
+            "print(user)\n",
+            "print(len(user))\n",
+            "for key in user:\n",
+            "    print(key)\n",
+            "a, b = 1, 2\n",
+            "a, b = b, a\n",
+            "print(a, b)\n",
+            "x = y = 10\n",
+            "print(x, y)\n",
+            "print(30 in [10, 20, 30])\n",
+            "print(5 not in [10])\n",
+            "print(\"ad\" in \"Ada\")\n",
+            "print(2 in range(5))\n",
+            "print(1 < 2 < 3)\n",
+            "print([1, \"a\", 2.5, True, None, (1, 2), {\"k\": \"v\"}])\n",
+            "print((\"it's\", 'say \"hi\"'))\n",
+            "items = [10, 20, 30]\n",
+            "items[1] = 9\n",
+            "print(items)\n",
+        ),
+    );
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn parity_class_inheritance() {
+    let source = write_local_workload(
+        "inheritance",
+        concat!(
+            "class Animal:\n",
+            "    def __init__(self, name):\n",
+            "        self.name = name\n",
+            "    def speak(self):\n",
+            "        return f\"{self.name} makes a sound\"\n",
+            "    def describe(self):\n",
+            "        return f\"{self.name} says: {self.speak()}\"\n",
+            "class Dog(Animal):\n",
+            "    def __init__(self, name, breed):\n",
+            "        Animal.__init__(self, name)\n",
+            "        self.breed = breed\n",
+            "    def speak(self):\n",
+            "        return f\"{self.name} barks\"\n",
+            "class Puppy(Dog):\n",
+            "    def speak(self):\n",
+            "        return f\"{self.name} yips\"\n",
+            "dog = Dog(\"Rex\", \"lab\")\n",
+            "print(dog.name, dog.breed)\n",
+            "print(dog.speak())\n",
+            "print(dog.describe())\n",
+            "print(Puppy(\"Bit\", \"pug\").describe())\n",
+            "print(isinstance(dog, Dog), isinstance(dog, Animal))\n",
+        ),
+    );
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn parity_stdlib_import() {
+    let source = write_local_workload(
+        "stdlib-import",
+        "import keyword\nprint(keyword.iskeyword(\"if\"), keyword.iskeyword(\"hello\"))\nfrom keyword import issoftkeyword\nprint(issoftkeyword(\"match\"))\n",
+    );
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn parity_print_options() {
+    let source = write_local_workload(
+        "print-options",
+        "print(1, 2, 3, sep=\"-\")\nprint(\"a\", end=\"\")\nprint(\"b\")\nprint()\n",
+    );
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn parity_large_loop_rendering() {
     let items = (0..6000)
         .map(|number| number.to_string())
