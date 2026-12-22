@@ -1663,6 +1663,11 @@ impl Interpreter {
                     },
                 }
             }
+            Expr::Named { target, value } => {
+                let value = self.eval(value, local)?;
+                local.insert(target.clone(), value.clone());
+                Ok(value)
+            }
             Expr::Conditional {
                 condition,
                 then_value,
@@ -5442,6 +5447,22 @@ mod tests {
         assert_eq!(
             lines("x = 0\ndef increment():\n    global x\n    x = x + 1\nincrement()\nincrement()\nprint(x)\n"),
             vec!["2"]
+        );
+    }
+
+    #[test]
+    fn test_run_formats_a_debug_fstring_field() {
+        assert_eq!(
+            lines("x = 5\nprint(f\"{x=}\")\nprint(f\"{x = }\")\nprint(f\"{x=:03d}\")\nprint(f\"{x=!s}\")\nname = \"Ada\"\nprint(f\"{name=}\")\nprint(f\"{x + 1=}\")\n"),
+            vec!["x=5", "x = 5", "x=005", "x=5", "name='Ada'", "x + 1=6"]
+        );
+    }
+
+    #[test]
+    fn test_run_binds_with_a_walrus() {
+        assert_eq!(
+            lines("if (n := 10) > 5:\n    print(n)\nvalues = [1, 2, 3]\nprint((total := sum(values)))\nprint(total)\n"),
+            vec!["10", "6", "6"]
         );
     }
 

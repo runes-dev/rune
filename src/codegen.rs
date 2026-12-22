@@ -479,6 +479,7 @@ impl Generator {
             | Expr::Slice { .. }
             | Expr::Tuple(_)
             | Expr::Dict(_)
+            | Expr::Named { .. }
             | Expr::Set(_)
             | Expr::SetComp { .. }
             | Expr::GenExpr { .. }

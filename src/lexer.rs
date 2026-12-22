@@ -59,6 +59,7 @@ pub enum Token {
     EqEq,
     Ne,
     Eq,
+    ColonEq,
     LParen,
     RParen,
     LBracket,
@@ -223,7 +224,14 @@ impl Lexer {
                 '{' => self.tokens.push(Token::LBrace),
                 '}' => self.tokens.push(Token::RBrace),
                 ',' => self.tokens.push(Token::Comma),
-                ':' => self.tokens.push(Token::Colon),
+                ':' => {
+                    if chars.peek().is_some_and(|(_, c)| *c == '=') {
+                        chars.next();
+                        self.tokens.push(Token::ColonEq);
+                    } else {
+                        self.tokens.push(Token::Colon);
+                    }
+                }
                 '.' => self.tokens.push(Token::Dot),
                 '"' | '\'' => self.push_string(ch, &mut chars, number, index)?,
                 c if c.is_ascii_digit() => self.push_int(c, &mut chars),
@@ -339,7 +347,8 @@ impl Lexer {
                 '}' => {
                     depth -= 1;
                     if depth == 0 {
-                        return Ok(source.trim().to_string());
+                        // Keep the source text as written: `f"{x = }"` reuses it.
+                        return Ok(source);
                     }
                     source.push(ch);
                 }
@@ -629,6 +638,13 @@ mod tests {
         let tokens = tokenize("print(\"# not a comment\") # real\n").unwrap();
         assert_eq!(tokens[2], Token::String("# not a comment".to_string()));
         assert_eq!(tokens.last(), Some(&Token::Eof));
+    }
+
+    #[test]
+    fn test_tokenize_reads_the_walrus_operator() {
+        let tokens = tokenize("if (n := 10):\n    pass\n").unwrap();
+        assert!(tokens.contains(&Token::ColonEq));
+        assert!(!tokens.contains(&Token::Eq));
     }
 
     #[test]

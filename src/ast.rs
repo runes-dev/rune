@@ -114,6 +114,11 @@ pub enum Expr {
         name: String,
         args: Vec<Argument>,
     },
+    /// `(target := value)`, which also binds the name.
+    Named {
+        target: String,
+        value: Box<Expr>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -659,6 +664,7 @@ impl Checker<'_> {
             | Expr::Slice { .. }
             | Expr::Tuple(_)
             | Expr::Dict(_)
+            | Expr::Named { .. }
             | Expr::Set(_)
             | Expr::SetComp { .. }
             | Expr::GenExpr { .. }
