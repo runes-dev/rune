@@ -248,6 +248,8 @@ pub struct Class {
     pub name: String,
     /// Base classes, written as `class Child(Base, Mixin):`.
     pub bases: Vec<String>,
+    /// Class level assignments such as `count = 0`.
+    pub attributes: Vec<(String, Expr)>,
     pub methods: Vec<Function>,
 }
 
@@ -355,8 +357,9 @@ impl Checker<'_> {
 
     /// A class is native when its methods are native with `self` bound.
     fn class(&mut self, class: &Class) -> bool {
-        // Inherited methods are resolved only by the interpreter.
-        if !class.bases.is_empty() {
+        // Inherited methods and class attributes are resolved only by
+        // the interpreter.
+        if !class.bases.is_empty() || !class.attributes.is_empty() {
             return true;
         }
         self.classes.insert(class.name.clone(), class.clone());
@@ -1027,6 +1030,7 @@ mod tests {
         let class = Class {
             name: "User".to_string(),
             bases: Vec::new(),
+            attributes: Vec::new(),
             methods: Vec::new(),
         };
         assert!(!needs_interpreter(&[Item::Class(class)]));
@@ -1048,6 +1052,7 @@ mod tests {
         let class = Class {
             name: "User".to_string(),
             bases: Vec::new(),
+            attributes: Vec::new(),
             methods: vec![method],
         };
         assert!(needs_interpreter(&[Item::Class(class)]));

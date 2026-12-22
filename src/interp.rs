@@ -665,6 +665,8 @@ pub struct Interpreter {
     defaults: HashMap<String, Vec<Option<Value>>>,
     /// Default parameter values of methods, by class and method name.
     method_defaults: HashMap<(String, String), Vec<Option<Value>>>,
+    /// Class level attributes, evaluated when the class statement runs.
+    class_attributes: HashMap<String, Vec<(String, Value)>>,
     output: Vec<String>,
     pending: String,
     /// The class and instance of every method being executed, for
@@ -684,6 +686,11 @@ impl Interpreter {
                         .insert(function.name.clone(), function.clone());
                 }
                 Item::Class(class) => {
+                    let mut evaluated = Vec::new();
+                    for (name, expression) in &class.attributes {
+                        evaluated.push((name.clone(), self.eval(expression, &mut scope)?));
+                    }
+                    self.class_attributes.insert(class.name.clone(), evaluated);
                     for method in &class.methods {
                         let defaults = self.evaluate_defaults(&method.defaults, &mut scope)?;
                         self.method_defaults
@@ -784,6 +791,14 @@ impl Interpreter {
                 match local.get_mut(object) {
                     Some(Value::Instance(instance)) => {
                         instance.fields.insert(name.clone(), value);
+                        Ok(Flow::Normal)
+                    }
+                    _ if self.classes.contains_key(object) => {
+                        let attributes = self.class_attributes.entry(object.clone()).or_default();
+                        match attributes.iter_mut().find(|(key, _)| key == name) {
+                            Some(entry) => entry.1 = value,
+                            None => attributes.push((name.clone(), value)),
+                        }
                         Ok(Flow::Normal)
                     }
                     _ => Err(format!("cannot set {object}.{name}: not an instance")),
@@ -951,6 +966,21 @@ impl Interpreter {
             }
         }
         Ok(Flow::Normal)
+    }
+
+    /// A class level attribute of a class or one of its bases.
+    fn class_attribute(&self, class: &str, name: &str) -> Option<Value> {
+        if let Some(attributes) = self.class_attributes.get(class) {
+            if let Some((_, value)) = attributes.iter().find(|(key, _)| key == name) {
+                return Some(value.clone());
+            }
+        }
+        self.classes.get(class).and_then(|declared| {
+            declared
+                .bases
+                .iter()
+                .find_map(|base| self.class_attribute(base, name))
+        })
     }
 
     /// Whether a class is, or inherits from, another class.
@@ -1280,7 +1310,11 @@ impl Interpreter {
                         .fields
                         .get(name)
                         .cloned()
+                        .or_else(|| self.class_attribute(&instance.class, name))
                         .ok_or_else(|| format!("{}.{name} is not a field", instance.class)),
+                    Value::Class(class) => self
+                        .class_attribute(&class, name)
+                        .ok_or_else(|| format!("{class} has no attribute {name}")),
                     other => Err(format!(
                         "cannot read attribute {name} of {}",
                         other.display()
@@ -4344,6 +4378,22 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&directory);
         assert_eq!(result, vec!["missing"]);
+    }
+
+    #[test]
+    fn test_run_reads_class_attributes() {
+        assert_eq!(
+            lines("class Counter:\n    count = 0\n    label = \"counter\"\n\nprint(Counter.count, Counter.label)\nvalue = Counter()\nprint(value.count, value.label)\nvalue.count = 5\nprint(value.count, Counter.count)\nCounter.count = 7\nprint(Counter.count)\n"),
+            vec!["0 counter", "0 counter", "5 0", "7"]
+        );
+    }
+
+    #[test]
+    fn test_run_inherits_class_attributes() {
+        assert_eq!(
+            lines("class A:\n    kind = \"a\"\nclass B(A):\n    pass\nprint(B.kind, B().kind)\n"),
+            vec!["a a"]
+        );
     }
 
     #[test]

@@ -270,6 +270,7 @@ impl Parser {
         }
         self.header()?;
         let mut methods = Vec::new();
+        let mut attributes = Vec::new();
         loop {
             self.skip_newlines();
             if self.peek() == &Token::Dedent || self.peek() == &Token::Eof {
@@ -280,6 +281,14 @@ impl Parser {
                 self.end_statement()?;
                 continue;
             }
+            if self.peek() != &Token::Def {
+                let name = self.take_name()?;
+                self.expect(&Token::Eq)?;
+                let value = self.expression()?;
+                self.end_statement()?;
+                attributes.push((name, value));
+                continue;
+            }
             methods.push(self.function()?);
         }
         if self.peek() == &Token::Dedent {
@@ -288,6 +297,7 @@ impl Parser {
         Ok(ast::Class {
             name,
             bases,
+            attributes,
             methods,
         })
     }
