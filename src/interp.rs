@@ -3787,6 +3787,30 @@ fn field_attribute(value: &Value, name: &str) -> Result<Value, String> {
                 instance.class
             )
         }),
+        // Numbers answer the attributes of the numeric tower.
+        Value::Int(number) => match name {
+            "real" | "numerator" => Ok(Value::Int(*number)),
+            "imag" => Ok(Value::Int(0)),
+            "denominator" => Ok(Value::Int(1)),
+            _ => Err(format!(
+                "AttributeError: 'int' object has no attribute '{name}'"
+            )),
+        },
+        Value::Bool(flag) => match name {
+            "real" | "numerator" => Ok(Value::Int(i64::from(*flag))),
+            "imag" => Ok(Value::Int(0)),
+            "denominator" => Ok(Value::Int(1)),
+            _ => Err(format!(
+                "AttributeError: 'bool' object has no attribute '{name}'"
+            )),
+        },
+        Value::Float(number) => match name {
+            "real" => Ok(Value::Float(*number)),
+            "imag" => Ok(Value::Float(0.0)),
+            _ => Err(format!(
+                "AttributeError: 'float' object has no attribute '{name}'"
+            )),
+        },
         other => Err(format!(
             "AttributeError: '{}' object has no attribute '{name}'",
             other.type_name()
@@ -5024,6 +5048,14 @@ mod tests {
         assert_eq!(
             lines("value = 3.14159\nwidth = 8\nprecision = 2\nprint(f\"{value:{width}.{precision}f}|\")\nprint(\"{:{}}\".format(5, 8))\nprint(\"{value:{width}}\".format(value=7, width=3))\n"),
             vec!["    3.14|", "       5", "  7"]
+        );
+    }
+
+    #[test]
+    fn test_run_reads_numeric_attributes_in_format_fields() {
+        assert_eq!(
+            lines("print(\"{0.real}\".format(5))\nprint(\"{0.imag}\".format(2.5))\nprint(\"{0.numerator}/{0.denominator}\".format(3))\nprint(\"{0.real}\".format(True))\n"),
+            vec!["5", "0.0", "3/1", "1"]
         );
     }
 
