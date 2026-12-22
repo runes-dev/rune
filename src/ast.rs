@@ -146,10 +146,12 @@ pub enum Stmt {
         target: String,
         iterable: Expr,
         body: Vec<Stmt>,
+        else_body: Vec<Stmt>,
     },
     While {
         condition: Expr,
         body: Vec<Stmt>,
+        else_body: Vec<Stmt>,
     },
     Break,
     Continue,
@@ -525,7 +527,11 @@ impl Checker<'_> {
                 target,
                 iterable,
                 body,
+                else_body,
             } => {
+                if !else_body.is_empty() {
+                    return true;
+                }
                 let iterable_ok = match iterable {
                     Expr::List(items) => {
                         let mut ok = true;
@@ -569,8 +575,14 @@ impl Checker<'_> {
                 }
                 needs
             }
-            Stmt::While { condition, body } => {
-                self.expression(condition) || body.iter().any(|stmt| self.statement(stmt))
+            Stmt::While {
+                condition,
+                body,
+                else_body,
+            } => {
+                !else_body.is_empty()
+                    || self.expression(condition)
+                    || body.iter().any(|stmt| self.statement(stmt))
             }
             // Loop control, augmented assignment and multi-target
             // assignment stay in the interpreter.

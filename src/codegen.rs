@@ -308,10 +308,13 @@ impl Generator {
                     target,
                     iterable,
                     body,
+                    ..
                 } => {
                     self.for_loop(lines, target, iterable, body, env, exit);
                 }
-                Stmt::While { condition, body } => {
+                Stmt::While {
+                    condition, body, ..
+                } => {
                     self.while_loop(lines, condition, body, env, exit);
                 }
             }

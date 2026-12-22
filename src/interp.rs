@@ -1005,25 +1005,44 @@ impl Interpreter {
                 target,
                 iterable,
                 body,
+                else_body,
             } => {
                 let items = self.eval(iterable, local)?.items()?;
+                let mut broke = false;
                 for item in items {
                     bind(local, target, item)?;
                     match self.exec_block(body, local)? {
                         Flow::Normal | Flow::Continue => {}
-                        Flow::Break => break,
+                        Flow::Break => {
+                            broke = true;
+                            break;
+                        }
                         flow @ Flow::Return(_) => return Ok(flow),
                     }
                 }
+                if !broke && !else_body.is_empty() {
+                    return self.exec_block(else_body, local);
+                }
                 Ok(Flow::Normal)
             }
-            Stmt::While { condition, body } => {
+            Stmt::While {
+                condition,
+                body,
+                else_body,
+            } => {
+                let mut broke = false;
                 while self.eval(condition, local)?.truthy() {
                     match self.exec_block(body, local)? {
                         Flow::Normal | Flow::Continue => {}
-                        Flow::Break => break,
+                        Flow::Break => {
+                            broke = true;
+                            break;
+                        }
                         flow @ Flow::Return(_) => return Ok(flow),
                     }
+                }
+                if !broke && !else_body.is_empty() {
+                    return self.exec_block(else_body, local);
                 }
                 Ok(Flow::Normal)
             }
@@ -4795,6 +4814,34 @@ mod tests {
         let items = parser::parse("break\n").unwrap();
         let mut interpreter = Interpreter::default();
         assert!(interpreter.run(&items).is_err());
+    }
+
+    #[test]
+    fn test_run_runs_a_loop_else_without_break() {
+        assert_eq!(
+            lines("for value in [1, 2]:\n    print(value)\nelse:\n    print(\"done\")\n"),
+            vec!["1", "2", "done"]
+        );
+    }
+
+    #[test]
+    fn test_run_skips_a_loop_else_after_break() {
+        assert_eq!(
+            lines("for value in [1, 2, 3]:\n    if value == 2:\n        break\n    print(value)\nelse:\n    print(\"done\")\n"),
+            vec!["1"]
+        );
+    }
+
+    #[test]
+    fn test_run_runs_a_while_else() {
+        assert_eq!(
+            lines("n = 0\nwhile n < 2:\n    n += 1\nelse:\n    print(\"end\", n)\n"),
+            vec!["end 2"]
+        );
+        assert_eq!(
+            lines("n = 0\nwhile n < 2:\n    n += 1\n    if n == 1:\n        break\nelse:\n    print(\"end\")\nprint(n)\n"),
+            vec!["1"]
+        );
     }
 
     #[test]

@@ -596,11 +596,23 @@ impl Parser {
         let iterable = self.expression()?;
         self.header()?;
         let body = self.body()?;
+        let else_body = self.loop_else()?;
         Ok(Stmt::For {
             target,
             iterable,
             body,
+            else_body,
         })
+    }
+
+    /// The optional `else` clause after a loop body.
+    fn loop_else(&mut self) -> Result<Vec<Stmt>, String> {
+        if self.peek() != &Token::Else {
+            return Ok(Vec::new());
+        }
+        self.advance();
+        self.header()?;
+        self.body()
     }
 
     fn while_loop(&mut self) -> Result<Stmt, String> {
@@ -608,7 +620,12 @@ impl Parser {
         let condition = self.expression()?;
         self.header()?;
         let body = self.body()?;
-        Ok(Stmt::While { condition, body })
+        let else_body = self.loop_else()?;
+        Ok(Stmt::While {
+            condition,
+            body,
+            else_body,
+        })
     }
 
     fn conditional(&mut self) -> Result<Stmt, String> {
@@ -1436,6 +1453,7 @@ mod tests {
             target,
             iterable,
             body,
+            ..
         }) = &items[0]
         else {
             panic!("expected a for loop");
@@ -1448,7 +1466,10 @@ mod tests {
     #[test]
     fn test_parse_reads_a_while_loop() {
         let items = parse("while n:\n    n = n - 1\n").unwrap();
-        let Item::Stmt(Stmt::While { condition, body }) = &items[0] else {
+        let Item::Stmt(Stmt::While {
+            condition, body, ..
+        }) = &items[0]
+        else {
             panic!("expected a while loop");
         };
         assert_eq!(condition, &ast::name("n"));
