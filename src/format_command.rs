@@ -59,7 +59,12 @@ fn format_template(formatter: &str, path: &Path, check: bool) -> Result<(), Stri
         .map_err(|error| format!("rune format: {}: {error}", path.display()))?;
     let extracted = crate::template::extract(&source);
     let formatted = format_source(formatter, &extracted.source)?;
-    let result = restore(&formatted, &extracted.raw)?;
+    let templates: Vec<String> = extracted
+        .raw
+        .iter()
+        .map(|raw| crate::template::tidy(raw))
+        .collect();
+    let result = restore(&formatted, &templates)?;
     if check {
         if result != source {
             return Err(format!("would reformat {}", path.display()));

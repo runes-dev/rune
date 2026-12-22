@@ -106,7 +106,7 @@ fn test_format_keeps_templates_while_formatting_python() {
     let directory = project("template");
     std::fs::write(
         directory.join("main.py"),
-        "def Greeting(label: str):\n    return <p>{label}</p>\nx=1\n",
+        "def Greeting(label: str):\n    return <p>\n        {label}   \n    </p>\nx=1\n",
     )
     .unwrap();
     let formatter = stub(
@@ -118,7 +118,7 @@ fn test_format_keeps_templates_while_formatting_python() {
     let output = run(&directory, &formatter, &["format", "main.py"]);
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     let text = std::fs::read_to_string(directory.join("main.py")).unwrap();
-    assert!(text.contains("return <p>{label}</p>"));
+    assert!(text.contains("        {label}\n"));
     assert!(text.contains("x = 1"));
 }
 

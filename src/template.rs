@@ -601,6 +601,18 @@ fn node(name: String, attributes: Vec<Attribute>, children: Vec<Node>, position:
     }
 }
 
+/// Trims trailing whitespace from every line of a template.
+///
+/// The element parser keeps the source as written, so this is the only
+/// normalization `rune format` applies to a template.
+pub fn tidy(source: &str) -> String {
+    source
+        .lines()
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn normalize_text(raw: &str) -> String {
     if !raw.contains('\n') {
         return raw.to_string();
@@ -777,6 +789,16 @@ mod tests {
             extracted.source
         );
         extracted.templates.into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn test_tidy_trims_trailing_whitespace() {
+        assert_eq!(tidy("<p>hi</p>  \n  <b>x</b>\t"), "<p>hi</p>\n  <b>x</b>");
+    }
+
+    #[test]
+    fn test_tidy_keeps_text_and_indentation() {
+        assert_eq!(tidy("<p>\n  Hello\n</p>"), "<p>\n  Hello\n</p>");
     }
 
     #[test]
