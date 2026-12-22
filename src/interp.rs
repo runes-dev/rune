@@ -176,6 +176,7 @@ impl Interpreter {
                 }
                 Ok(Value::Str(value))
             }
+            Expr::MethodCall { object, name, args } => self.method_call(object, name, args, local),
             Expr::Attribute { value, name } => {
                 let value = self.eval(value, local)?;
                 match value {
@@ -365,6 +366,54 @@ impl Interpreter {
             });
         }
         Ok(evaluated)
+    }
+
+    fn method_call(
+        &mut self,
+        object: &Expr,
+        name: &str,
+        args: &[crate::ast::Argument],
+        local: &HashMap<String, Value>,
+    ) -> Result<Value, String> {
+        let Value::Instance(instance) = self.eval(object, local)? else {
+            return Err(format!("{name} is not a method of a value"));
+        };
+        let class = self
+            .classes
+            .get(&instance.class)
+            .cloned()
+            .ok_or_else(|| format!("undefined class: {}", instance.class))?;
+        let method = class
+            .methods
+            .iter()
+            .find(|method| method.name == name)
+            .cloned()
+            .ok_or_else(|| format!("{} has no method {name}", class.name))?;
+        let mut values = Vec::with_capacity(args.len());
+        for arg in args {
+            values.push(self.eval(&arg.value, local)?);
+        }
+        if method.parameters.len() != values.len() + 1 {
+            return Err(format!(
+                "{} expects {} arguments, got {}",
+                name,
+                method.parameters.len() - 1,
+                values.len()
+            ));
+        }
+        let mut scope: HashMap<String, Value> = method
+            .parameters
+            .iter()
+            .skip(1)
+            .cloned()
+            .zip(values)
+            .collect();
+        let self_name = method.parameters[0].clone();
+        scope.insert(self_name.clone(), Value::Instance(instance));
+        match self.exec_block(&method.body, &mut scope)? {
+            Some(result) => Ok(result),
+            None => Ok(Value::Int(0)),
+        }
     }
 
     fn construct(&mut self, class: &Class, values: Vec<Value>) -> Result<Value, String> {
@@ -676,6 +725,14 @@ mod tests {
             "class User:\n    def __init__(self, name):\n        self.name = name\ndef Badge(user):\n    return <b>{user.name}</b>\nprint(Badge(User(\"Ada\")))\n",
         );
         assert_eq!(output, vec!["<b>Ada</b>".to_string()]);
+    }
+
+    #[test]
+    fn test_run_calls_a_method() {
+        let output = lines(
+            "class User:\n    def __init__(self, name):\n        self.name = name\n    def label(self):\n        return f\"hi {self.name}\"\n\nu = User(\"Ada\")\nprint(u.label())\n",
+        );
+        assert_eq!(output, vec!["hi Ada".to_string()]);
     }
 
     #[test]

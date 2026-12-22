@@ -38,6 +38,11 @@ pub enum Expr {
         value: Box<Expr>,
         name: String,
     },
+    MethodCall {
+        object: Box<Expr>,
+        name: String,
+        args: Vec<Argument>,
+    },
     Conditional {
         condition: Box<Expr>,
         then_value: Box<Expr>,
@@ -239,6 +244,7 @@ impl Checker<'_> {
                 Expr::Name(base) => !self.instances.contains(base),
                 _ => true,
             },
+            Expr::MethodCall { .. } => true,
             Expr::List(items) => items.iter().any(|item| self.expression(item)),
             Expr::Binary { left, right, .. } => self.expression(left) || self.expression(right),
             Expr::Call { name, args } => self.call(name, args),

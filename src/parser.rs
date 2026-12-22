@@ -320,22 +320,7 @@ impl Parser {
                     return Ok(element);
                 }
                 if self.peek() == &Token::LParen {
-                    self.advance();
-                    let mut args = Vec::new();
-                    if self.peek() != &Token::RParen {
-                        loop {
-                            args.push(self.argument()?);
-                            if self.peek() == &Token::Comma {
-                                self.advance();
-                                if self.peek() == &Token::RParen {
-                                    break;
-                                }
-                            } else {
-                                break;
-                            }
-                        }
-                    }
-                    self.expect(&Token::RParen)?;
+                    let args = self.arguments()?;
                     ast::call(&value, args)
                 } else {
                     ast::name(&value)
@@ -372,15 +357,51 @@ impl Parser {
     }
 
     fn postfix(&mut self, mut value: Expr) -> Result<Expr, String> {
-        while self.peek() == &Token::Dot {
-            self.advance();
-            let name = self.take_name()?;
-            value = Expr::Attribute {
-                value: Box::new(value),
-                name,
-            };
+        loop {
+            if self.peek() == &Token::Dot {
+                self.advance();
+                let name = self.take_name()?;
+                value = Expr::Attribute {
+                    value: Box::new(value),
+                    name,
+                };
+                continue;
+            }
+            if self.peek() == &Token::LParen {
+                let Expr::Attribute {
+                    value: object,
+                    name,
+                } = value
+                else {
+                    break;
+                };
+                let args = self.arguments()?;
+                value = Expr::MethodCall { object, name, args };
+                continue;
+            }
+            break;
         }
         Ok(value)
+    }
+
+    fn arguments(&mut self) -> Result<Vec<ast::Argument>, String> {
+        self.expect(&Token::LParen)?;
+        let mut args = Vec::new();
+        if self.peek() != &Token::RParen {
+            loop {
+                args.push(self.argument()?);
+                if self.peek() == &Token::Comma {
+                    self.advance();
+                    if self.peek() == &Token::RParen {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+        self.expect(&Token::RParen)?;
+        Ok(args)
     }
 
     /// Reads a marker written by [`crate::template::extract`] into the
@@ -513,6 +534,16 @@ mod tests {
         assert_eq!(object, "user");
         assert_eq!(name, "name");
         assert_eq!(value, &ast::name("value"));
+    }
+
+    #[test]
+    fn test_parse_reads_a_method_call() {
+        let items = parse("u.label(1)\n").unwrap();
+        let Item::Stmt(Stmt::Expr(Expr::MethodCall { name, args, .. })) = &items[0] else {
+            panic!("expected a method call");
+        };
+        assert_eq!(name, "label");
+        assert_eq!(args.len(), 1);
     }
 
     #[test]

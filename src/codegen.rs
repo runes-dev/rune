@@ -285,6 +285,7 @@ impl Generator {
             } => self.conditional(lines, condition, then_value, else_value, env),
             Expr::FString(parts) => self.fstring(lines, parts, env),
             Expr::Attribute { value, name } => self.attribute(lines, value, name, env),
+            Expr::MethodCall { .. } => panic!("method calls are not compiled"),
         }
     }
 
