@@ -2258,14 +2258,25 @@ impl Interpreter {
                 [value] => Value::List(value.items()?),
                 _ => return Err("list() takes at most 1 argument".to_string()),
             },
-            "math.sqrt" => Value::Float(one_argument(positional, "sqrt")?.as_float()?.sqrt()),
-            "math.floor" => {
-                Value::Int(one_argument(positional, "floor")?.as_float()?.floor() as i64)
+            "math.sqrt" => {
+                let value = one_argument(positional, "sqrt")?.as_float()?;
+                if value < 0.0 {
+                    return Err(format!(
+                        "ValueError: expected a nonnegative input, got {}",
+                        format_float(value)
+                    ));
+                }
+                Value::Float(value.sqrt())
             }
-            "math.ceil" => Value::Int(one_argument(positional, "ceil")?.as_float()?.ceil() as i64),
-            "math.trunc" => {
-                Value::Int(one_argument(positional, "trunc")?.as_float()?.trunc() as i64)
-            }
+            "math.floor" => Value::Int(math_to_int(
+                one_argument(positional, "floor")?.as_float()?.floor(),
+            )?),
+            "math.ceil" => Value::Int(math_to_int(
+                one_argument(positional, "ceil")?.as_float()?.ceil(),
+            )?),
+            "math.trunc" => Value::Int(math_to_int(
+                one_argument(positional, "trunc")?.as_float()?.trunc(),
+            )?),
             "math.fabs" => Value::Float(one_argument(positional, "fabs")?.as_float()?.abs()),
             "math.exp" => Value::Float(one_argument(positional, "exp")?.as_float()?.exp()),
             "math.pow" => {
@@ -2280,18 +2291,31 @@ impl Interpreter {
                 };
                 let value = value.as_float()?;
                 match rest {
-                    [] => Value::Float(value.ln()),
-                    [base] => Value::Float(value.ln() / base.as_float()?.ln()),
+                    [] => Value::Float(math_log(value)?),
+                    [base] => Value::Float(math_log(value)? / math_log(base.as_float()?)?),
                     _ => return Err("math.log() takes at most 2 arguments".to_string()),
                 }
             }
-            "math.log10" => Value::Float(one_argument(positional, "log10")?.as_float()?.log10()),
-            "math.log2" => Value::Float(one_argument(positional, "log2")?.as_float()?.log2()),
+            "math.log10" => Value::Float(math_log(one_argument(positional, "log10")?.as_float()?)?),
+            "math.log2" => Value::Float(math_log(one_argument(positional, "log2")?.as_float()?)?),
             "math.sin" => Value::Float(one_argument(positional, "sin")?.as_float()?.sin()),
             "math.cos" => Value::Float(one_argument(positional, "cos")?.as_float()?.cos()),
             "math.tan" => Value::Float(one_argument(positional, "tan")?.as_float()?.tan()),
-            "math.asin" => Value::Float(one_argument(positional, "asin")?.as_float()?.asin()),
-            "math.acos" => Value::Float(one_argument(positional, "acos")?.as_float()?.acos()),
+            "math.asin" | "math.acos" => {
+                let value =
+                    one_argument(positional, name.trim_start_matches("math."))?.as_float()?;
+                if !(-1.0..=1.0).contains(&value) {
+                    return Err(format!(
+                        "ValueError: expected a number in range from -1 up to 1, got {}",
+                        format_float(value)
+                    ));
+                }
+                Value::Float(if name == "math.asin" {
+                    value.asin()
+                } else {
+                    value.acos()
+                })
+            }
             "math.atan" => Value::Float(one_argument(positional, "atan")?.as_float()?.atan()),
             "math.atan2" => {
                 let [y, x] = positional else {
@@ -2562,12 +2586,11 @@ impl Interpreter {
             )),
             "pow" => match positional {
                 [base, exponent] => binary_values(BinaryOp::Pow, base, exponent)?,
-                [base, exponent, modulus] => {
-                    let base = base.as_int()?;
-                    let exponent = exponent.as_int()?;
-                    let modulus = modulus.as_int()?;
-                    Value::Int(base.rem_euclid(modulus).pow(exponent as u32) % modulus)
-                }
+                [base, exponent, modulus] => Value::Int(modular_pow(
+                    base.as_int()?,
+                    exponent.as_int()?,
+                    modulus.as_int()?,
+                )?),
                 _ => return Err("pow() takes 2 or 3 arguments".to_string()),
             },
             "divmod" => {
@@ -3329,6 +3352,64 @@ fn native_module(name: &str) -> Option<HashMap<String, Value>> {
         scope.insert(name.to_string(), Value::Builtin(implementation));
     }
     Some(scope)
+}
+
+fn math_log(value: f64) -> Result<f64, String> {
+    if value <= 0.0 {
+        return Err("ValueError: expected a positive input".to_string());
+    }
+    Ok(value.ln())
+}
+
+fn math_to_int(value: f64) -> Result<i64, String> {
+    if value.is_nan() {
+        return Err("ValueError: cannot convert float NaN to integer".to_string());
+    }
+    if value.is_infinite() {
+        return Err("OverflowError: cannot convert float infinity to integer".to_string());
+    }
+    Ok(value as i64)
+}
+
+/// `pow(base, exponent, modulus)` with modular exponentiation and an
+/// inverse for a negative exponent.
+fn modular_pow(base: i64, exponent: i64, modulus: i64) -> Result<i64, String> {
+    if modulus == 0 {
+        return Err("ValueError: pow() 3rd argument cannot be 0".to_string());
+    }
+    let mut base = base.rem_euclid(modulus);
+    let mut result = 1i64.rem_euclid(modulus);
+    let mut exponent = match u64::try_from(exponent) {
+        Ok(exponent) => exponent,
+        Err(_) => {
+            base = modular_inverse(base, modulus).ok_or_else(|| {
+                "ValueError: base is not invertible for the given modulus".to_string()
+            })?;
+            exponent.unsigned_abs()
+        }
+    };
+    while exponent > 0 {
+        if exponent & 1 == 1 {
+            result = (result as i128 * base as i128 % modulus as i128) as i64;
+        }
+        base = (base as i128 * base as i128 % modulus as i128) as i64;
+        exponent >>= 1;
+    }
+    Ok(result)
+}
+
+fn modular_inverse(base: i64, modulus: i64) -> Option<i64> {
+    let (mut old_r, mut r) = (base, modulus);
+    let (mut old_s, mut s) = (1i64, 0i64);
+    while r != 0 {
+        let quotient = old_r / r;
+        (old_r, r) = (r, old_r - quotient * r);
+        (old_s, s) = (s, old_s - quotient * s);
+    }
+    if old_r != 1 {
+        return None;
+    }
+    Some(old_s.rem_euclid(modulus))
 }
 
 fn gcd(a: i64, b: i64) -> i64 {
@@ -5009,6 +5090,28 @@ mod tests {
         assert_eq!(
             lines("pairs = [(1, 2), (3, 4)]\nprint(sum(a * b for a, b in pairs))\n"),
             vec!["14"]
+        );
+    }
+
+    #[test]
+    fn test_run_reports_math_domain_errors() {
+        assert_eq!(
+            lines("import math\nfor value in [-1, 0]:\n    try:\n        print(math.sqrt(value))\n    except ValueError as error:\n        print(\"domain:\", error)\ntry:\n    math.log(0)\nexcept ValueError as error:\n    print(\"log:\", error)\ntry:\n    math.acos(2)\nexcept ValueError as error:\n    print(\"acos:\", error)\ntry:\n    math.floor(float(\"inf\"))\nexcept OverflowError:\n    print(\"overflow\")\n"),
+            vec![
+                "domain: expected a nonnegative input, got -1.0",
+                "0.0",
+                "log: expected a positive input",
+                "acos: expected a number in range from -1 up to 1, got 2.0",
+                "overflow"
+            ]
+        );
+    }
+
+    #[test]
+    fn test_run_pow_with_a_modulus() {
+        assert_eq!(
+            lines("print(pow(2, 10, 1000))\nprint(pow(2, -1, 5))\nprint(pow(3, 200, 7))\n"),
+            vec!["24", "3", "2"]
         );
     }
 
