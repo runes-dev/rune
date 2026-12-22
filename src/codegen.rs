@@ -468,7 +468,8 @@ impl Generator {
             | Expr::Tuple(_)
             | Expr::Dict(_)
             | Expr::ListComp { .. }
-            | Expr::DictComp { .. } => panic!("this expression is not compiled"),
+            | Expr::DictComp { .. }
+            | Expr::Lambda { .. } => panic!("this expression is not compiled"),
         }
     }
 

@@ -29,6 +29,7 @@ pub enum Token {
     Except,
     Finally,
     Raise,
+    Lambda,
     Return,
     Plus,
     PlusEq,
@@ -524,6 +525,7 @@ fn keyword(word: &str) -> Token {
         "except" => Token::Except,
         "finally" => Token::Finally,
         "raise" => Token::Raise,
+        "lambda" => Token::Lambda,
         "return" => Token::Return,
         _ => Token::Name(word.to_string()),
     }

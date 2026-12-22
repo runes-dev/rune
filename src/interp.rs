@@ -35,6 +35,13 @@ enum Value {
         kind: String,
         message: String,
     },
+    /// A function or lambda used as a value.
+    Callable {
+        function: std::rc::Rc<Function>,
+        defaults: std::rc::Rc<Vec<Option<Value>>>,
+    },
+    /// A builtin function such as `len` used as a value.
+    Builtin(&'static str),
     Element(Vec<Node>),
     Instance(Instance),
 }
@@ -186,6 +193,8 @@ impl Value {
             Value::View { label, .. } => label,
             Value::Type(_) => "type",
             Value::Exception { .. } => "Exception",
+            Value::Callable { .. } => "function",
+            Value::Builtin(_) => "builtin_function_or_method",
             Value::Element(_) => "Element",
             Value::Instance(_) => "object",
         }
@@ -204,6 +213,8 @@ impl Value {
             Value::View { items, .. } => !items.is_empty(),
             Value::Type(_) => true,
             Value::Exception { .. } => true,
+            Value::Callable { .. } => true,
+            Value::Builtin(_) => true,
             Value::Element(nodes) => !nodes.is_empty(),
             Value::Instance(_) => true,
         }
@@ -263,6 +274,8 @@ impl Value {
                     message.clone()
                 }
             }
+            Value::Callable { function, .. } => format!("<function {}>", function.name),
+            Value::Builtin(name) => format!("<built-in function {name}>"),
             Value::Element(nodes) => TextRenderer.render(nodes),
             Value::Instance(instance) => {
                 let mut fields: Vec<String> = instance
@@ -939,6 +952,29 @@ impl Interpreter {
                 }
                 Ok(Value::Dict(values))
             }
+            Expr::Lambda {
+                parameters,
+                defaults,
+                body,
+            } => {
+                let evaluated = self.evaluate_defaults(defaults, local)?;
+                let function = Function {
+                    name: "<lambda>".to_string(),
+                    parameters: parameters.clone(),
+                    defaults: defaults.clone(),
+                    keyword_only: Vec::new(),
+                    vararg: None,
+                    kwarg: None,
+                    string_parameters: Vec::new(),
+                    list_parameters: Vec::new(),
+                    instance_parameters: Vec::new(),
+                    body: vec![Stmt::Return((**body).clone())],
+                };
+                Ok(Value::Callable {
+                    function: std::rc::Rc::new(function),
+                    defaults: std::rc::Rc::new(evaluated),
+                })
+            }
             Expr::ListComp {
                 element,
                 target,
@@ -1005,7 +1041,18 @@ impl Interpreter {
                     "dict" => Ok(Value::Type("dict")),
                     "range" => Ok(Value::Type("range")),
                     "object" => Ok(Value::Type("object")),
-                    _ => Err(format!("NameError: name '{name}' is not defined")),
+                    _ if builtin_name(name).is_some() => {
+                        Ok(Value::Builtin(builtin_name(name).expect("checked")))
+                    }
+                    _ => match self.functions.get(name) {
+                        Some(function) => Ok(Value::Callable {
+                            function: std::rc::Rc::new(function.clone()),
+                            defaults: std::rc::Rc::new(
+                                self.defaults.get(name).cloned().unwrap_or_default(),
+                            ),
+                        }),
+                        None => Err(format!("NameError: name '{name}' is not defined")),
+                    },
                 }
             }
             Expr::List(items) => {
@@ -1411,6 +1458,9 @@ impl Interpreter {
                 None => positional.push(value),
             }
         }
+        if let Some(callable) = local.get(name).cloned() {
+            return self.call_value(callable, positional, keywords);
+        }
         if is_exception_name(name) {
             let message = positional
                 .iter()
@@ -1448,6 +1498,38 @@ impl Interpreter {
             Flow::Return(result) => Ok(result),
             Flow::Normal => Ok(Value::None),
             Flow::Break | Flow::Continue => Err("loop control outside a loop".to_string()),
+        }
+    }
+
+    /// Calls a callable value with already evaluated arguments.
+    fn call_value(
+        &mut self,
+        callable: Value,
+        positional: Vec<Value>,
+        keywords: Vec<(String, Value)>,
+    ) -> Result<Value, String> {
+        match callable {
+            Value::Callable { function, defaults } => {
+                let mut scope = bind_arguments(
+                    &function.name,
+                    &function.parameters,
+                    &function.keyword_only,
+                    &defaults,
+                    function.vararg.as_deref(),
+                    function.kwarg.as_deref(),
+                    positional,
+                    keywords,
+                )?;
+                match self.exec_block(&function.body, &mut scope)? {
+                    Flow::Return(result) => Ok(result),
+                    Flow::Normal => Ok(Value::None),
+                    Flow::Break | Flow::Continue => Err("loop control outside a loop".to_string()),
+                }
+            }
+            Value::Builtin(name) | Value::Type(name) => self
+                .builtin(name, &positional, &keywords)?
+                .ok_or_else(|| format!("'{name}' is not callable")),
+            other => Err(format!("'{}' object is not callable", other.type_name())),
         }
     }
 
@@ -1658,34 +1740,76 @@ impl Interpreter {
                     ));
                 };
                 let mut reverse = false;
+                let mut key = None;
                 for (keyword, value) in keywords {
                     match keyword.as_str() {
                         "reverse" => reverse = value.truthy(),
+                        "key" => key = Some(value.clone()),
                         other => {
                             return Err(format!("sorted() got an unexpected keyword '{other}'"))
                         }
                     }
                 }
                 let mut items = iterable.items()?;
-                let mut error = None;
-                items.sort_by(|a, b| match values_compare(a, b) {
-                    Some(ordering) => ordering,
-                    None => {
-                        error = Some(format!(
-                            "'<' not supported between instances of '{}' and '{}'",
-                            a.type_name(),
-                            b.type_name()
-                        ));
-                        std::cmp::Ordering::Equal
+                if let Some(key) = key {
+                    let mut keyed = Vec::with_capacity(items.len());
+                    for item in items {
+                        let value = self.call_value(key.clone(), vec![item.clone()], Vec::new())?;
+                        keyed.push((value, item));
                     }
-                });
-                if let Some(error) = error {
-                    return Err(error);
-                }
-                if reverse {
-                    items.reverse();
+                    items = sort_keyed(keyed, reverse)?;
+                } else {
+                    let mut error = None;
+                    items.sort_by(|a, b| match values_compare(a, b) {
+                        Some(ordering) => {
+                            if reverse {
+                                ordering.reverse()
+                            } else {
+                                ordering
+                            }
+                        }
+                        None => {
+                            error = Some(format!(
+                                "'<' not supported between instances of '{}' and '{}'",
+                                a.type_name(),
+                                b.type_name()
+                            ));
+                            std::cmp::Ordering::Equal
+                        }
+                    });
+                    if let Some(error) = error {
+                        return Err(error);
+                    }
                 }
                 Value::List(items)
+            }
+            "map" => {
+                let [callable, iterable] = positional else {
+                    return Err("map() takes 2 arguments".to_string());
+                };
+                let mut values = Vec::new();
+                for item in iterable.items()? {
+                    values.push(self.call_value(callable.clone(), vec![item], Vec::new())?);
+                }
+                Value::List(values)
+            }
+            "filter" => {
+                let [callable, iterable] = positional else {
+                    return Err("filter() takes 2 arguments".to_string());
+                };
+                let mut values = Vec::new();
+                for item in iterable.items()? {
+                    let keep = match callable {
+                        Value::None => item.truthy(),
+                        other => self
+                            .call_value(other.clone(), vec![item.clone()], Vec::new())?
+                            .truthy(),
+                    };
+                    if keep {
+                        values.push(item);
+                    }
+                }
+                Value::List(values)
             }
             "reversed" => {
                 let mut items = one_argument(positional, "reversed")?.items()?;
@@ -1862,6 +1986,60 @@ fn bind_arguments(
         scope.insert(kwarg.to_string(), Value::Dict(extra_keywords));
     }
     Ok(scope)
+}
+
+/// The builtin functions that can be passed around as values.
+fn builtin_name(name: &str) -> Option<&'static str> {
+    match name {
+        "len" => Some("len"),
+        "abs" => Some("abs"),
+        "repr" => Some("repr"),
+        "round" => Some("round"),
+        "sorted" => Some("sorted"),
+        "reversed" => Some("reversed"),
+        "min" => Some("min"),
+        "max" => Some("max"),
+        "sum" => Some("sum"),
+        "any" => Some("any"),
+        "all" => Some("all"),
+        "enumerate" => Some("enumerate"),
+        "zip" => Some("zip"),
+        "chr" => Some("chr"),
+        "ord" => Some("ord"),
+        "map" => Some("map"),
+        "filter" => Some("filter"),
+        "print" => Some("print"),
+        "divmod" => Some("divmod"),
+        "pow" => Some("pow"),
+        "format" => Some("format"),
+        _ => None,
+    }
+}
+
+/// Sorts `(key, item)` pairs by key, keeping equal keys in order.
+fn sort_keyed(mut keyed: Vec<(Value, Value)>, reverse: bool) -> Result<Vec<Value>, String> {
+    let mut error = None;
+    keyed.sort_by(|(a, _), (b, _)| match values_compare(a, b) {
+        Some(ordering) => {
+            if reverse {
+                ordering.reverse()
+            } else {
+                ordering
+            }
+        }
+        None => {
+            error = Some(format!(
+                "'<' not supported between instances of '{}' and '{}'",
+                a.type_name(),
+                b.type_name()
+            ));
+            std::cmp::Ordering::Equal
+        }
+    });
+    match error {
+        Some(error) => Err(error),
+        None => Ok(keyed.into_iter().map(|(_, item)| item).collect()),
+    }
 }
 
 /// The exception names of an `except` clause.
@@ -3423,6 +3601,45 @@ mod tests {
     #[test]
     fn test_run_rejects_a_zero_slice_step() {
         let items = parser::parse("print([1, 2][::0])\n").unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
+    }
+
+    #[test]
+    fn test_run_calls_a_lambda() {
+        assert_eq!(
+            lines("double = lambda x: x * 2\nadd = lambda a, b=10: a + b\nprint(double(21))\nprint(add(1))\nprint(add(1, 2))\n"),
+            vec!["42", "11", "3"]
+        );
+    }
+
+    #[test]
+    fn test_run_passes_a_function_as_a_value() {
+        assert_eq!(
+            lines("def add(a, b):\n    return a + b\noperation = add\nprint(operation(2, 3))\n"),
+            vec!["5"]
+        );
+    }
+
+    #[test]
+    fn test_run_sorts_with_a_key() {
+        assert_eq!(
+            lines("words = [\"bbb\", \"a\", \"cc\"]\nprint(sorted(words, key=len))\nprint(sorted(words, key=len, reverse=True))\n"),
+            vec!["['a', 'cc', 'bbb']", "['bbb', 'cc', 'a']"]
+        );
+    }
+
+    #[test]
+    fn test_run_maps_and_filters() {
+        assert_eq!(
+            lines("print(list(map(lambda x: x * 2, [1, 2, 3])))\nprint(list(filter(lambda x: x > 1, [1, 2, 3])))\nprint(list(filter(None, [0, 1, 2])))\n"),
+            vec!["[2, 4, 6]", "[2, 3]", "[1, 2]"]
+        );
+    }
+
+    #[test]
+    fn test_run_rejects_calling_a_non_callable() {
+        let items = parser::parse("x = 1\nx()\n").unwrap();
         let mut interpreter = Interpreter::default();
         assert!(interpreter.run(&items).is_err());
     }

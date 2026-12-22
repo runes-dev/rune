@@ -739,6 +739,32 @@ impl Parser {
                 self.expect(&Token::RBracket)?;
                 comprehension.unwrap_or(Expr::List(items))
             }
+            Token::Lambda => {
+                self.advance();
+                let mut parameters = Vec::new();
+                let mut defaults = Vec::new();
+                while self.peek() != &Token::Colon {
+                    parameters.push(self.take_name()?);
+                    let default = if self.peek() == &Token::Eq {
+                        self.advance();
+                        Some(self.expression()?)
+                    } else {
+                        None
+                    };
+                    defaults.push(default);
+                    if self.peek() == &Token::Comma {
+                        self.advance();
+                    } else {
+                        break;
+                    }
+                }
+                self.expect(&Token::Colon)?;
+                Expr::Lambda {
+                    parameters,
+                    defaults,
+                    body: Box::new(self.expression()?),
+                }
+            }
             Token::LBrace => {
                 self.advance();
                 let mut entries = Vec::new();

@@ -56,6 +56,12 @@ pub enum Expr {
         iterable: Box<Expr>,
         condition: Option<Box<Expr>>,
     },
+    /// `lambda parameters: body`.
+    Lambda {
+        parameters: Vec<String>,
+        defaults: Vec<Option<Expr>>,
+        body: Box<Expr>,
+    },
     Element(Vec<Node>),
     FString(Vec<FStringPart>),
     Attribute {
@@ -573,7 +579,8 @@ impl Checker<'_> {
             | Expr::Tuple(_)
             | Expr::Dict(_)
             | Expr::ListComp { .. }
-            | Expr::DictComp { .. } => true,
+            | Expr::DictComp { .. }
+            | Expr::Lambda { .. } => true,
             Expr::Call { name, args } => self.call(name, args),
             Expr::FString(parts) => parts.iter().any(|part| match part {
                 FStringPart::Text(_) => false,
