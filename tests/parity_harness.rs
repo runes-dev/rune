@@ -602,3 +602,22 @@ fn parity_element_unpacking_a_list_parameter() {
     assert_eq!(native.status, 0);
     assert!(String::from_utf8_lossy(&native.stdout).contains("<ul><li>1-2</li><li>3-4</li></ul>"));
 }
+
+#[test]
+fn parity_element_loop_over_a_call_returning_a_list() {
+    let source = write_local_workload(
+        "element-loop-call",
+        "def make():\n    return [1, 2]\n\n\nprint(<ul>{ for item in make(): <li>{item}</li> }</ul>)\n",
+    );
+    let native = run_rune_native(&source);
+    let fallback = run_rune_fallback(&source);
+    assert_same(
+        "element loop call/native-fallback",
+        &source,
+        &native,
+        &fallback,
+    );
+    remove_workload(&source);
+    assert_eq!(native.status, 0);
+    assert!(String::from_utf8_lossy(&native.stdout).contains("<ul><li>1</li><li>2</li></ul>"));
+}

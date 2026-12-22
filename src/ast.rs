@@ -313,6 +313,15 @@ impl Checker<'_> {
                         self.lists.contains(&name)
                             && (targets.len() == 1 || self.parameter_lists.contains(&name))
                     }
+                    Ok(Expr::Call { name, args }) => {
+                        let arguments_ok =
+                            !args.iter().any(|argument| self.expression(&argument.value));
+                        let list_return = match self.functions.get(&name) {
+                            Some(function) => returns_list(function),
+                            None => false,
+                        };
+                        targets.len() == 1 && arguments_ok && list_return
+                    }
                     _ => false,
                 };
                 !iterable_ok || self.template(body)
@@ -375,6 +384,29 @@ impl Checker<'_> {
         self.stack.pop();
         result
     }
+}
+
+/// Whether a function returns a heap list.
+fn returns_list(function: &Function) -> bool {
+    fn scan(body: &[Stmt], found: &mut bool) {
+        for statement in body {
+            match statement {
+                Stmt::Return(Expr::List(_)) => *found = true,
+                Stmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    scan(then_body, found);
+                    scan(else_body, found);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut found = false;
+    scan(&function.body, &mut found);
+    found
 }
 
 /// Whether every return of a function yields a rendered string.
