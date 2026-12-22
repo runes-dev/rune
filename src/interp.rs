@@ -1906,10 +1906,10 @@ impl Interpreter {
             return self.call_value(attribute, positional, keywords);
         }
         if !matches!(target, Value::Instance(_)) {
-            if !keywords.is_empty() {
+            if !keywords.is_empty() && name != "format" {
                 return Err(format!("{}() got an unexpected keyword argument", name));
             }
-            return builtin_method(object, local, &target, name, &positional);
+            return builtin_method(object, local, &target, name, &positional, &keywords);
         }
         let Value::Instance(instance) = target else {
             unreachable!("checked above");
@@ -3715,9 +3715,10 @@ fn builtin_method(
     target: &Value,
     name: &str,
     args: &[Value],
+    keywords: &[(String, Value)],
 ) -> Result<Value, String> {
     match target {
-        Value::Str(text) => string_method(text, name, args),
+        Value::Str(text) => string_method(text, name, args, keywords),
         Value::Tuple(items) => sequence_method(items, name, args, "tuple"),
         Value::List(_) | Value::Dict(_) | Value::Set(_) | Value::File(_) => {
             if let Expr::Name(binding) = object {
@@ -3746,6 +3747,87 @@ fn builtin_method(
     }
 }
 
+/// `"template".format(*args, **kwargs)`, sharing the f-string format
+/// engine.
+fn str_format(
+    template: &str,
+    args: &[Value],
+    kwargs: &[(String, Value)],
+) -> Result<String, String> {
+    let mut output = String::new();
+    let mut characters = template.chars().peekable();
+    let mut automatic = 0usize;
+    while let Some(character) = characters.next() {
+        match character {
+            '{' if characters.peek() == Some(&'{') => {
+                characters.next();
+                output.push('{');
+            }
+            '}' if characters.peek() == Some(&'}') => {
+                characters.next();
+                output.push('}');
+            }
+            '}' => return Err("ValueError: single '}' encountered in format string".to_string()),
+            '{' => {
+                let mut field = String::new();
+                loop {
+                    let Some(next) = characters.next() else {
+                        return Err("ValueError: expected '}' before end of string".to_string());
+                    };
+                    if next == '}' {
+                        break;
+                    }
+                    field.push(next);
+                }
+                let (name, conversion, spec) = match field.split_once('!') {
+                    Some((name, rest)) => {
+                        let (conversion, spec) = match rest.split_once(':') {
+                            Some((conversion, spec)) => {
+                                (conversion.chars().next(), Some(spec.to_string()))
+                            }
+                            None => (rest.chars().next(), None),
+                        };
+                        (name.to_string(), conversion, spec)
+                    }
+                    None => match field.split_once(':') {
+                        Some((name, spec)) => (name.to_string(), None, Some(spec.to_string())),
+                        None => (field.clone(), None, None),
+                    },
+                };
+                let mut value = if name.is_empty() {
+                    let value = args
+                        .get(automatic)
+                        .cloned()
+                        .ok_or_else(|| "IndexError: replacement index out of range".to_string())?;
+                    automatic += 1;
+                    value
+                } else if let Ok(index) = name.parse::<usize>() {
+                    args.get(index)
+                        .cloned()
+                        .ok_or_else(|| "IndexError: replacement index out of range".to_string())?
+                } else {
+                    kwargs
+                        .iter()
+                        .find(|(keyword, _)| *keyword == name)
+                        .map(|(_, value)| value.clone())
+                        .ok_or_else(|| format!("KeyError: '{name}'"))?
+                };
+                match conversion {
+                    Some('r') => value = Value::Str(value.repr()),
+                    Some('s') => value = Value::Str(value.display()),
+                    _ => {}
+                }
+                match spec {
+                    Some(spec) => output.push_str(&format_value(&value, &spec)?),
+                    None => output.push_str(&value.display()),
+                }
+            }
+            other => output.push(other),
+        }
+    }
+    Ok(output)
+}
+
 fn one_argument<'a>(args: &'a [Value], name: &str) -> Result<&'a Value, String> {
     match args {
         [value] => Ok(value),
@@ -3754,7 +3836,12 @@ fn one_argument<'a>(args: &'a [Value], name: &str) -> Result<&'a Value, String> 
     }
 }
 
-fn string_method(text: &str, name: &str, args: &[Value]) -> Result<Value, String> {
+fn string_method(
+    text: &str,
+    name: &str,
+    args: &[Value],
+    keywords: &[(String, Value)],
+) -> Result<Value, String> {
     let as_text = |value: &Value| -> Result<String, String> { Ok(value.as_str()?.to_string()) };
     match name {
         "upper" => Ok(Value::Str(text.to_uppercase())),
@@ -3800,6 +3887,7 @@ fn string_method(text: &str, name: &str, args: &[Value]) -> Result<Value, String
                 .map(|line| Value::Str(line.to_string()))
                 .collect(),
         )),
+        "format" => Ok(Value::Str(str_format(text, args, keywords)?)),
         "join" => {
             let items = one_argument(args, "join")?.items()?;
             let mut joined = String::new();
@@ -4812,6 +4900,29 @@ mod tests {
     #[test]
     fn test_run_rejects_break_outside_a_loop() {
         let items = parser::parse("break\n").unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
+    }
+
+    #[test]
+    fn test_run_formats_with_str_format() {
+        assert_eq!(
+            lines("print(\"{} and {}\".format(1, \"a\"))\nprint(\"{0}-{1}-{0}\".format(\"x\", \"y\"))\nprint(\"{name}={value:.2f}\".format(name=\"pi\", value=3.14159))\nprint(\"{:>5}|\".format(42))\nprint(\"{:05d}\".format(42))\nprint(\"{{literal}}\".format())\nprint(\"{!r}\".format(\"hi\"))\n"),
+            vec![
+                "1 and a",
+                "x-y-x",
+                "pi=3.14",
+                "   42|",
+                "00042",
+                "{literal}",
+                "'hi'"
+            ]
+        );
+    }
+
+    #[test]
+    fn test_run_rejects_a_missing_format_argument() {
+        let items = parser::parse("print(\"{}\".format())\n").unwrap();
         let mut interpreter = Interpreter::default();
         assert!(interpreter.run(&items).is_err());
     }
