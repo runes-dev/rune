@@ -281,6 +281,8 @@ impl Generator {
                 | Stmt::Del(_)
                 | Stmt::With { .. }
                 | Stmt::FunctionDef(_)
+                | Stmt::Global(_)
+                | Stmt::Nonlocal(_)
                 | Stmt::Raise(_) => panic!("this statement is not compiled"),
                 Stmt::If {
                     condition,

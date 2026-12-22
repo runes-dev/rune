@@ -324,6 +324,21 @@ impl Parser {
             }
             Token::Try => self.try_statement(),
             Token::Def => Ok(Stmt::FunctionDef(self.function()?)),
+            Token::Global | Token::Nonlocal => {
+                let global = self.peek() == &Token::Global;
+                self.advance();
+                let mut names = vec![self.take_name()?];
+                while self.peek() == &Token::Comma {
+                    self.advance();
+                    names.push(self.take_name()?);
+                }
+                self.end_statement()?;
+                Ok(if global {
+                    Stmt::Global(names)
+                } else {
+                    Stmt::Nonlocal(names)
+                })
+            }
             Token::With => {
                 self.advance();
                 let mut items = Vec::new();

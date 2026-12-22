@@ -33,6 +33,8 @@ pub enum Token {
     Assert,
     Del,
     With,
+    Global,
+    Nonlocal,
     Return,
     Plus,
     PlusEq,
@@ -532,6 +534,8 @@ fn keyword(word: &str) -> Token {
         "assert" => Token::Assert,
         "del" => Token::Del,
         "with" => Token::With,
+        "global" => Token::Global,
+        "nonlocal" => Token::Nonlocal,
         "return" => Token::Return,
         _ => Token::Name(word.to_string()),
     }

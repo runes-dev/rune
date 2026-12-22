@@ -43,8 +43,9 @@ enum Value {
     Callable {
         function: std::rc::Rc<Function>,
         defaults: std::rc::Rc<Vec<Option<Value>>>,
-        /// The enclosing scope a nested function reads through.
-        closure: Option<std::rc::Rc<HashMap<String, Value>>>,
+        /// The enclosing scope a nested function reads and rebinds
+        /// through `nonlocal`.
+        closure: Option<std::rc::Rc<std::cell::RefCell<HashMap<String, Value>>>>,
     },
     /// A builtin function such as `len` used as a value.
     Builtin(&'static str),
@@ -669,6 +670,10 @@ pub struct Interpreter {
     method_defaults: HashMap<(String, String), Vec<Option<Value>>>,
     /// Class level attributes, evaluated when the class statement runs.
     class_attributes: HashMap<String, Vec<(String, Value)>>,
+    /// Caller scopes for global statements, innermost last.
+    global_source: Vec<HashMap<String, Value>>,
+    /// Declared global and nonlocal names of each active call.
+    control_names: Vec<(Vec<String>, Vec<String>)>,
     output: Vec<String>,
     pending: String,
     /// The class and instance of every method being executed, for
@@ -865,6 +870,25 @@ impl Interpreter {
                 }
                 result
             }
+            Stmt::Global(names) => {
+                if let Some((globals, _)) = self.control_names.last_mut() {
+                    globals.extend(names.iter().cloned());
+                }
+                if let Some(source) = self.global_source.last() {
+                    for name in names {
+                        if let Some(value) = source.get(name) {
+                            local.insert(name.clone(), value.clone());
+                        }
+                    }
+                }
+                Ok(Flow::Normal)
+            }
+            Stmt::Nonlocal(names) => {
+                if let Some((_, nonlocals)) = self.control_names.last_mut() {
+                    nonlocals.extend(names.iter().cloned());
+                }
+                Ok(Flow::Normal)
+            }
             Stmt::FunctionDef(function) => {
                 let defaults = self.evaluate_defaults(&function.defaults, local)?;
                 local.insert(
@@ -872,7 +896,7 @@ impl Interpreter {
                     Value::Callable {
                         function: std::rc::Rc::new(function.clone()),
                         defaults: std::rc::Rc::new(defaults),
-                        closure: Some(std::rc::Rc::new(local.clone())),
+                        closure: Some(std::rc::Rc::new(std::cell::RefCell::new(local.clone()))),
                     },
                 );
                 Ok(Flow::Normal)
@@ -1175,7 +1199,7 @@ impl Interpreter {
                 Ok(Value::Callable {
                     function: std::rc::Rc::new(function),
                     defaults: std::rc::Rc::new(evaluated),
-                    closure: Some(std::rc::Rc::new(local.clone())),
+                    closure: Some(std::rc::Rc::new(std::cell::RefCell::new(local.clone()))),
                 })
             }
             Expr::GenExpr { element, clauses } => {
@@ -1735,7 +1759,13 @@ impl Interpreter {
             }
         }
         if let Some(callable) = local.get(name).cloned() {
-            return self.call_value(callable, positional, keywords);
+            self.global_source.push(local.clone());
+            let result = self.call_value(callable, positional, keywords);
+            let updated = self.global_source.pop().expect("pushed above");
+            for (name, value) in updated {
+                local.insert(name, value);
+            }
+            return result;
         }
         if name == "super" && positional.is_empty() && keywords.is_empty() {
             let Some((class, instance)) = self.method_context.last().cloned() else {
@@ -1779,7 +1809,22 @@ impl Interpreter {
             positional,
             keywords,
         )?;
-        match self.exec_block(&function.body, &mut scope)? {
+        self.global_source.push(local.clone());
+        self.control_names.push((Vec::new(), Vec::new()));
+        let flow = self.exec_block(&function.body, &mut scope);
+        let (globals, _) = self.control_names.pop().expect("pushed above");
+        for name in globals {
+            if let Some(value) = scope.get(&name).cloned() {
+                if let Some(source) = self.global_source.last_mut() {
+                    source.insert(name, value);
+                }
+            }
+        }
+        let updated = self.global_source.pop().expect("pushed above");
+        for (name, value) in updated {
+            local.insert(name, value);
+        }
+        match flow? {
             Flow::Return(result) => Ok(result),
             Flow::Normal => Ok(Value::None),
             Flow::Break | Flow::Continue => Err("loop control outside a loop".to_string()),
@@ -1810,7 +1855,7 @@ impl Interpreter {
                     keywords,
                 )?;
                 if let Some(closure) = &closure {
-                    for (name, value) in closure.iter() {
+                    for (name, value) in closure.borrow().iter() {
                         scope.entry(name.clone()).or_insert_with(|| value.clone());
                     }
                 }
@@ -1821,7 +1866,27 @@ impl Interpreter {
                         defaults: defaults.clone(),
                         closure: closure.clone(),
                     });
-                match self.exec_block(&function.body, &mut scope)? {
+                self.control_names.push((Vec::new(), Vec::new()));
+                let flow = self.exec_block(&function.body, &mut scope);
+                let (globals, nonlocals) = self.control_names.pop().expect("pushed above");
+                for name in globals {
+                    if let Some(value) = scope.get(&name).cloned() {
+                        if let Some(source) = self.global_source.last_mut() {
+                            source.insert(name, value);
+                        }
+                    }
+                }
+                for name in nonlocals {
+                    if let Some(value) = scope.get(&name).cloned() {
+                        if let Some(closure) = &closure {
+                            closure.borrow_mut().insert(name.clone(), value.clone());
+                        }
+                        if let Some(source) = self.global_source.last_mut() {
+                            source.insert(name, value);
+                        }
+                    }
+                }
+                match flow? {
                     Flow::Return(result) => Ok(result),
                     Flow::Normal => Ok(Value::None),
                     Flow::Break | Flow::Continue => Err("loop control outside a loop".to_string()),
@@ -4410,6 +4475,30 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&directory);
         assert_eq!(result, vec!["missing"]);
+    }
+
+    #[test]
+    fn test_run_rebinds_with_nonlocal() {
+        assert_eq!(
+            lines("def counter():\n    count = 0\n    def bump(step=1):\n        nonlocal count\n        count += step\n        return count\n    return bump\nbump = counter()\nprint(bump())\nprint(bump(2))\nprint(bump())\n"),
+            vec!["1", "3", "4"]
+        );
+    }
+
+    #[test]
+    fn test_run_sees_a_nonlocal_rebind_in_the_enclosing_scope() {
+        assert_eq!(
+            lines("def outer():\n    count = 0\n    def bump():\n        nonlocal count\n        count += 1\n    bump()\n    bump()\n    return count\nprint(outer())\n"),
+            vec!["2"]
+        );
+    }
+
+    #[test]
+    fn test_run_writes_a_global() {
+        assert_eq!(
+            lines("x = 0\ndef increment():\n    global x\n    x = x + 1\nincrement()\nincrement()\nprint(x)\n"),
+            vec!["2"]
+        );
     }
 
     #[test]

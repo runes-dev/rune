@@ -192,6 +192,10 @@ pub enum Stmt {
     Del(String),
     /// A nested `def`.
     FunctionDef(Function),
+    /// `global a, b`.
+    Global(Vec<String>),
+    /// `nonlocal a, b`.
+    Nonlocal(Vec<String>),
     /// `with expr as name, ...:`.
     With {
         items: Vec<(Expr, Option<String>)>,
@@ -561,6 +565,8 @@ impl Checker<'_> {
             | Stmt::Del(_)
             | Stmt::With { .. }
             | Stmt::FunctionDef(_)
+            | Stmt::Global(_)
+            | Stmt::Nonlocal(_)
             | Stmt::Raise(_) => true,
             Stmt::Pass => false,
             Stmt::Return(value) | Stmt::Expr(value) => self.expression(value),
