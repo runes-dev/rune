@@ -20,11 +20,12 @@ pub fn parse_expression(source: &str) -> Result<Expr, String> {
     Ok(value)
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Annotation {
     Plain,
     Str,
     List,
+    Class(String),
 }
 
 struct Parser {
@@ -59,7 +60,8 @@ impl Parser {
         self.expect(&Token::Def)?;
         let name = self.take_name()?;
         self.expect(&Token::LParen)?;
-        let (parameters, string_parameters, list_parameters) = self.parameters()?;
+        let (parameters, string_parameters, list_parameters, instance_parameters) =
+            self.parameters()?;
         self.expect(&Token::RParen)?;
         if self.peek() == &Token::Arrow {
             self.advance();
@@ -72,14 +74,18 @@ impl Parser {
             parameters,
             string_parameters,
             list_parameters,
+            instance_parameters,
             body,
         })
     }
 
-    fn parameters(&mut self) -> Result<(Vec<String>, Vec<String>, Vec<String>), String> {
+    fn parameters(
+        &mut self,
+    ) -> Result<(Vec<String>, Vec<String>, Vec<String>, Vec<(String, String)>), String> {
         let mut parameters = Vec::new();
         let mut string_parameters = Vec::new();
         let mut list_parameters = Vec::new();
+        let mut instance_parameters = Vec::new();
         while self.peek() != &Token::RParen {
             let name = self.take_name()?;
             let mut annotation = Annotation::Plain;
@@ -91,6 +97,7 @@ impl Parser {
             match annotation {
                 Annotation::Str => string_parameters.push(name),
                 Annotation::List => list_parameters.push(name),
+                Annotation::Class(class) => instance_parameters.push((name, class)),
                 Annotation::Plain => {}
             }
             if self.peek() == &Token::Comma {
@@ -99,7 +106,12 @@ impl Parser {
                 break;
             }
         }
-        Ok((parameters, string_parameters, list_parameters))
+        Ok((
+            parameters,
+            string_parameters,
+            list_parameters,
+            instance_parameters,
+        ))
     }
 
     /// Skips one annotation, including subscripts such as `list[str]`.
@@ -108,6 +120,7 @@ impl Parser {
         let mut annotation = match self.peek() {
             Token::Name(name) if name == "str" => Annotation::Str,
             Token::Name(name) if name == "list" => Annotation::List,
+            Token::Name(name) => Annotation::Class(name.clone()),
             _ => Annotation::Plain,
         };
         self.take_name()?;

@@ -89,6 +89,8 @@ pub struct Function {
     pub string_parameters: Vec<String>,
     /// Parameters annotated `list[...]`, passed as heap list pointers.
     pub list_parameters: Vec<String>,
+    /// Parameters annotated with a class name, passed as instance pointers.
+    pub instance_parameters: Vec<(String, String)>,
     pub body: Vec<Stmt>,
 }
 
@@ -156,6 +158,12 @@ impl Checker<'_> {
             }
             self.parameter_lists.insert(parameter.clone());
         }
+        let mut added_instances = Vec::new();
+        for (parameter, class) in &function.instance_parameters {
+            if self.classes.contains(class) && self.instances.insert(parameter.clone()) {
+                added_instances.push(parameter.clone());
+            }
+        }
         let needs = function
             .body
             .iter()
@@ -163,6 +171,9 @@ impl Checker<'_> {
         for parameter in added {
             self.lists.remove(&parameter);
             self.parameter_lists.remove(&parameter);
+        }
+        for parameter in added_instances {
+            self.instances.remove(&parameter);
         }
         needs
     }
@@ -556,6 +567,7 @@ mod tests {
             parameters: Vec::new(),
             string_parameters: Vec::new(),
             list_parameters: Vec::new(),
+            instance_parameters: Vec::new(),
             body: vec![statement],
         };
         assert!(!needs_interpreter(&[Item::Function(function)]));
@@ -573,6 +585,7 @@ mod tests {
             parameters: Vec::new(),
             string_parameters: Vec::new(),
             list_parameters: Vec::new(),
+            instance_parameters: Vec::new(),
             body: Vec::new(),
         };
         let class = Class {

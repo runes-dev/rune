@@ -86,6 +86,13 @@ impl Generator {
                 .insert(function.name.clone(), function.parameters.clone());
             let mut pointer_parameters = function.string_parameters.clone();
             pointer_parameters.extend(function.list_parameters.clone());
+            pointer_parameters.extend(
+                function
+                    .instance_parameters
+                    .iter()
+                    .filter(|(_, class)| self.classes.contains_key(class))
+                    .map(|(parameter, _)| parameter.clone()),
+            );
             self.pointer_signatures
                 .insert(function.name.clone(), pointer_parameters);
             if let Some(kind) = pointer_return(function) {
@@ -122,8 +129,13 @@ impl Generator {
             .parameters
             .iter()
             .map(|parameter| {
+                let instance = function
+                    .instance_parameters
+                    .iter()
+                    .any(|(name, class)| name == parameter && self.classes.contains_key(class));
                 let kind = if function.string_parameters.contains(parameter)
                     || function.list_parameters.contains(parameter)
+                    || instance
                 {
                     "ptr"
                 } else {
@@ -140,10 +152,19 @@ impl Generator {
         let mut env = Env::new();
         for parameter in &function.parameters {
             let value = format!("%{}", sanitize(parameter));
+            let instance = function
+                .instance_parameters
+                .iter()
+                .find(|(name, class)| name == parameter && self.classes.contains_key(class));
             let value = if function.string_parameters.contains(parameter) {
                 CgValue::StrPtr(value)
             } else if function.list_parameters.contains(parameter) {
                 CgValue::ListPtr(value)
+            } else if let Some((_, class)) = instance {
+                CgValue::Instance {
+                    class: class.clone(),
+                    pointer: value,
+                }
             } else {
                 CgValue::Int(value)
             };

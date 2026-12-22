@@ -701,3 +701,29 @@ fn parity_element_attribute_access() {
     assert_eq!(native.status, 0);
     assert!(String::from_utf8_lossy(&native.stdout).contains("<p>Ada 2 3</p>"));
 }
+
+#[test]
+fn parity_element_instance_parameter() {
+    let source = write_local_workload(
+        "element-instance-param",
+        concat!(
+            "class User:\n",
+            "    def __init__(self, name: str):\n",
+            "        self.name = name\n\n\n",
+            "def badge(user: User):\n",
+            "    return <p>{user.name}</p>\n\n\n",
+            "print(badge(User(\"Ada\")))\n",
+        ),
+    );
+    let native = run_rune_native(&source);
+    let fallback = run_rune_fallback(&source);
+    assert_same(
+        "element instance parameter/native-fallback",
+        &source,
+        &native,
+        &fallback,
+    );
+    remove_workload(&source);
+    assert_eq!(native.status, 0);
+    assert!(String::from_utf8_lossy(&native.stdout).contains("<p>Ada</p>"));
+}
