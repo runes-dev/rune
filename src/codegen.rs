@@ -84,10 +84,13 @@ impl Generator {
         ];
         let mut env = Env::new();
         for parameter in &function.parameters {
-            env.insert(
-                parameter.clone(),
-                CgValue::Int(format!("%{}", sanitize(parameter))),
-            );
+            let value = format!("%{}", sanitize(parameter));
+            let value = if function.string_parameters.contains(parameter) {
+                CgValue::StrPtr(value)
+            } else {
+                CgValue::Int(value)
+            };
+            env.insert(parameter.clone(), value);
         }
         let exit = self.block("exit");
         let terminated = self.statements(&mut lines, &function.body, &mut env, &exit);
@@ -570,10 +573,11 @@ impl Generator {
             return CgValue::Int(format!("%{result}"));
         }
         let values = self.ordered_arguments(name, evaluated);
-        let arguments: Vec<String> = values
-            .iter()
-            .map(|value| format!("i64 {}", value.as_int()))
-            .collect();
+        let mut arguments = Vec::with_capacity(values.len());
+        for value in values {
+            let value = self.as_i64(lines, value);
+            arguments.push(format!("i64 {value}"));
+        }
         let temp = self.temp("call");
         lines.push(format!(
             "%{temp} = call i64 @rune_{}({})",
@@ -702,6 +706,16 @@ fn sanitize(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_string_parameter_is_a_pointer() {
+        let items =
+            crate::parser::parse("def greet(name: str):\n    print(name)\n\n\ngreet(\"hi\")\n")
+                .unwrap();
+        let ir = emit_ir(&items);
+        assert!(ir.contains("ptr %name"), "{ir}");
+        assert!(ir.contains("ptrtoint"), "{ir}");
+    }
 
     #[test]
     fn test_static_element_is_compiled_to_a_string() {

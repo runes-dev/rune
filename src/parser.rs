@@ -52,7 +52,7 @@ impl Parser {
         self.expect(&Token::Def)?;
         let name = self.take_name()?;
         self.expect(&Token::LParen)?;
-        let parameters = self.parameters()?;
+        let (parameters, string_parameters) = self.parameters()?;
         self.expect(&Token::RParen)?;
         if self.peek() == &Token::Arrow {
             self.advance();
@@ -63,17 +63,24 @@ impl Parser {
         Ok(Function {
             name,
             parameters,
+            string_parameters,
             body,
         })
     }
 
-    fn parameters(&mut self) -> Result<Vec<String>, String> {
+    fn parameters(&mut self) -> Result<(Vec<String>, Vec<String>), String> {
         let mut parameters = Vec::new();
+        let mut string_parameters = Vec::new();
         while self.peek() != &Token::RParen {
-            parameters.push(self.take_name()?);
+            let name = self.take_name()?;
+            let mut is_string = false;
             if self.peek() == &Token::Colon {
                 self.advance();
-                self.skip_annotation()?;
+                is_string = self.skip_annotation()?;
+            }
+            parameters.push(name.clone());
+            if is_string {
+                string_parameters.push(name);
             }
             if self.peek() == &Token::Comma {
                 self.advance();
@@ -81,13 +88,17 @@ impl Parser {
                 break;
             }
         }
-        Ok(parameters)
+        Ok((parameters, string_parameters))
     }
 
     /// Skips one annotation, including subscripts such as `list[str]`.
-    fn skip_annotation(&mut self) -> Result<(), String> {
+    /// Skips one annotation and reports whether it is `str`.
+    fn skip_annotation(&mut self) -> Result<bool, String> {
+        let mut is_string = matches!(self.peek(), Token::Name(name) if name == "str")
+            && self.tokens.get(self.position + 1) != Some(&Token::LBracket);
         self.take_name()?;
         while self.peek() == &Token::LBracket {
+            is_string = false;
             self.advance();
             self.skip_annotation()?;
             while self.peek() == &Token::Comma {
@@ -96,7 +107,7 @@ impl Parser {
             }
             self.expect(&Token::RBracket)?;
         }
-        Ok(())
+        Ok(is_string)
     }
 
     fn class(&mut self) -> Result<ast::Class, String> {
@@ -565,6 +576,16 @@ mod tests {
             panic!("expected a function");
         };
         assert_eq!(function.parameters, vec!["a".to_string(), "b".to_string()]);
+    }
+
+    #[test]
+    fn test_parse_records_string_parameters() {
+        let items = parse("def f(a: str, b: int):\n    return a\n").unwrap();
+        let Item::Function(function) = &items[0] else {
+            panic!("expected a function");
+        };
+        assert_eq!(function.parameters, vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(function.string_parameters, vec!["a".to_string()]);
     }
 
     #[test]

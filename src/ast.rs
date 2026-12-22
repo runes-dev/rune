@@ -84,6 +84,8 @@ pub enum Stmt {
 pub struct Function {
     pub name: String,
     pub parameters: Vec<String>,
+    /// Parameters annotated `str`, passed as pointers by the native ABI.
+    pub string_parameters: Vec<String>,
     pub body: Vec<Stmt>,
 }
 
@@ -255,6 +257,7 @@ mod tests {
         let function = Function {
             name: "f".to_string(),
             parameters: Vec::new(),
+            string_parameters: Vec::new(),
             body: vec![statement],
         };
         assert!(!needs_interpreter(&[Item::Function(function)]));
