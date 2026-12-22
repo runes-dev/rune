@@ -163,12 +163,31 @@ pub enum Stmt {
         index: Expr,
         value: Expr,
     },
+    Try {
+        body: Vec<Stmt>,
+        handlers: Vec<Handler>,
+        else_body: Vec<Stmt>,
+        finally_body: Vec<Stmt>,
+    },
+    /// `raise` with an optional exception value.
+    Raise(Option<Expr>),
     SetAttribute {
         object: String,
         name: String,
         value: Expr,
     },
     Expr(Expr),
+}
+
+/// One `except` clause of a `try` statement.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Handler {
+    /// The exception type expression, such as `ValueError` or
+    /// `(ValueError, KeyError)`; `None` catches everything.
+    pub exception: Option<Expr>,
+    /// The name after `as`.
+    pub name: Option<String>,
+    pub body: Vec<Stmt>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -493,7 +512,9 @@ impl Checker<'_> {
             | Stmt::Continue
             | Stmt::AugAssign { .. }
             | Stmt::AssignTargets { .. }
-            | Stmt::SetSubscript { .. } => true,
+            | Stmt::SetSubscript { .. }
+            | Stmt::Try { .. }
+            | Stmt::Raise(_) => true,
             Stmt::Pass => false,
             Stmt::Return(value) | Stmt::Expr(value) => self.expression(value),
             Stmt::Assign { name, value } => {

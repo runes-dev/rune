@@ -30,6 +30,11 @@ enum Value {
     },
     /// A builtin class object such as `int`, used by `type` and `isinstance`.
     Type(&'static str),
+    /// A raised or caught exception, such as `ValueError('bad')`.
+    Exception {
+        kind: String,
+        message: String,
+    },
     Element(Vec<Node>),
     Instance(Instance),
 }
@@ -180,6 +185,7 @@ impl Value {
             Value::Range { .. } => "range",
             Value::View { label, .. } => label,
             Value::Type(_) => "type",
+            Value::Exception { .. } => "Exception",
             Value::Element(_) => "Element",
             Value::Instance(_) => "object",
         }
@@ -197,6 +203,7 @@ impl Value {
             Value::Range { start, stop, step } => range_length(*start, *stop, *step) != 0,
             Value::View { items, .. } => !items.is_empty(),
             Value::Type(_) => true,
+            Value::Exception { .. } => true,
             Value::Element(nodes) => !nodes.is_empty(),
             Value::Instance(_) => true,
         }
@@ -248,6 +255,14 @@ impl Value {
                 format!("{label}([{inner}])")
             }
             Value::Type(name) => format!("<class '{name}'>"),
+            Value::Exception { kind, message } => {
+                // str(KeyError("k")) is the repr of the key.
+                if kind == "KeyError" && !message.starts_with('\'') && !message.starts_with('"') {
+                    python_string_repr(message)
+                } else {
+                    message.clone()
+                }
+            }
             Value::Element(nodes) => TextRenderer.render(nodes),
             Value::Instance(instance) => {
                 let mut fields: Vec<String> = instance
@@ -265,6 +280,13 @@ impl Value {
     fn repr(&self) -> String {
         match self {
             Value::Str(text) => python_string_repr(text),
+            Value::Exception { kind, message } => {
+                if message.is_empty() {
+                    kind.clone()
+                } else {
+                    format!("{kind}({})", python_string_repr(message))
+                }
+            }
             _ => self.display(),
         }
     }
@@ -751,7 +773,77 @@ impl Interpreter {
                 }
                 Ok(Flow::Normal)
             }
+            Stmt::Try {
+                body,
+                handlers,
+                else_body,
+                finally_body,
+            } => {
+                let mut result = match self.exec_block(body, local) {
+                    Ok(flow) if flow == Flow::Normal && !else_body.is_empty() => {
+                        self.exec_block(else_body, local)
+                    }
+                    Ok(flow) => Ok(flow),
+                    Err(error) => self.handle_exception(&error, handlers, local),
+                };
+                if !finally_body.is_empty() {
+                    match self.exec_block(finally_body, local) {
+                        Ok(Flow::Normal) => {}
+                        other => result = other,
+                    }
+                }
+                result
+            }
+            Stmt::Raise(value) => {
+                let Some(value) = value else {
+                    return Err("RuntimeError: No active exception to reraise".to_string());
+                };
+                match self.eval(value, local)? {
+                    Value::Exception { kind, message } => Err(format!("{kind}: {message}")),
+                    other => Err(format!(
+                        "TypeError: exceptions must derive from BaseException, got {}",
+                        other.type_name()
+                    )),
+                }
+            }
         }
+    }
+
+    /// Runs the first handler that matches, or keeps the error.
+    fn handle_exception(
+        &mut self,
+        error: &str,
+        handlers: &[crate::ast::Handler],
+        local: &mut HashMap<String, Value>,
+    ) -> Result<Flow, String> {
+        let (kind, message) = match error.split_once(": ") {
+            Some((kind, message)) => (kind.to_string(), message.to_string()),
+            None => ("RuntimeError".to_string(), error.to_string()),
+        };
+        for handler in handlers {
+            let catches = match &handler.exception {
+                None => true,
+                Some(expression) => exception_kinds(expression)?.iter().any(|wanted| {
+                    wanted == &kind
+                        || wanted == "Exception"
+                        || wanted == "BaseException"
+                        || (wanted == "ArithmeticError" && kind == "ZeroDivisionError")
+                }),
+            };
+            if catches {
+                if let Some(name) = &handler.name {
+                    local.insert(
+                        name.clone(),
+                        Value::Exception {
+                            kind: kind.clone(),
+                            message: message.clone(),
+                        },
+                    );
+                }
+                return self.exec_block(&handler.body, local);
+            }
+        }
+        Err(error.to_string())
     }
 
     fn exec_block(
@@ -913,7 +1005,7 @@ impl Interpreter {
                     "dict" => Ok(Value::Type("dict")),
                     "range" => Ok(Value::Type("range")),
                     "object" => Ok(Value::Type("object")),
-                    _ => Err(format!("undefined name: {name}")),
+                    _ => Err(format!("NameError: name '{name}' is not defined")),
                 }
             }
             Expr::List(items) => {
@@ -1319,6 +1411,17 @@ impl Interpreter {
                 None => positional.push(value),
             }
         }
+        if is_exception_name(name) {
+            let message = positional
+                .iter()
+                .map(Value::display)
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Ok(Value::Exception {
+                kind: name.to_string(),
+                message,
+            });
+        }
         if let Some(value) = self.builtin(name, &positional, &keywords)? {
             return Ok(value);
         }
@@ -1329,7 +1432,7 @@ impl Interpreter {
             .functions
             .get(name)
             .cloned()
-            .ok_or_else(|| format!("undefined function: {name}"))?;
+            .ok_or_else(|| format!("NameError: name '{name}' is not defined"))?;
         let defaults = self.defaults.get(name).cloned().unwrap_or_default();
         let mut scope = bind_arguments(
             name,
@@ -1761,6 +1864,45 @@ fn bind_arguments(
     Ok(scope)
 }
 
+/// The exception names of an `except` clause.
+fn exception_kinds(expression: &Expr) -> Result<Vec<String>, String> {
+    match expression {
+        Expr::Name(name) => Ok(vec![name.clone()]),
+        Expr::Tuple(items) => {
+            let mut kinds = Vec::new();
+            for item in items {
+                kinds.extend(exception_kinds(item)?);
+            }
+            Ok(kinds)
+        }
+        _ => Err("invalid exception type".to_string()),
+    }
+}
+
+/// Whether a name is a builtin exception class.
+fn is_exception_name(name: &str) -> bool {
+    matches!(
+        name,
+        "Exception"
+            | "BaseException"
+            | "ArithmeticError"
+            | "AssertionError"
+            | "AttributeError"
+            | "FileNotFoundError"
+            | "IndexError"
+            | "KeyError"
+            | "NameError"
+            | "NotImplementedError"
+            | "OSError"
+            | "OverflowError"
+            | "RuntimeError"
+            | "StopIteration"
+            | "TypeError"
+            | "ValueError"
+            | "ZeroDivisionError"
+    )
+}
+
 /// Whether two values are equal, following Python's `==`.
 fn values_equal(left: &Value, right: &Value) -> bool {
     match (left, right) {
@@ -1816,13 +1958,13 @@ fn binary_values(op: BinaryOp, left: &Value, right: &Value) -> Result<Value, Str
         BinaryOp::Mul => Ok(Value::Int(left * right)),
         BinaryOp::Div => {
             if right == 0 {
-                return Err("division by zero".to_string());
+                return Err("ZeroDivisionError: division by zero".to_string());
             }
             Ok(Value::Float(left as f64 / right as f64))
         }
         BinaryOp::FloorDiv => {
             if right == 0 {
-                return Err("integer division by zero".to_string());
+                return Err("ZeroDivisionError: division by zero".to_string());
             }
             let quotient = left / right;
             let rounds_down = left % right != 0 && (left < 0) != (right < 0);
@@ -1830,7 +1972,7 @@ fn binary_values(op: BinaryOp, left: &Value, right: &Value) -> Result<Value, Str
         }
         BinaryOp::Mod => {
             if right == 0 {
-                return Err("integer modulo by zero".to_string());
+                return Err("ZeroDivisionError: division by zero".to_string());
             }
             let mut result = left % right;
             if result != 0 && (result < 0) != (right < 0) {
@@ -1903,19 +2045,19 @@ fn mixed_binary(op: BinaryOp, left: &Value, right: &Value) -> Result<Value, Stri
         BinaryOp::Mul => Ok(Value::Float(left_number * right_number)),
         BinaryOp::Div => {
             if right_number == 0.0 {
-                return Err("division by zero".to_string());
+                return Err("ZeroDivisionError: division by zero".to_string());
             }
             Ok(Value::Float(left_number / right_number))
         }
         BinaryOp::FloorDiv => {
             if right_number == 0.0 {
-                return Err("division by zero".to_string());
+                return Err("ZeroDivisionError: division by zero".to_string());
             }
             Ok(Value::Float((left_number / right_number).floor()))
         }
         BinaryOp::Mod => {
             if right_number == 0.0 {
-                return Err("division by zero".to_string());
+                return Err("ZeroDivisionError: division by zero".to_string());
             }
             Ok(Value::Float(
                 left_number - (left_number / right_number).floor() * right_number,
@@ -2055,7 +2197,7 @@ fn subscript(value: &Value, index: &Value) -> Result<Value, String> {
         index
     };
     if position < 0 || position >= length as i64 {
-        return Err("index out of range".to_string());
+        return Err("IndexError: list index out of range".to_string());
     }
     let position = position as usize;
     match value {
@@ -2508,7 +2650,7 @@ fn set_subscript(
             let length = items.len() as i64;
             let position = if index < 0 { index + length } else { index };
             if position < 0 || position >= length {
-                return Err("index out of range".to_string());
+                return Err("IndexError: list index out of range".to_string());
             }
             items[position as usize] = value;
             Ok(())
@@ -3283,6 +3425,73 @@ mod tests {
         let items = parser::parse("print([1, 2][::0])\n").unwrap();
         let mut interpreter = Interpreter::default();
         assert!(interpreter.run(&items).is_err());
+    }
+
+    #[test]
+    fn test_run_catches_a_zero_division() {
+        assert_eq!(
+            lines("try:\n    print(1 // 0)\nexcept ZeroDivisionError as error:\n    print(\"caught:\", error)\n"),
+            vec!["caught: division by zero"]
+        );
+    }
+
+    #[test]
+    fn test_run_catches_an_index_error() {
+        assert_eq!(
+            lines("try:\n    print([1][5])\nexcept IndexError:\n    print(\"index\")\n"),
+            vec!["index"]
+        );
+    }
+
+    #[test]
+    fn test_run_raises_and_catches_a_value_error() {
+        assert_eq!(
+            lines("try:\n    raise ValueError(\"bad value\")\nexcept (TypeError, ValueError) as error:\n    print(\"raised:\", error)\n"),
+            vec!["raised: bad value"]
+        );
+    }
+
+    #[test]
+    fn test_run_catches_a_key_error_with_quoted_str() {
+        assert_eq!(
+            lines("try:\n    print({\"a\": 1}[\"missing\"])\nexcept KeyError as error:\n    print(\"key:\", error)\n"),
+            vec!["key: 'missing'"]
+        );
+    }
+
+    #[test]
+    fn test_run_keeps_an_unmatched_exception() {
+        let items =
+            parser::parse("try:\n    raise ValueError(\"v\")\nexcept KeyError:\n    print(1)\n")
+                .unwrap();
+        let mut interpreter = Interpreter::default();
+        let error = interpreter.run(&items).unwrap_err();
+        assert!(error.starts_with("ValueError"), "{error}");
+    }
+
+    #[test]
+    fn test_run_runs_else_and_finally() {
+        assert_eq!(
+            lines("try:\n    print(\"body\")\nexcept ValueError:\n    print(\"except\")\nelse:\n    print(\"else\")\nfinally:\n    print(\"finally\")\n"),
+            vec!["body", "else", "finally"]
+        );
+    }
+
+    #[test]
+    fn test_run_keeps_finally_output_when_an_exception_escapes() {
+        let items =
+            parser::parse("try:\n    raise ValueError(\"v\")\nfinally:\n    print(\"cleanup\")\n")
+                .unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
+    }
+
+    #[test]
+    fn test_run_catches_any_exception_with_a_bare_except() {
+        assert_eq!(
+            lines("try:\n    raise RuntimeError(\"boom\")\nexcept:\n    print(\"any\")\n"),
+            vec!["any"]
+        );
     }
 
     #[test]

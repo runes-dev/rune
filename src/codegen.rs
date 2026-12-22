@@ -275,7 +275,9 @@ impl Generator {
                 | Stmt::Continue
                 | Stmt::AugAssign { .. }
                 | Stmt::AssignTargets { .. }
-                | Stmt::SetSubscript { .. } => panic!("this statement is not compiled"),
+                | Stmt::SetSubscript { .. }
+                | Stmt::Try { .. }
+                | Stmt::Raise(_) => panic!("this statement is not compiled"),
                 Stmt::If {
                     condition,
                     then_body,

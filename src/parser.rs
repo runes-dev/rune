@@ -290,6 +290,17 @@ impl Parser {
                 self.end_statement()?;
                 Ok(Stmt::Pass)
             }
+            Token::Try => self.try_statement(),
+            Token::Raise => {
+                self.advance();
+                let value = if matches!(self.peek(), Token::Newline) {
+                    None
+                } else {
+                    Some(self.expression()?)
+                };
+                self.end_statement()?;
+                Ok(Stmt::Raise(value))
+            }
             Token::Return => {
                 self.advance();
                 let value = self.expression()?;
@@ -359,6 +370,57 @@ impl Parser {
             items.push(self.expression()?);
         }
         Ok(Expr::Tuple(items))
+    }
+
+    fn try_statement(&mut self) -> Result<Stmt, String> {
+        self.expect(&Token::Try)?;
+        self.header()?;
+        let body = self.body()?;
+        let mut handlers = Vec::new();
+        while self.peek() == &Token::Except {
+            self.advance();
+            let exception = if self.peek() == &Token::Colon {
+                None
+            } else {
+                Some(self.expression()?)
+            };
+            let name = if matches!(self.peek(), Token::Name(word) if word == "as") {
+                self.advance();
+                Some(self.take_name()?)
+            } else {
+                None
+            };
+            self.header()?;
+            let handler_body = self.body()?;
+            handlers.push(ast::Handler {
+                exception,
+                name,
+                body: handler_body,
+            });
+        }
+        let else_body = if self.peek() == &Token::Else {
+            self.advance();
+            self.header()?;
+            self.body()?
+        } else {
+            Vec::new()
+        };
+        let finally_body = if self.peek() == &Token::Finally {
+            self.advance();
+            self.header()?;
+            self.body()?
+        } else {
+            Vec::new()
+        };
+        if handlers.is_empty() && finally_body.is_empty() {
+            return Err("try needs an except or a finally clause".to_string());
+        }
+        Ok(Stmt::Try {
+            body,
+            handlers,
+            else_body,
+            finally_body,
+        })
     }
 
     fn for_loop(&mut self) -> Result<Stmt, String> {
