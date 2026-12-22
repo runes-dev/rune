@@ -115,17 +115,26 @@ pub fn needs_interpreter(items: &[Item]) -> bool {
     let mut checker = Checker {
         functions,
         stack: Vec::new(),
+        lists: std::collections::HashSet::new(),
     };
-    items.iter().any(|item| match item {
-        Item::Class(_) => true,
-        Item::Function(function) => checker.function(function),
-        Item::Stmt(statement) => checker.statement(statement),
-    })
+    for item in items {
+        let needs = match item {
+            Item::Class(_) => true,
+            Item::Function(function) => checker.function(function),
+            Item::Stmt(statement) => checker.statement(statement),
+        };
+        if needs {
+            return true;
+        }
+    }
+    false
 }
 
 struct Checker<'a> {
     functions: HashMap<String, &'a Function>,
     stack: Vec<String>,
+    /// Names assigned a list literal earlier in the same straight-line body.
+    lists: std::collections::HashSet<String>,
 }
 
 impl Checker<'_> {
@@ -148,7 +157,14 @@ impl Checker<'_> {
                     || else_body.iter().any(|body| self.statement(body))
             }
             Stmt::Return(value) | Stmt::Expr(value) => self.expression(value),
-            Stmt::Assign { value, .. } => self.expression(value),
+            Stmt::Assign { name, value } => {
+                if matches!(value, Expr::List(_)) {
+                    self.lists.insert(name.clone());
+                } else {
+                    self.lists.remove(name);
+                }
+                self.expression(value)
+            }
             Stmt::SetAttribute { .. } => true,
         }
     }
@@ -243,15 +259,14 @@ impl Checker<'_> {
                 ..
             } => {
                 if target.contains(',') {
-                    true
-                } else {
-                    match crate::parser::parse_expression(iterable) {
-                        Ok(Expr::List(items)) => {
-                            items.iter().any(|item| self.expression(item)) || self.template(body)
-                        }
-                        _ => true,
-                    }
+                    return true;
                 }
+                let iterable_ok = match crate::parser::parse_expression(iterable) {
+                    Ok(Expr::List(items)) => !items.iter().any(|item| self.expression(item)),
+                    Ok(Expr::Name(name)) => self.lists.contains(&name),
+                    _ => false,
+                };
+                !iterable_ok || self.template(body)
             }
             Node::Component {
                 name,

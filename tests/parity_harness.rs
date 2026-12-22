@@ -453,3 +453,22 @@ fn parity_component_in_element() {
     assert_eq!(native.status, 0);
     assert!(String::from_utf8_lossy(&native.stdout).contains("<b>x</b>"));
 }
+
+#[test]
+fn parity_element_with_loop_over_a_named_list() {
+    let source = write_local_workload(
+        "element-loop-name",
+        "items = [1, 2]\nprint(<ul>{ for item in items: <li>{item}</li> }</ul>)\n",
+    );
+    let native = run_rune_native(&source);
+    let fallback = run_rune_fallback(&source);
+    assert_same(
+        "element loop name/native-fallback",
+        &source,
+        &native,
+        &fallback,
+    );
+    remove_workload(&source);
+    assert_eq!(native.status, 0);
+    assert!(String::from_utf8_lossy(&native.stdout).contains("<ul><li>1</li><li>2</li></ul>"));
+}
