@@ -6,6 +6,7 @@ pub mod cache;
 pub mod check_command;
 pub mod cli;
 pub mod codegen;
+pub mod element;
 pub mod format_command;
 pub mod init_command;
 pub mod interp;

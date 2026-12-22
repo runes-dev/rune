@@ -1,0 +1,369 @@
+//! The neutral element IR a template lowers to.
+//!
+//! The IR has six node kinds: element, component, text, expression,
+//! condition and loop. It carries no HTML, DOM or framework semantics.
+
+/// A source location, with a 1-based line and column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Position {
+    pub line: usize,
+    pub column: usize,
+}
+
+impl Position {
+    pub fn new(line: usize, column: usize) -> Self {
+        Self { line, column }
+    }
+
+    fn to_json(&self) -> String {
+        format!("{{\"line\":{},\"column\":{}}}", self.line, self.column)
+    }
+}
+
+/// The value of one attribute or prop.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AttributeValue {
+    /// A quoted string, for example `class="primary"`.
+    Text(String),
+    /// A Python expression, for example `class={variant}`.
+    Expression(String),
+}
+
+/// One attribute of an element or one prop of a component.
+///
+/// A bare attribute, for example `disabled`, has no value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Attribute {
+    pub name: String,
+    pub value: Option<AttributeValue>,
+}
+
+/// One node of the neutral element IR.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Node {
+    /// An intrinsic element, written with a lowercase tag name.
+    Element {
+        tag: String,
+        attributes: Vec<Attribute>,
+        children: Vec<Node>,
+        position: Position,
+    },
+    /// A component call, written with an uppercase name.
+    Component {
+        name: String,
+        props: Vec<Attribute>,
+        children: Vec<Node>,
+        position: Position,
+    },
+    /// Literal text between tags.
+    Text { value: String, position: Position },
+    /// A Python expression inside braces.
+    Expression { source: String, position: Position },
+    /// A Python `if` and optional `else` inside braces.
+    Condition {
+        condition: String,
+        then_body: Vec<Node>,
+        else_body: Vec<Node>,
+        position: Position,
+    },
+    /// A Python `for` inside braces.
+    Loop {
+        target: String,
+        iterable: String,
+        body: Vec<Node>,
+        position: Position,
+    },
+}
+
+impl Node {
+    /// Serializes this node as one JSON object.
+    pub fn to_json(&self) -> String {
+        match self {
+            Node::Element {
+                tag,
+                attributes,
+                children,
+                position,
+            } => format!(
+                "{{\"kind\":\"element\",\"tag\":{},\"attributes\":{},\"children\":{},\"position\":{}}}",
+                string(tag),
+                attributes_json(attributes),
+                nodes_json(children),
+                position.to_json()
+            ),
+            Node::Component {
+                name,
+                props,
+                children,
+                position,
+            } => format!(
+                "{{\"kind\":\"component\",\"name\":{},\"props\":{},\"children\":{},\"position\":{}}}",
+                string(name),
+                attributes_json(props),
+                nodes_json(children),
+                position.to_json()
+            ),
+            Node::Text { value, position } => format!(
+                "{{\"kind\":\"text\",\"value\":{},\"position\":{}}}",
+                string(value),
+                position.to_json()
+            ),
+            Node::Expression { source, position } => format!(
+                "{{\"kind\":\"expression\",\"source\":{},\"position\":{}}}",
+                string(source),
+                position.to_json()
+            ),
+            Node::Condition {
+                condition,
+                then_body,
+                else_body,
+                position,
+            } => format!(
+                "{{\"kind\":\"condition\",\"condition\":{},\"then\":{},\"else\":{},\"position\":{}}}",
+                string(condition),
+                nodes_json(then_body),
+                nodes_json(else_body),
+                position.to_json()
+            ),
+            Node::Loop {
+                target,
+                iterable,
+                body,
+                position,
+            } => format!(
+                "{{\"kind\":\"loop\",\"target\":{},\"iterable\":{},\"body\":{},\"position\":{}}}",
+                string(target),
+                string(iterable),
+                nodes_json(body),
+                position.to_json()
+            ),
+        }
+    }
+}
+
+/// Serializes a lowered template as one JSON array of nodes.
+///
+/// A fragment contributes no node of its own, so its children are the
+/// nodes of the array.
+pub fn to_json(nodes: &[Node]) -> String {
+    nodes_json(nodes)
+}
+
+fn nodes_json(nodes: &[Node]) -> String {
+    let items: Vec<String> = nodes.iter().map(Node::to_json).collect();
+    format!("[{}]", items.join(","))
+}
+
+fn attributes_json(attributes: &[Attribute]) -> String {
+    let items: Vec<String> = attributes.iter().map(attribute_json).collect();
+    format!("[{}]", items.join(","))
+}
+
+fn attribute_json(attribute: &Attribute) -> String {
+    let value = match &attribute.value {
+        Some(AttributeValue::Text(text)) => {
+            format!("{{\"kind\":\"text\",\"value\":{}}}", string(text))
+        }
+        Some(AttributeValue::Expression(source)) => {
+            format!("{{\"kind\":\"expression\",\"source\":{}}}", string(source))
+        }
+        None => "null".to_string(),
+    };
+    format!(
+        "{{\"name\":{},\"value\":{}}}",
+        string(&attribute.name),
+        value
+    )
+}
+
+fn string(value: &str) -> String {
+    let mut output = String::from("\"");
+    for character in value.chars() {
+        match character {
+            '"' => output.push_str("\\\""),
+            '\\' => output.push_str("\\\\"),
+            '\n' => output.push_str("\\n"),
+            '\r' => output.push_str("\\r"),
+            '\t' => output.push_str("\\t"),
+            control if control <= '\u{1f}' => {
+                output.push_str(&format!("\\u{:04x}", control as u32));
+            }
+            other => output.push(other),
+        }
+    }
+    output.push('"');
+    output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn position(line: usize, column: usize) -> Position {
+        Position::new(line, column)
+    }
+
+    #[test]
+    fn test_position_is_one_based() {
+        assert_eq!(position(3, 12).to_json(), "{\"line\":3,\"column\":12}");
+    }
+
+    #[test]
+    fn test_text_node_lowers_to_text() {
+        let node = Node::Text {
+            value: "No users".to_string(),
+            position: position(4, 20),
+        };
+        assert_eq!(
+            node.to_json(),
+            "{\"kind\":\"text\",\"value\":\"No users\",\"position\":{\"line\":4,\"column\":20}}"
+        );
+    }
+
+    #[test]
+    fn test_expression_node_keeps_python_source() {
+        let node = Node::Expression {
+            source: "index + 1".to_string(),
+            position: position(5, 21),
+        };
+        assert_eq!(
+            node.to_json(),
+            "{\"kind\":\"expression\",\"source\":\"index + 1\",\"position\":{\"line\":5,\"column\":21}}"
+        );
+    }
+
+    #[test]
+    fn test_element_node_carries_attributes_and_children() {
+        let node = Node::Element {
+            tag: "button".to_string(),
+            attributes: vec![
+                Attribute {
+                    name: "class".to_string(),
+                    value: Some(AttributeValue::Text("primary".to_string())),
+                },
+                Attribute {
+                    name: "disabled".to_string(),
+                    value: None,
+                },
+            ],
+            children: vec![Node::Expression {
+                source: "label".to_string(),
+                position: position(3, 51),
+            }],
+            position: position(3, 12),
+        };
+        assert_eq!(
+            node.to_json(),
+            concat!(
+                "{\"kind\":\"element\",\"tag\":\"button\",",
+                "\"attributes\":[",
+                "{\"name\":\"class\",\"value\":{\"kind\":\"text\",\"value\":\"primary\"}},",
+                "{\"name\":\"disabled\",\"value\":null}",
+                "],",
+                "\"children\":[",
+                "{\"kind\":\"expression\",\"source\":\"label\",\"position\":{\"line\":3,\"column\":51}}",
+                "],",
+                "\"position\":{\"line\":3,\"column\":12}}"
+            )
+        );
+    }
+
+    #[test]
+    fn test_component_node_uses_props() {
+        let node = Node::Component {
+            name: "AdminBadge".to_string(),
+            props: vec![Attribute {
+                name: "size".to_string(),
+                value: Some(AttributeValue::Expression("large".to_string())),
+            }],
+            children: Vec::new(),
+            position: position(5, 17),
+        };
+        assert_eq!(
+            node.to_json(),
+            concat!(
+                "{\"kind\":\"component\",\"name\":\"AdminBadge\",",
+                "\"props\":[{\"name\":\"size\",\"value\":{\"kind\":\"expression\",\"source\":\"large\"}}],",
+                "\"children\":[],",
+                "\"position\":{\"line\":5,\"column\":17}}"
+            )
+        );
+    }
+
+    #[test]
+    fn test_condition_node_holds_both_branches() {
+        let node = Node::Condition {
+            condition: "user.is_admin".to_string(),
+            then_body: vec![Node::Component {
+                name: "AdminBadge".to_string(),
+                props: Vec::new(),
+                children: Vec::new(),
+                position: position(5, 17),
+            }],
+            else_body: vec![Node::Component {
+                name: "UserBadge".to_string(),
+                props: Vec::new(),
+                children: Vec::new(),
+                position: position(7, 17),
+            }],
+            position: position(4, 9),
+        };
+        assert_eq!(
+            node.to_json(),
+            concat!(
+                "{\"kind\":\"condition\",\"condition\":\"user.is_admin\",",
+                "\"then\":[{\"kind\":\"component\",\"name\":\"AdminBadge\",\"props\":[],\"children\":[],\"position\":{\"line\":5,\"column\":17}}],",
+                "\"else\":[{\"kind\":\"component\",\"name\":\"UserBadge\",\"props\":[],\"children\":[],\"position\":{\"line\":7,\"column\":17}}],",
+                "\"position\":{\"line\":4,\"column\":9}}"
+            )
+        );
+    }
+
+    #[test]
+    fn test_loop_node_holds_target_iterable_and_body() {
+        let node = Node::Loop {
+            target: "index, member".to_string(),
+            iterable: "enumerate(users)".to_string(),
+            body: vec![Node::Element {
+                tag: "li".to_string(),
+                attributes: Vec::new(),
+                children: Vec::new(),
+                position: position(9, 29),
+            }],
+            position: position(8, 25),
+        };
+        assert_eq!(
+            node.to_json(),
+            concat!(
+                "{\"kind\":\"loop\",\"target\":\"index, member\",\"iterable\":\"enumerate(users)\",",
+                "\"body\":[{\"kind\":\"element\",\"tag\":\"li\",\"attributes\":[],\"children\":[],\"position\":{\"line\":9,\"column\":29}}],",
+                "\"position\":{\"line\":8,\"column\":25}}"
+            )
+        );
+    }
+
+    #[test]
+    fn test_template_is_a_json_array_of_nodes() {
+        let nodes = vec![Node::Text {
+            value: "a".to_string(),
+            position: position(1, 1),
+        }];
+        assert_eq!(
+            to_json(&nodes),
+            "[{\"kind\":\"text\",\"value\":\"a\",\"position\":{\"line\":1,\"column\":1}}]"
+        );
+    }
+
+    #[test]
+    fn test_empty_template_is_an_empty_array() {
+        assert_eq!(to_json(&[]), "[]");
+    }
+
+    #[test]
+    fn test_string_escapes_json_characters() {
+        assert_eq!(
+            string("quote \" backslash \\ newline \n return \r tab \t control \u{1} kept é <"),
+            "\"quote \\\" backslash \\\\ newline \\n return \\r tab \\t control \\u0001 kept é <\""
+        );
+    }
+}
