@@ -68,6 +68,18 @@ enum Annotation {
     Class(String),
 }
 
+#[derive(Default)]
+struct Parameters {
+    names: Vec<String>,
+    defaults: Vec<Option<Expr>>,
+    keyword_only: Vec<String>,
+    vararg: Option<String>,
+    kwarg: Option<String>,
+    string_parameters: Vec<String>,
+    list_parameters: Vec<String>,
+    instance_parameters: Vec<(String, String)>,
+}
+
 struct Parser {
     tokens: Vec<Token>,
     templates: Vec<Vec<Node>>,
@@ -100,8 +112,7 @@ impl Parser {
         self.expect(&Token::Def)?;
         let name = self.take_name()?;
         self.expect(&Token::LParen)?;
-        let (parameters, string_parameters, list_parameters, instance_parameters) =
-            self.parameters()?;
+        let parameters = self.parameters()?;
         self.expect(&Token::RParen)?;
         if self.peek() == &Token::Arrow {
             self.advance();
@@ -111,34 +122,55 @@ impl Parser {
         let body = self.body()?;
         Ok(Function {
             name,
-            parameters,
-            string_parameters,
-            list_parameters,
-            instance_parameters,
+            parameters: parameters.names,
+            defaults: parameters.defaults,
+            keyword_only: parameters.keyword_only,
+            vararg: parameters.vararg,
+            kwarg: parameters.kwarg,
+            string_parameters: parameters.string_parameters,
+            list_parameters: parameters.list_parameters,
+            instance_parameters: parameters.instance_parameters,
             body,
         })
     }
 
-    fn parameters(
-        &mut self,
-    ) -> Result<(Vec<String>, Vec<String>, Vec<String>, Vec<(String, String)>), String> {
-        let mut parameters = Vec::new();
-        let mut string_parameters = Vec::new();
-        let mut list_parameters = Vec::new();
-        let mut instance_parameters = Vec::new();
+    fn parameters(&mut self) -> Result<Parameters, String> {
+        let mut parameters = Parameters::default();
+        let mut keyword_only = false;
         while self.peek() != &Token::RParen {
-            let name = self.take_name()?;
-            let mut annotation = Annotation::Plain;
-            if self.peek() == &Token::Colon {
+            if self.peek() == &Token::Star {
                 self.advance();
-                annotation = self.skip_annotation()?;
-            }
-            parameters.push(name.clone());
-            match annotation {
-                Annotation::Str => string_parameters.push(name),
-                Annotation::List => list_parameters.push(name),
-                Annotation::Class(class) => instance_parameters.push((name, class)),
-                Annotation::Plain => {}
+                keyword_only = true;
+                if matches!(self.peek(), Token::Name(_)) {
+                    parameters.vararg = Some(self.take_name()?);
+                }
+            } else if self.peek() == &Token::StarStar {
+                self.advance();
+                parameters.kwarg = Some(self.take_name()?);
+            } else {
+                let name = self.take_name()?;
+                let mut annotation = Annotation::Plain;
+                if self.peek() == &Token::Colon {
+                    self.advance();
+                    annotation = self.skip_annotation()?;
+                }
+                let default = if self.peek() == &Token::Eq {
+                    self.advance();
+                    Some(self.expression()?)
+                } else {
+                    None
+                };
+                if keyword_only {
+                    parameters.keyword_only.push(name.clone());
+                }
+                parameters.names.push(name.clone());
+                parameters.defaults.push(default);
+                match annotation {
+                    Annotation::Str => parameters.string_parameters.push(name),
+                    Annotation::List => parameters.list_parameters.push(name),
+                    Annotation::Class(class) => parameters.instance_parameters.push((name, class)),
+                    Annotation::Plain => {}
+                }
             }
             if self.peek() == &Token::Comma {
                 self.advance();
@@ -146,12 +178,7 @@ impl Parser {
                 break;
             }
         }
-        Ok((
-            parameters,
-            string_parameters,
-            list_parameters,
-            instance_parameters,
-        ))
+        Ok(parameters)
     }
 
     /// Skips one annotation, including subscripts such as `list[str]`.

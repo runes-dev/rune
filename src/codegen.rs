@@ -1544,6 +1544,10 @@ fn synthetic_method(class: &Class, method: &Function) -> Function {
     Function {
         name: format!("{}_{}", class.name, method.name),
         parameters: method.parameters.clone(),
+        defaults: method.defaults.clone(),
+        keyword_only: method.keyword_only.clone(),
+        vararg: method.vararg.clone(),
+        kwarg: method.kwarg.clone(),
         string_parameters: method.string_parameters.clone(),
         list_parameters: method.list_parameters.clone(),
         instance_parameters,

@@ -309,6 +309,10 @@ enum Flow {
 pub struct Interpreter {
     functions: HashMap<String, Function>,
     classes: HashMap<String, Class>,
+    /// Default parameter values, evaluated when the def runs.
+    defaults: HashMap<String, Vec<Option<Value>>>,
+    /// Default parameter values of methods, by class and method name.
+    method_defaults: HashMap<(String, String), Vec<Option<Value>>>,
     output: Vec<String>,
     pending: String,
 }
@@ -319,10 +323,17 @@ impl Interpreter {
         for item in items {
             match item {
                 Item::Function(function) => {
+                    let defaults = self.evaluate_defaults(&function.defaults, &mut scope)?;
+                    self.defaults.insert(function.name.clone(), defaults);
                     self.functions
                         .insert(function.name.clone(), function.clone());
                 }
                 Item::Class(class) => {
+                    for method in &class.methods {
+                        let defaults = self.evaluate_defaults(&method.defaults, &mut scope)?;
+                        self.method_defaults
+                            .insert((class.name.clone(), method.name.clone()), defaults);
+                    }
                     self.classes.insert(class.name.clone(), class.clone());
                 }
                 Item::Stmt(statement) => match self.exec(statement, &mut scope)? {
@@ -338,6 +349,20 @@ impl Interpreter {
             self.output.push(std::mem::take(&mut self.pending));
         }
         Ok(self.output.clone())
+    }
+
+    fn evaluate_defaults(
+        &mut self,
+        defaults: &[Option<Expr>],
+        scope: &mut HashMap<String, Value>,
+    ) -> Result<Vec<Option<Value>>, String> {
+        defaults
+            .iter()
+            .map(|default| match default {
+                Some(expression) => Ok(Some(self.eval(expression, scope)?)),
+                None => Ok(None),
+            })
+            .collect()
     }
 
     /// Appends text to stdout, splitting it into lines the way a terminal does.
@@ -824,12 +849,20 @@ impl Interpreter {
         local: &mut HashMap<String, Value>,
     ) -> Result<Value, String> {
         let target = self.eval(object, local)?;
-        let mut values = Vec::with_capacity(args.len());
+        let mut positional = Vec::with_capacity(args.len());
+        let mut keywords = Vec::new();
         for arg in args {
-            values.push(self.eval(&arg.value, local)?);
+            let value = self.eval(&arg.value, local)?;
+            match &arg.name {
+                Some(name) => keywords.push((name.clone(), value)),
+                None => positional.push(value),
+            }
         }
         if !matches!(target, Value::Instance(_)) {
-            return builtin_method(object, local, &target, name, &values);
+            if !keywords.is_empty() {
+                return Err(format!("{}() got an unexpected keyword argument", name));
+            }
+            return builtin_method(object, local, &target, name, &positional);
         }
         let Value::Instance(instance) = target else {
             unreachable!("checked above");
@@ -845,23 +878,24 @@ impl Interpreter {
             .find(|method| method.name == name)
             .cloned()
             .ok_or_else(|| format!("{} has no method {name}", class.name))?;
-        if method.parameters.len() != values.len() + 1 {
-            return Err(format!(
-                "{} expects {} arguments, got {}",
-                name,
-                method.parameters.len() - 1,
-                values.len()
-            ));
-        }
-        let mut scope: HashMap<String, Value> = method
-            .parameters
-            .iter()
-            .skip(1)
+        let defaults = self
+            .method_defaults
+            .get(&(instance.class.clone(), name.to_string()))
             .cloned()
-            .zip(values)
-            .collect();
+            .unwrap_or_default();
+        let defaults = defaults.get(1..).unwrap_or(&[]);
+        let mut scope = bind_arguments(
+            name,
+            &method.parameters[1..],
+            &method.keyword_only,
+            defaults,
+            method.vararg.as_deref(),
+            method.kwarg.as_deref(),
+            positional,
+            keywords,
+        )?;
         let self_name = method.parameters[0].clone();
-        scope.insert(self_name.clone(), Value::Instance(instance));
+        scope.insert(self_name, Value::Instance(instance));
         match self.exec_block(&method.body, &mut scope)? {
             Flow::Return(result) => Ok(result),
             Flow::Normal => Ok(Value::None),
@@ -955,34 +989,17 @@ impl Interpreter {
             .get(name)
             .cloned()
             .ok_or_else(|| format!("undefined function: {name}"))?;
-        if positional.len() > function.parameters.len() {
-            return Err(format!(
-                "{name} expects at most {} arguments, got {}",
-                function.parameters.len(),
-                positional.len()
-            ));
-        }
-        let mut scope: HashMap<String, Value> = function
-            .parameters
-            .iter()
-            .cloned()
-            .zip(positional)
-            .collect();
-        for (keyword, value) in keywords {
-            if !function.parameters.contains(&keyword) {
-                return Err(format!("{name} has no parameter {keyword}"));
-            }
-            if scope.insert(keyword.clone(), value).is_some() {
-                return Err(format!("{name} got multiple values for {keyword}"));
-            }
-        }
-        if scope.len() != function.parameters.len() {
-            return Err(format!(
-                "{name} expects {} arguments, got {}",
-                function.parameters.len(),
-                scope.len()
-            ));
-        }
+        let defaults = self.defaults.get(name).cloned().unwrap_or_default();
+        let mut scope = bind_arguments(
+            name,
+            &function.parameters,
+            &function.keyword_only,
+            &defaults,
+            function.vararg.as_deref(),
+            function.kwarg.as_deref(),
+            positional,
+            keywords,
+        )?;
         match self.exec_block(&function.body, &mut scope)? {
             Flow::Return(result) => Ok(result),
             Flow::Normal => Ok(Value::None),
@@ -1324,6 +1341,78 @@ impl Interpreter {
         };
         Ok(Some(value))
     }
+}
+
+/// Binds call arguments to parameters, following Python's rules.
+fn bind_arguments(
+    name: &str,
+    parameters: &[String],
+    keyword_only: &[String],
+    defaults: &[Option<Value>],
+    vararg: Option<&str>,
+    kwarg: Option<&str>,
+    positional: Vec<Value>,
+    keywords: Vec<(String, Value)>,
+) -> Result<HashMap<String, Value>, String> {
+    let mut scope = HashMap::new();
+    let mut positional = positional.into_iter();
+    for parameter in parameters
+        .iter()
+        .filter(|parameter| !keyword_only.contains(parameter))
+    {
+        match positional.next() {
+            Some(value) => {
+                scope.insert(parameter.clone(), value);
+            }
+            None => break,
+        }
+    }
+    let mut extra_keywords = Vec::new();
+    for (keyword, value) in keywords {
+        if !parameters.contains(&keyword) {
+            if kwarg.is_none() {
+                return Err(format!(
+                    "{name} got an unexpected keyword argument '{keyword}'"
+                ));
+            }
+            extra_keywords.push((Value::Str(keyword), value));
+            continue;
+        }
+        if scope.insert(keyword.clone(), value).is_some() {
+            return Err(format!(
+                "{name} got multiple values for argument '{keyword}'"
+            ));
+        }
+    }
+    for (index, parameter) in parameters.iter().enumerate() {
+        if scope.contains_key(parameter) {
+            continue;
+        }
+        match defaults.get(index).cloned().flatten() {
+            Some(default) => {
+                scope.insert(parameter.clone(), default);
+            }
+            None => return Err(format!("{name} missing required argument '{parameter}'")),
+        }
+    }
+    let rest: Vec<Value> = positional.collect();
+    match vararg {
+        Some(vararg) => {
+            scope.insert(vararg.to_string(), Value::Tuple(rest));
+        }
+        None if !rest.is_empty() => {
+            return Err(format!(
+                "{name} takes {} positional arguments but {} were given",
+                parameters.len(),
+                parameters.len() + rest.len()
+            ))
+        }
+        None => {}
+    }
+    if let Some(kwarg) = kwarg {
+        scope.insert(kwarg.to_string(), Value::Dict(extra_keywords));
+    }
+    Ok(scope)
 }
 
 /// Whether two values are equal, following Python's `==`.
@@ -2846,6 +2935,61 @@ mod tests {
     #[test]
     fn test_run_rejects_a_zero_slice_step() {
         let items = parser::parse("print([1, 2][::0])\n").unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
+    }
+
+    #[test]
+    fn test_run_uses_parameter_defaults() {
+        assert_eq!(
+            lines("def greet(name, greeting=\"Hello\", punctuation=\"!\"):\n    return f\"{greeting}, {name}{punctuation}\"\nprint(greet(\"Ada\"))\nprint(greet(\"Ada\", \"Hi\"))\nprint(greet(\"Ada\", punctuation=\"?\"))\n"),
+            vec!["Hello, Ada!", "Hi, Ada!", "Hello, Ada?"]
+        );
+    }
+
+    #[test]
+    fn test_run_collects_varargs() {
+        assert_eq!(
+            lines("def total(*values):\n    result = 0\n    for value in values:\n        result += value\n    return result\nprint(total())\nprint(total(1, 2, 3))\n"),
+            vec!["0", "6"]
+        );
+    }
+
+    #[test]
+    fn test_run_collects_kwargs() {
+        assert_eq!(
+            lines(
+                "def show(**options):\n    return options\nprint(show(a=1, b=2))\nprint(show())\n"
+            ),
+            vec!["{'a': 1, 'b': 2}", "{}"]
+        );
+    }
+
+    #[test]
+    fn test_run_binds_positional_varargs_and_keywords_together() {
+        assert_eq!(
+            lines("def mixed(first, *rest, keyword=\"k\", **others):\n    return (first, rest, keyword, others)\nprint(mixed(1, 2, 3, keyword=\"x\", extra=4))\n"),
+            vec!["(1, (2, 3), 'x', {'extra': 4})"]
+        );
+    }
+
+    #[test]
+    fn test_run_rejects_a_missing_required_argument() {
+        let items = parser::parse("def f(a, b):\n    return a\nf(1)\n").unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
+    }
+
+    #[test]
+    fn test_run_rejects_an_extra_positional_argument() {
+        let items = parser::parse("def f(a):\n    return a\nf(1, 2)\n").unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
+    }
+
+    #[test]
+    fn test_run_rejects_a_keyword_for_a_bound_parameter() {
+        let items = parser::parse("def f(a):\n    return a\nf(1, a=2)\n").unwrap();
         let mut interpreter = Interpreter::default();
         assert!(interpreter.run(&items).is_err());
     }

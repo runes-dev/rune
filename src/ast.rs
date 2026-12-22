@@ -154,6 +154,14 @@ pub enum Stmt {
 pub struct Function {
     pub name: String,
     pub parameters: Vec<String>,
+    /// Default value expressions, aligned with `parameters`.
+    pub defaults: Vec<Option<Expr>>,
+    /// Parameters declared after `*args`, which only accept a keyword.
+    pub keyword_only: Vec<String>,
+    /// The `*args` parameter, if declared.
+    pub vararg: Option<String>,
+    /// The `**kwargs` parameter, if declared.
+    pub kwarg: Option<String>,
     /// Parameters annotated `str`, passed as pointers by the native ABI.
     pub string_parameters: Vec<String>,
     /// Parameters annotated `list[...]`, passed as heap list pointers.
@@ -223,6 +231,13 @@ struct Checker<'a> {
 
 impl Checker<'_> {
     fn function(&mut self, function: &Function) -> bool {
+        if function.defaults.iter().any(Option::is_some)
+            || !function.keyword_only.is_empty()
+            || function.vararg.is_some()
+            || function.kwarg.is_some()
+        {
+            return true;
+        }
         let mut added = Vec::new();
         for parameter in &function.list_parameters {
             if self.lists.insert(parameter.clone()) {
@@ -899,6 +914,10 @@ mod tests {
         let function = Function {
             name: "f".to_string(),
             parameters: Vec::new(),
+            defaults: Vec::new(),
+            keyword_only: Vec::new(),
+            vararg: None,
+            kwarg: None,
             string_parameters: Vec::new(),
             list_parameters: Vec::new(),
             instance_parameters: Vec::new(),
@@ -917,6 +936,10 @@ mod tests {
         let method = Function {
             name: "greet".to_string(),
             parameters: Vec::new(),
+            defaults: Vec::new(),
+            keyword_only: Vec::new(),
+            vararg: None,
+            kwarg: None,
             string_parameters: Vec::new(),
             list_parameters: Vec::new(),
             instance_parameters: Vec::new(),
