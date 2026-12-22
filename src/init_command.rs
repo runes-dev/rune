@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub fn project_name(name: Option<String>, directory_name: &str) -> String {
     name.unwrap_or_else(|| directory_name.to_string())
@@ -52,7 +52,16 @@ fn has_tool_rune_table(existing: &str) -> bool {
 
 pub fn run(name: Option<String>) -> Result<(), String> {
     let directory = std::env::current_dir().map_err(|error| error.to_string())?;
-    let project = project_name(name, &directory_name(&directory));
+    let created = create(&directory, name)?;
+    for path in created {
+        println!("created {}", path.display());
+    }
+    Ok(())
+}
+
+/// Writes the project files into `directory` and returns their paths.
+pub fn create(directory: &Path, name: Option<String>) -> Result<Vec<PathBuf>, String> {
+    let project = project_name(name, &directory_name(directory));
     let main_path = directory.join("main.py");
     let pyproject_path = directory.join("pyproject.toml");
 
@@ -69,16 +78,14 @@ pub fn run(name: Option<String>) -> Result<(), String> {
     };
 
     std::fs::write(&main_path, main_source()).map_err(|error| error.to_string())?;
-    println!("created {}", main_path.display());
     std::fs::write(&pyproject_path, pyproject_content).map_err(|error| error.to_string())?;
-    println!("created {}", pyproject_path.display());
-    Ok(())
+    Ok(vec![main_path, pyproject_path])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn test_project_name_prefers_the_given_name() {

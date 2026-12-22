@@ -1,7 +1,7 @@
 use crate::{
     build_command, cache, check_command, format_command, init_command, interp, lock_command,
-    manifest, package_command, parser, prompt, search_command, serve_command, task_command,
-    test_command, upgrade_command, venv, watch,
+    manifest, new_command, package_command, parser, prompt, search_command, serve_command,
+    task_command, test_command, upgrade_command, venv, watch,
 };
 use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, ExitCode};
@@ -15,6 +15,7 @@ enum Command {
     Task(TaskOptions),
     Build(PathBuf),
     Init(Option<String>),
+    New(Option<String>),
     Test(Option<PathBuf>),
     Check(CheckOptions),
     Format(FormatOptions),
@@ -99,6 +100,7 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<ExitCode, String> {
         Command::Task(options) => task_command::run(options.name.as_deref(), &options.arguments),
         Command::Build(path) => ok(build_command::run(&path)),
         Command::Init(name) => ok(init_command::run(name)),
+        Command::New(name) => ok(new_command::run(name)),
         Command::Test(directory) => ok(test_command::run(directory.as_deref())),
         Command::Check(options) => ok(check_command::run(options.strict, &options.paths)),
         Command::Format(options) => ok(format_command::run(&options.paths, options.check)),
@@ -190,6 +192,7 @@ fn is_project_command(command: &Command) -> bool {
             | Command::Task(_)
             | Command::Build(_)
             | Command::Init(_)
+            | Command::New(_)
             | Command::Test(_)
             | Command::Check(_)
             | Command::Format(_)
@@ -212,6 +215,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Command, String> {
         "task" => parse_task(arguments.into_iter().skip(1)),
         "build" => parse_build(arguments.into_iter().skip(1)),
         "init" => parse_init(arguments.into_iter().skip(1)),
+        "new" => parse_new(arguments.into_iter().skip(1)),
         "add" => parse_package("add", arguments.into_iter().skip(1), true),
         "remove" => parse_package("remove", arguments.into_iter().skip(1), true),
         "sync" => parse_package("sync", arguments.into_iter().skip(1), false),
@@ -341,6 +345,18 @@ fn parse_package(
         arguments,
         global,
     }))
+}
+
+fn parse_new(args: impl Iterator<Item = String>) -> Result<Command, String> {
+    let mut name = None;
+    for argument in args {
+        match argument.as_str() {
+            value if value.starts_with("--") => return Err(format!("unknown flag: {value}")),
+            value if name.is_none() => name = Some(value.to_string()),
+            value => return Err(format!("unexpected argument: {value}")),
+        }
+    }
+    Ok(Command::New(name))
 }
 
 fn parse_init(args: impl Iterator<Item = String>) -> Result<Command, String> {
@@ -500,6 +516,7 @@ fn usage() -> String {
         "  rune <script>",
         "  rune --version",
         "  rune init [name]",
+        "  rune new [name]",
         "  rune test [directory]",
         "  rune check [--strict] [path...]",
         "  rune format [--check] [path...]",
@@ -1227,6 +1244,29 @@ mod tests {
     #[test]
     fn test_parse_init_rejects_an_unknown_flag() {
         assert!(command(&["init", "--force"]).is_err());
+    }
+
+    #[test]
+    fn test_parse_new_accepts_the_command() {
+        assert_eq!(command(&["new"]), Ok(Command::New(None)));
+    }
+
+    #[test]
+    fn test_parse_new_accepts_a_name() {
+        assert_eq!(
+            command(&["new", "demo"]),
+            Ok(Command::New(Some("demo".to_string())))
+        );
+    }
+
+    #[test]
+    fn test_parse_new_rejects_an_unknown_flag() {
+        assert!(command(&["new", "--force"]).is_err());
+    }
+
+    #[test]
+    fn test_parse_new_rejects_a_second_name() {
+        assert!(command(&["new", "a", "b"]).is_err());
     }
 
     #[test]

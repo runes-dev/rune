@@ -121,3 +121,57 @@ fn remove_tool_rune_section(text: &str) -> String {
         text.to_string()
     }
 }
+
+fn local_project(label: &str) -> PathBuf {
+    let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tmp")
+        .join(format!("rune-new-cli-{label}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    directory
+}
+
+#[test]
+fn test_new_creates_a_named_project() {
+    let directory = local_project("named");
+    let output = Command::new(env!("CARGO_BIN_EXE_rune"))
+        .args(["new", "demo"])
+        .current_dir(&directory)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(directory.join("demo").join("main.py").is_file());
+    assert!(directory.join("demo").join("pyproject.toml").is_file());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Created demo"));
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn test_new_asks_for_the_name() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let directory = local_project("prompt");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rune"))
+        .arg("new")
+        .current_dir(&directory)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"demo\n").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(directory.join("demo").join("main.py").is_file());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Project name"));
+    let _ = std::fs::remove_dir_all(&directory);
+}

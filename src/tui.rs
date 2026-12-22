@@ -39,6 +39,24 @@ pub fn colors_enabled() -> bool {
     env::var_os("NO_COLOR").is_none()
 }
 
+/// ANSI style codes shared by the command line output.
+pub mod ansi {
+    pub const RESET: &str = "\x1b[0m";
+    pub const BOLD: &str = "\x1b[1m";
+    pub const DIM: &str = "\x1b[2m";
+    pub const GREEN: &str = "\x1b[32m";
+    pub const CYAN: &str = "\x1b[36m";
+}
+
+/// Wraps `text` in one ANSI code when colors are enabled.
+pub fn paint(text: &str, code: &str, enabled: bool) -> String {
+    if enabled {
+        format!("{code}{text}{}", ansi::RESET)
+    } else {
+        text.to_string()
+    }
+}
+
 pub fn style_number(value: &str, theme: &Theme) -> String {
     style(value, theme.number)
 }
