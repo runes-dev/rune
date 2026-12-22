@@ -1,3 +1,4 @@
+use crate::element::Renderer;
 use crate::{
     build_command, cache, check_command, format_command, init_command, interp, lock_command,
     manifest, new_command, package_command, parser, prompt, search_command, serve_command,
@@ -726,7 +727,7 @@ fn run_file(options: &RunOptions) -> Result<ExitCode, String> {
     if options.emit_ir {
         if has_elements {
             for nodes in &extracted.templates {
-                println!("{}", crate::element::to_json(nodes));
+                println!("{}", crate::element::JsonRenderer.render(nodes));
             }
             return Ok(ExitCode::SUCCESS);
         }

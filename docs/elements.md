@@ -389,6 +389,7 @@ def Detail(name: str, value: str):
 - Element templates run in the interpreter. The run command detects an element, skips the native cache and evaluates the template.
 - The native (LLVM) subset does not compile elements yet. `rune build` on a template file stops with an error instead of writing a launcher.
 - Printing an element renders markup, for example `print(<p>hi</p>)` prints `<p>hi</p>`.
+- A render adapter decides the output: the console adapter renders markup, and the IR adapter renders JSON.
 - `--emit-ir` prints the element IR as JSON.
 - The default run and `--fallback` share the same interpreter, and their output is compared by the parity tests.
 

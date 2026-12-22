@@ -149,6 +149,31 @@ pub fn to_json(nodes: &[Node]) -> String {
     nodes_json(nodes)
 }
 
+/// A render adapter decides the output format of the neutral IR.
+pub trait Renderer {
+    fn render(&self, nodes: &[Node]) -> String;
+}
+
+/// The console adapter: markup text such as `<p>hi</p>`.
+#[derive(Debug, Default)]
+pub struct TextRenderer;
+
+impl Renderer for TextRenderer {
+    fn render(&self, nodes: &[Node]) -> String {
+        to_text(nodes)
+    }
+}
+
+/// The IR adapter: the JSON form used by `--emit-ir`.
+#[derive(Debug, Default)]
+pub struct JsonRenderer;
+
+impl Renderer for JsonRenderer {
+    fn render(&self, nodes: &[Node]) -> String {
+        to_json(nodes)
+    }
+}
+
 /// Renders a lowered template as markup for a console.
 pub fn to_text(nodes: &[Node]) -> String {
     nodes.iter().map(Node::to_text).collect()
@@ -436,6 +461,24 @@ mod tests {
     #[test]
     fn test_empty_template_is_an_empty_array() {
         assert_eq!(to_json(&[]), "[]");
+    }
+
+    #[test]
+    fn test_render_adapters_share_one_tree() {
+        let nodes = vec![Node::Element {
+            tag: "p".to_string(),
+            attributes: Vec::new(),
+            children: vec![Node::Text {
+                value: "hi".to_string(),
+                position: position(1, 1),
+            }],
+            position: position(1, 1),
+        }];
+        assert_eq!(TextRenderer.render(&nodes), "<p>hi</p>");
+        assert_eq!(
+            JsonRenderer.render(&nodes),
+            "[{\"kind\":\"element\",\"tag\":\"p\",\"attributes\":[],\"children\":[{\"kind\":\"text\",\"value\":\"hi\",\"position\":{\"line\":1,\"column\":1}}],\"position\":{\"line\":1,\"column\":1}}]"
+        );
     }
 
     #[test]

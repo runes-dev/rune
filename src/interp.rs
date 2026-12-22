@@ -1,5 +1,5 @@
 use crate::ast::{BinaryOp, Class, Expr, Function, Item, Stmt};
-use crate::element::{Attribute, AttributeValue, Node};
+use crate::element::{Attribute, AttributeValue, Node, Renderer, TextRenderer};
 use std::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -47,7 +47,7 @@ impl Value {
                     .join(", ");
                 format!("[{inner}]")
             }
-            Value::Element(nodes) => crate::element::to_text(nodes),
+            Value::Element(nodes) => TextRenderer.render(nodes),
             Value::Instance(instance) => {
                 let mut fields: Vec<String> = instance
                     .fields
