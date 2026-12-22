@@ -218,6 +218,20 @@ impl Checker<'_> {
         false
     }
 
+    /// The method a call resolves to, if the object is an instance.
+    fn method(&self, object: &Expr, name: &str) -> Option<Function> {
+        let class_name = match object {
+            Expr::Name(base) => self.instances.get(base).cloned(),
+            _ => None,
+        }?;
+        let class = self.classes.get(&class_name)?;
+        class
+            .methods
+            .iter()
+            .find(|method| method.name == name)
+            .cloned()
+    }
+
     /// The class of an expression that yields an instance, if it does.
     fn instance_class(&self, expression: &Expr) -> Option<String> {
         match expression {
@@ -474,6 +488,18 @@ impl Checker<'_> {
                             None => false,
                         };
                         arguments_ok && list_return
+                    }
+                    Ok(Expr::MethodCall { object, name, args }) => {
+                        let arguments_ok =
+                            !args.iter().any(|argument| self.expression(&argument.value));
+                        let list_return = match self.method(&object, &name) {
+                            Some(method) => returns_list(&method),
+                            None => false,
+                        };
+                        targets.len() == 1
+                            && arguments_ok
+                            && list_return
+                            && !self.method_call(&object, &name, &args)
                     }
                     _ => false,
                 };

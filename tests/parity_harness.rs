@@ -785,3 +785,30 @@ fn parity_element_chained_attribute() {
     assert_eq!(native.status, 0);
     assert!(String::from_utf8_lossy(&native.stdout).contains("<p>Paris</p>"));
 }
+
+#[test]
+fn parity_element_loop_over_a_method_call() {
+    let source = write_local_workload(
+        "element-loop-method",
+        concat!(
+            "class Bag:\n",
+            "    def __init__(self, first: int):\n",
+            "        self.first = first\n\n",
+            "    def items(self):\n",
+            "        return [self.first, 2]\n\n\n",
+            "bag = Bag(1)\n",
+            "print(<ul>{ for item in bag.items(): <li>{item}</li> }</ul>)\n",
+        ),
+    );
+    let native = run_rune_native(&source);
+    let fallback = run_rune_fallback(&source);
+    assert_same(
+        "element loop method/native-fallback",
+        &source,
+        &native,
+        &fallback,
+    );
+    remove_workload(&source);
+    assert_eq!(native.status, 0);
+    assert!(String::from_utf8_lossy(&native.stdout).contains("<ul><li>1</li><li>2</li></ul>"));
+}
