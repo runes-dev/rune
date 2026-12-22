@@ -15,6 +15,12 @@ enum CgValue {
     ListPtr(String),
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum PointerReturn {
+    Text,
+    List,
+}
+
 impl CgValue {
     fn as_int(&self) -> String {
         match self {
@@ -30,7 +36,7 @@ struct Generator {
     str_globals: Vec<String>,
     signatures: HashMap<String, Vec<String>>,
     pointer_signatures: HashMap<String, Vec<String>>,
-    string_returns: std::collections::HashSet<String>,
+    pointer_returns: HashMap<String, PointerReturn>,
 }
 
 type Env = HashMap<String, CgValue>;
@@ -53,8 +59,8 @@ impl Generator {
             pointer_parameters.extend(function.list_parameters.clone());
             self.pointer_signatures
                 .insert(function.name.clone(), pointer_parameters);
-            if returns_string(function) {
-                self.string_returns.insert(function.name.clone());
+            if let Some(kind) = pointer_return(function) {
+                self.pointer_returns.insert(function.name.clone(), kind);
             }
         }
         let mut function_lines = Vec::new();
@@ -541,7 +547,7 @@ impl Generator {
                         sanitize(name),
                         call_arguments.join(", ")
                     ));
-                    if self.string_returns.contains(name) {
+                    if matches!(self.pointer_returns.get(name), Some(PointerReturn::Text)) {
                         let pointer = self.temp("ptr");
                         lines.push(format!("%{pointer} = inttoptr i64 %{call} to ptr"));
                         format.push_str("%s");
@@ -575,7 +581,7 @@ impl Generator {
         let len = items.len();
         let width = len + 1;
         let ptr = self.temp("list");
-        lines.push(format!("%{ptr} = alloca [{width} x i64]"));
+        lines.push(format!("%{ptr} = call ptr @malloc(i64 {})", width * 8));
         let header = self.temp("header");
         lines.push(format!(
             "%{header} = getelementptr inbounds [{width} x i64], ptr %{ptr}, i64 0, i64 0"
@@ -697,12 +703,19 @@ impl Generator {
             sanitize(name),
             arguments.join(", ")
         ));
-        if self.string_returns.contains(name) {
-            let pointer = self.temp("ptr");
-            lines.push(format!("%{pointer} = inttoptr i64 %{temp} to ptr"));
-            return CgValue::StrPtr(format!("%{pointer}"));
+        match self.pointer_returns.get(name) {
+            Some(PointerReturn::Text) => {
+                let pointer = self.temp("ptr");
+                lines.push(format!("%{pointer} = inttoptr i64 %{temp} to ptr"));
+                CgValue::StrPtr(format!("%{pointer}"))
+            }
+            Some(PointerReturn::List) => {
+                let pointer = self.temp("ptr");
+                lines.push(format!("%{pointer} = inttoptr i64 %{temp} to ptr"));
+                CgValue::ListPtr(format!("%{pointer}"))
+            }
+            None => CgValue::Int(format!("%{temp}")),
         }
-        CgValue::Int(format!("%{temp}"))
     }
 
     /// One i64 representation for the return slot.
@@ -774,7 +787,16 @@ impl Generator {
                 lines.push(format!("%{integer} = ptrtoint ptr {pointer} to i64"));
                 format!("%{integer}")
             }
-            CgValue::IntList { .. } | CgValue::ListPtr(_) => panic!("cannot return a list"),
+            CgValue::IntList { ptr, .. } => {
+                let integer = self.temp("int");
+                lines.push(format!("%{integer} = ptrtoint ptr %{ptr} to i64"));
+                format!("%{integer}")
+            }
+            CgValue::ListPtr(pointer) => {
+                let integer = self.temp("int");
+                lines.push(format!("%{integer} = ptrtoint ptr {pointer} to i64"));
+                format!("%{integer}")
+            }
         }
     }
 
@@ -845,19 +867,33 @@ fn symbol(name: &str) -> String {
     format!("rune_{}", sanitize(name))
 }
 
-fn returns_string(function: &Function) -> bool {
-    fn has_string_return(statement: &Stmt) -> bool {
-        match statement {
-            Stmt::Return(Expr::Element(_) | Expr::FString(_) | Expr::String(_)) => true,
-            Stmt::If {
-                then_body,
-                else_body,
-                ..
-            } => then_body.iter().any(has_string_return) || else_body.iter().any(has_string_return),
-            _ => false,
+fn pointer_return(function: &Function) -> Option<PointerReturn> {
+    fn scan(body: &[Stmt], kind: &mut Option<PointerReturn>) {
+        for statement in body {
+            match statement {
+                Stmt::Return(Expr::Element(_) | Expr::FString(_) | Expr::String(_)) => {
+                    *kind = Some(PointerReturn::Text);
+                }
+                Stmt::Return(Expr::List(_)) => {
+                    if kind.is_none() {
+                        *kind = Some(PointerReturn::List);
+                    }
+                }
+                Stmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    scan(then_body, kind);
+                    scan(else_body, kind);
+                }
+                _ => {}
+            }
         }
     }
-    function.body.iter().any(has_string_return)
+    let mut kind = None;
+    scan(&function.body, &mut kind);
+    kind
 }
 
 fn sanitize(name: &str) -> String {
