@@ -905,6 +905,51 @@ impl Interpreter {
                 local.insert(name.clone(), result);
                 Ok(Flow::Normal)
             }
+            Stmt::AugAssignTarget { target, op, value } => {
+                let right = self.eval(value, local)?;
+                match target {
+                    Expr::Subscript {
+                        value: object,
+                        index,
+                    } => {
+                        let Expr::Name(binding) = &**object else {
+                            return Err("unsupported augmented assignment target".to_string());
+                        };
+                        let container = local
+                            .get(binding)
+                            .cloned()
+                            .ok_or_else(|| format!("NameError: name '{binding}' is not defined"))?;
+                        let index = self.eval(index, local)?;
+                        let current = subscript(&container, &index)?;
+                        let result = binary_values(*op, &current, &right)?;
+                        set_subscript(local, binding, &index, result)?;
+                        Ok(Flow::Normal)
+                    }
+                    Expr::Attribute {
+                        value: object,
+                        name,
+                    } => {
+                        let Expr::Name(binding) = &**object else {
+                            return Err("unsupported augmented assignment target".to_string());
+                        };
+                        let Some(Value::Instance(mut instance)) = local.get(binding).cloned()
+                        else {
+                            return Err(format!("cannot set {binding}.{name}: not an instance"));
+                        };
+                        let current = instance
+                            .fields
+                            .get(name)
+                            .cloned()
+                            .or_else(|| self.class_attribute(&instance.class, name))
+                            .ok_or_else(|| format!("{}.{name} is not a field", instance.class))?;
+                        let result = binary_values(*op, &current, &right)?;
+                        instance.fields.insert(name.clone(), result);
+                        local.insert(binding.clone(), Value::Instance(instance));
+                        Ok(Flow::Normal)
+                    }
+                    _ => Err("unsupported augmented assignment target".to_string()),
+                }
+            }
             Stmt::AssignTargets { targets, value } => {
                 let value = self.eval(value, local)?;
                 for target in targets {
@@ -4748,6 +4793,29 @@ mod tests {
     #[test]
     fn test_run_rejects_break_outside_a_loop() {
         let items = parser::parse("break\n").unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
+    }
+
+    #[test]
+    fn test_run_augments_a_subscript() {
+        assert_eq!(
+            lines("d = {\"k\": 1}\nd[\"k\"] += 1\nitems = [10, 20]\nitems[0] -= 2\nitems[-1] *= 3\nprint(d)\nprint(items)\n"),
+            vec!["{'k': 2}", "[8, 60]"]
+        );
+    }
+
+    #[test]
+    fn test_run_augments_an_attribute() {
+        assert_eq!(
+            lines("class Counter:\n    total = 5\n\ncounter = Counter()\ncounter.value = 1\ncounter.value += 4\ncounter.total += 10\nprint(counter.value, counter.total, Counter.total)\n"),
+            vec!["5 15 5"]
+        );
+    }
+
+    #[test]
+    fn test_run_rejects_augmenting_a_missing_key() {
+        let items = parser::parse("d = {}\nd[\"k\"] += 1\n").unwrap();
         let mut interpreter = Interpreter::default();
         assert!(interpreter.run(&items).is_err());
     }

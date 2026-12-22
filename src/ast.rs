@@ -164,6 +164,12 @@ pub enum Stmt {
         op: BinaryOp,
         value: Expr,
     },
+    /// `target op= value` for a subscript or attribute target.
+    AugAssignTarget {
+        target: Expr,
+        op: BinaryOp,
+        value: Expr,
+    },
     /// `a = b = value` or `a, b = value`.
     AssignTargets {
         targets: Vec<Expr>,
@@ -571,6 +577,7 @@ impl Checker<'_> {
             Stmt::Break
             | Stmt::Continue
             | Stmt::AugAssign { .. }
+            | Stmt::AugAssignTarget { .. }
             | Stmt::AssignTargets { .. }
             | Stmt::SetSubscript { .. }
             | Stmt::Try { .. }

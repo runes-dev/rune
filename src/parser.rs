@@ -466,10 +466,13 @@ impl Parser {
             self.advance();
             let value = self.expression()?;
             self.end_statement()?;
-            let Expr::Name(name) = first else {
-                return Err("augmented assignment target must be a name".to_string());
-            };
-            return Ok(Stmt::AugAssign { name, op, value });
+            return Ok(match first {
+                Expr::Name(name) => Stmt::AugAssign { name, op, value },
+                target @ (Expr::Subscript { .. } | Expr::Attribute { .. }) => {
+                    Stmt::AugAssignTarget { target, op, value }
+                }
+                _ => return Err("invalid augmented assignment target".to_string()),
+            });
         }
         if self.peek() != &Token::Eq {
             self.end_statement()?;

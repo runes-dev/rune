@@ -274,6 +274,7 @@ impl Generator {
                 Stmt::Break
                 | Stmt::Continue
                 | Stmt::AugAssign { .. }
+                | Stmt::AugAssignTarget { .. }
                 | Stmt::AssignTargets { .. }
                 | Stmt::SetSubscript { .. }
                 | Stmt::Try { .. }
