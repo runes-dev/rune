@@ -1988,6 +1988,126 @@ fn bind_arguments(
     Ok(scope)
 }
 
+/// `"template" % arguments`, the printf style string formatting.
+fn percent_format(template: &str, arguments: &Value) -> Result<String, String> {
+    let positional = match arguments {
+        Value::Tuple(items) => items.clone(),
+        other => vec![other.clone()],
+    };
+    let mut next = 0;
+    let mut output = String::new();
+    let mut characters = template.chars().peekable();
+    while let Some(character) = characters.next() {
+        if character != '%' {
+            output.push(character);
+            continue;
+        }
+        let Some(first) = characters.next() else {
+            return Err("ValueError: incomplete format".to_string());
+        };
+        if first == '%' {
+            output.push('%');
+            continue;
+        }
+        let mut flags = String::new();
+        let mut mapping_key = None;
+        if first == '(' {
+            let mut key = String::new();
+            loop {
+                let Some(character) = characters.next() else {
+                    return Err("ValueError: incomplete format key".to_string());
+                };
+                if character == ')' {
+                    break;
+                }
+                key.push(character);
+            }
+            mapping_key = Some(key);
+        } else if first.is_ascii_digit() || matches!(first, '.' | '-' | '+' | '#' | ' ') {
+            flags.push(first);
+        } else {
+            // `first` is already the conversion type, as in `%s`.
+            let value = positional
+                .get(next)
+                .cloned()
+                .ok_or_else(|| "TypeError: not enough arguments for format string".to_string())?;
+            next += 1;
+            output.push_str(&percent_one("", first, &value)?);
+            continue;
+        }
+        let value = match mapping_key {
+            Some(key) => {
+                let Value::Dict(entries) = arguments else {
+                    return Err("TypeError: format requires a mapping".to_string());
+                };
+                dict_get(entries, &Value::Str(key.clone()))
+                    .ok_or_else(|| format!("KeyError: {}", python_string_repr(&key)))?
+            }
+            None => {
+                let value = positional.get(next).cloned().ok_or_else(|| {
+                    "TypeError: not enough arguments for format string".to_string()
+                })?;
+                next += 1;
+                value
+            }
+        };
+        while characters.peek().is_some_and(|c| {
+            c.is_ascii_digit()
+                || matches!(c, '.' | '-' | '+' | '#')
+                || (*c == ' ' && flags.is_empty())
+        }) {
+            flags.push(characters.next().expect("peeked"));
+        }
+        let Some(kind) = characters.next() else {
+            return Err("ValueError: incomplete format".to_string());
+        };
+        output.push_str(&percent_one(&flags, kind, &value)?);
+    }
+    // Only a tuple supplies several arguments, so only it can have
+    // leftovers; a mapping is consumed by name.
+    if matches!(arguments, Value::Tuple(_)) && next < positional.len() {
+        return Err("TypeError: not all arguments converted during string formatting".to_string());
+    }
+    Ok(output)
+}
+
+fn percent_one(flags: &str, kind: char, value: &Value) -> Result<String, String> {
+    let mut spec = String::new();
+    for flag in flags.chars() {
+        match flag {
+            '-' => spec.push('<'),
+            other => spec.push(other),
+        }
+    }
+    match kind {
+        'd' | 'i' | 'u' => {
+            let number = match value {
+                Value::Int(number) => *number,
+                Value::Bool(flag) => i64::from(*flag),
+                Value::Float(number) => *number as i64,
+                other => {
+                    return Err(format!(
+                        "TypeError: %{kind} format: a number is required, not {}",
+                        other.type_name()
+                    ))
+                }
+            };
+            format_value(&Value::Int(number), &format!("{spec}d"))
+        }
+        's' => format_value(&Value::Str(value.display()), &spec),
+        'r' | 'a' => format_value(&Value::Str(value.repr()), &spec),
+        'f' | 'F' | 'e' | 'E' | 'g' | 'G' => {
+            let number = value.as_float()?;
+            format_value(&Value::Float(number), &format!("{spec}{kind}"))
+        }
+        'x' | 'X' | 'o' => format_value(&Value::Int(value.as_int()?), &format!("{spec}{kind}")),
+        'c' => format_value(&Value::Int(value.as_int()?), &format!("{spec}c")),
+        other => Err(format!(
+            "ValueError: unsupported format character '{other}'"
+        )),
+    }
+}
+
 /// The builtin functions that can be passed around as values.
 fn builtin_name(name: &str) -> Option<&'static str> {
     match name {
@@ -2201,6 +2321,11 @@ fn mixed_binary(op: BinaryOp, left: &Value, right: &Value) -> Result<Value, Stri
                 _ => ordering.is_ge(),
             };
             return Ok(Value::Bool(result));
+        }
+        BinaryOp::Mod => {
+            if let Value::Str(template) = left {
+                return Ok(Value::Str(percent_format(template, right)?));
+            }
         }
         BinaryOp::Add => {
             if let (Value::Str(a), Value::Str(b)) = (left, right) {
@@ -3601,6 +3726,30 @@ mod tests {
     #[test]
     fn test_run_rejects_a_zero_slice_step() {
         let items = parser::parse("print([1, 2][::0])\n").unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
+    }
+
+    #[test]
+    fn test_run_formats_with_percent() {
+        assert_eq!(
+            lines("print(\"hello %s\" % \"Ada\")\nprint(\"%d items\" % 3)\nprint(\"%5.2f\" % 3.14159)\nprint(\"%05d\" % 42)\nprint(\"%x %X %o\" % (255, 255, 8))\nprint(\"%r\" % \"text\")\nprint(\"%(name)s is %(age)d\" % {\"name\": \"Ada\", \"age\": 36})\nprint(\"100%% done\")\n"),
+            vec![
+                "hello Ada",
+                "3 items",
+                " 3.14",
+                "00042",
+                "ff FF 10",
+                "'text'",
+                "Ada is 36",
+                "100%% done"
+            ]
+        );
+    }
+
+    #[test]
+    fn test_run_rejects_percent_with_missing_arguments() {
+        let items = parser::parse("\"%s %s\" % \"one\"\n").unwrap();
         let mut interpreter = Interpreter::default();
         assert!(interpreter.run(&items).is_err());
     }
