@@ -206,6 +206,7 @@ fn renderable(nodes: &[Node], expressions: bool) -> bool {
         } => {
             expressions && renderable(then_body, expressions) && renderable(else_body, expressions)
         }
+        Node::Loop { body, .. } => expressions && renderable(body, expressions),
         _ => false,
     })
 }
@@ -556,6 +557,21 @@ mod tests {
             children: Vec::new(),
             position: position(1, 1),
         }]));
+    }
+
+    #[test]
+    fn test_loop_is_renderable_but_not_static() {
+        let node = Node::Loop {
+            target: "item".to_string(),
+            iterable: "[1, 2]".to_string(),
+            body: vec![Node::Expression {
+                source: "item".to_string(),
+                position: position(1, 1),
+            }],
+            position: position(1, 1),
+        };
+        assert!(!is_static(std::slice::from_ref(&node)));
+        assert!(is_renderable(&[node]));
     }
 
     #[test]

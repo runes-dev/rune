@@ -188,7 +188,25 @@ fn template_needs_interpreter(nodes: &[Node]) -> bool {
                 || template_needs_interpreter(then_body)
                 || template_needs_interpreter(else_body)
         }
-        Node::Loop { .. } | Node::Component { .. } => true,
+        Node::Loop {
+            target,
+            iterable,
+            body,
+            ..
+        } => {
+            if target.contains(',') {
+                true
+            } else {
+                match crate::parser::parse_expression(iterable) {
+                    Ok(Expr::List(items)) => {
+                        items.iter().any(expression_needs_interpreter)
+                            || template_needs_interpreter(body)
+                    }
+                    _ => true,
+                }
+            }
+        }
+        Node::Component { .. } => true,
     })
 }
 

@@ -411,6 +411,30 @@ impl Generator {
                     format.push_str("%s");
                     arguments.push(format!("ptr %{chosen}"));
                 }
+                Node::Loop {
+                    target,
+                    iterable,
+                    body,
+                    ..
+                } => {
+                    let expression =
+                        crate::parser::parse_expression(iterable).expect("template loop");
+                    let CgValue::IntList { ptr, len } = self.expression(lines, &expression, env)
+                    else {
+                        panic!("a native loop needs a list literal");
+                    };
+                    for index in 0..len {
+                        let element_ptr = self.temp("elem");
+                        lines.push(format!(
+                            "%{element_ptr} = getelementptr inbounds [{len} x i64], ptr %{ptr}, i64 0, i64 {index}"
+                        ));
+                        let value = self.temp("val");
+                        lines.push(format!("%{value} = load i64, ptr %{element_ptr}"));
+                        let mut scope = env.clone();
+                        scope.insert(target.clone(), CgValue::Int(format!("%{value}")));
+                        self.element_nodes(lines, body, &scope, format, arguments);
+                    }
+                }
                 _ => panic!("this element node is not compiled"),
             }
         }

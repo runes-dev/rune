@@ -401,3 +401,17 @@ fn parity_element_with_condition() {
     assert!(stdout.contains("<p><b>on</b></p>"));
     assert!(stdout.contains("<p><i>off</i></p>"));
 }
+
+#[test]
+fn parity_element_with_loop() {
+    let source = write_local_workload(
+        "element-loop",
+        "print(<ul>{ for item in [1, 2]: <li>{item}</li> }</ul>)\n",
+    );
+    let native = run_rune_native(&source);
+    let fallback = run_rune_fallback(&source);
+    assert_same("element loop/native-fallback", &source, &native, &fallback);
+    remove_workload(&source);
+    assert_eq!(native.status, 0);
+    assert!(String::from_utf8_lossy(&native.stdout).contains("<ul><li>1</li><li>2</li></ul>"));
+}
