@@ -76,6 +76,12 @@ class ManifestsTest(unittest.TestCase):
         self.assertIn(self.intel_sha256, formula)
         self.assertIn(self.arm_sha256, formula)
 
+    def test_homebrew_installs_the_runtime(self) -> None:
+        formula = manifests.homebrew(
+            self.version, self.intel_url, self.intel_sha256, self.arm_url, self.arm_sha256
+        )
+        self.assertIn('(lib/"rune").install "runtime"', formula)
+
     def test_homebrew_installs_both_executables(self) -> None:
         formula = manifests.homebrew(
             self.version, self.intel_url, self.intel_sha256, self.arm_url, self.arm_sha256

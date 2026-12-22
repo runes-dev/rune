@@ -106,6 +106,7 @@ def homebrew(
   def install
     bin.install "bin/rune" => "rune"
     bin.install "bin/rx" => "rx"
+    (lib/"rune").install "runtime"
   end
 end
 """
