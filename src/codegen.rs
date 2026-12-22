@@ -28,6 +28,7 @@ struct Generator {
     next: usize,
     str_globals: Vec<String>,
     signatures: HashMap<String, Vec<String>>,
+    string_signatures: HashMap<String, Vec<String>>,
     string_returns: std::collections::HashSet<String>,
 }
 
@@ -47,6 +48,8 @@ impl Generator {
         for function in &functions {
             self.signatures
                 .insert(function.name.clone(), function.parameters.clone());
+            self.string_signatures
+                .insert(function.name.clone(), function.string_parameters.clone());
             if returns_string(function) {
                 self.string_returns.insert(function.name.clone());
             }
@@ -75,7 +78,14 @@ impl Generator {
         let parameters: Vec<String> = function
             .parameters
             .iter()
-            .map(|parameter| format!("i64 %{}", sanitize(parameter)))
+            .map(|parameter| {
+                let kind = if function.string_parameters.contains(parameter) {
+                    "ptr"
+                } else {
+                    "i64"
+                };
+                format!("{kind} %{}", sanitize(parameter))
+            })
             .collect();
         let mut lines = vec![
             format!("define i64 @{name}({}) {{", parameters.join(", ")),
@@ -444,6 +454,49 @@ impl Generator {
                         self.element_nodes(lines, body, &scope, format, arguments);
                     }
                 }
+                Node::Component { name, props, .. } => {
+                    let parameters = self.signatures.get(name).cloned().unwrap_or_default();
+                    let mut slots: Vec<Option<CgValue>> = parameters.iter().map(|_| None).collect();
+                    for prop in props {
+                        let value = match &prop.value {
+                            None => CgValue::Int("1".to_string()),
+                            Some(AttributeValue::Text(text)) => {
+                                CgValue::Str(self.string_global(text))
+                            }
+                            Some(AttributeValue::Expression(source)) => {
+                                let expression = crate::parser::parse_expression(source)
+                                    .expect("prop expression");
+                                self.expression(lines, &expression, env)
+                            }
+                        };
+                        match parameters
+                            .iter()
+                            .position(|parameter| *parameter == prop.name)
+                        {
+                            Some(index) => slots[index] = Some(value),
+                            None => panic!("component {name} has no prop {}", prop.name),
+                        }
+                    }
+                    let values: Vec<CgValue> = slots
+                        .into_iter()
+                        .map(|slot| slot.unwrap_or(CgValue::Int("0".to_string())))
+                        .collect();
+                    let call_arguments = self.call_arguments(lines, name, values);
+                    let call = self.temp("call");
+                    lines.push(format!(
+                        "%{call} = call i64 @rune_{}({})",
+                        sanitize(name),
+                        call_arguments.join(", ")
+                    ));
+                    if self.string_returns.contains(name) {
+                        let pointer = self.temp("ptr");
+                        lines.push(format!("%{pointer} = inttoptr i64 %{call} to ptr"));
+                        format.push_str("%s");
+                        arguments.push(format!("ptr %{pointer}"));
+                    } else {
+                        panic!("component {name} does not return an element");
+                    }
+                }
                 _ => panic!("this element node is not compiled"),
             }
         }
@@ -573,11 +626,7 @@ impl Generator {
             return CgValue::Int(format!("%{result}"));
         }
         let values = self.ordered_arguments(name, evaluated);
-        let mut arguments = Vec::with_capacity(values.len());
-        for value in values {
-            let value = self.as_i64(lines, value);
-            arguments.push(format!("i64 {value}"));
-        }
+        let arguments = self.call_arguments(lines, name, values);
         let temp = self.temp("call");
         lines.push(format!(
             "%{temp} = call i64 @rune_{}({})",
@@ -593,6 +642,55 @@ impl Generator {
     }
 
     /// One i64 representation for the return slot.
+    /// Arguments in parameter order, with pointers for `str` parameters.
+    fn call_arguments(
+        &mut self,
+        lines: &mut Vec<String>,
+        name: &str,
+        values: Vec<CgValue>,
+    ) -> Vec<String> {
+        let parameters = self.signatures.get(name).cloned().unwrap_or_default();
+        let string_parameters = self
+            .string_signatures
+            .get(name)
+            .cloned()
+            .unwrap_or_default();
+        let mut arguments = Vec::with_capacity(values.len());
+        for (index, value) in values.into_iter().enumerate() {
+            let is_string = parameters
+                .get(index)
+                .is_some_and(|parameter| string_parameters.contains(parameter));
+            if is_string {
+                let pointer = self.as_ptr(lines, value);
+                arguments.push(format!("ptr {pointer}"));
+            } else {
+                let value = self.as_i64(lines, value);
+                arguments.push(format!("i64 {value}"));
+            }
+        }
+        arguments
+    }
+
+    fn as_ptr(&mut self, lines: &mut Vec<String>, value: CgValue) -> String {
+        match value {
+            CgValue::Str(global) => {
+                let len = self.string_len(&global);
+                let pointer = self.temp("str");
+                lines.push(format!(
+                    "%{pointer} = getelementptr inbounds [{len} x i8], ptr @{global}, i64 0, i64 0"
+                ));
+                format!("%{pointer}")
+            }
+            CgValue::StrPtr(pointer) => pointer,
+            CgValue::Int(value) => {
+                let pointer = self.temp("ptr");
+                lines.push(format!("%{pointer} = inttoptr i64 {value} to ptr"));
+                format!("%{pointer}")
+            }
+            CgValue::IntList { .. } => panic!("cannot pass a list as a string"),
+        }
+    }
+
     fn as_i64(&mut self, lines: &mut Vec<String>, value: CgValue) -> String {
         match value {
             CgValue::Int(value) => value,
@@ -713,8 +811,8 @@ mod tests {
             crate::parser::parse("def greet(name: str):\n    print(name)\n\n\ngreet(\"hi\")\n")
                 .unwrap();
         let ir = emit_ir(&items);
-        assert!(ir.contains("ptr %name"), "{ir}");
-        assert!(ir.contains("ptrtoint"), "{ir}");
+        assert!(ir.contains("define i64 @rune_greet(ptr %name)"), "{ir}");
+        assert!(ir.contains("@rune_greet(ptr %"), "{ir}");
     }
 
     #[test]

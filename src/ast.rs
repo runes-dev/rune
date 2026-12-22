@@ -1,4 +1,5 @@
 use crate::element::Node;
+use std::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Argument {
@@ -104,111 +105,232 @@ pub enum Item {
 
 /// Whether the items use a construct that only the interpreter runs.
 pub fn needs_interpreter(items: &[Item]) -> bool {
+    let functions: HashMap<String, &Function> = items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Function(function) => Some((function.name.clone(), function)),
+            _ => None,
+        })
+        .collect();
+    let mut checker = Checker {
+        functions,
+        stack: Vec::new(),
+    };
     items.iter().any(|item| match item {
         Item::Class(_) => true,
-        Item::Function(function) => function.body.iter().any(statement_needs_interpreter),
-        Item::Stmt(statement) => statement_needs_interpreter(statement),
+        Item::Function(function) => checker.function(function),
+        Item::Stmt(statement) => checker.statement(statement),
     })
 }
 
-fn statement_needs_interpreter(statement: &Stmt) -> bool {
-    match statement {
-        Stmt::If {
-            condition,
-            then_body,
-            else_body,
-        } => {
-            expression_needs_interpreter(condition)
-                || then_body.iter().any(statement_needs_interpreter)
-                || else_body.iter().any(statement_needs_interpreter)
-        }
-        Stmt::Return(value) => expression_needs_interpreter(value),
-        Stmt::Expr(value) => expression_needs_interpreter(value),
-        Stmt::Assign { value, .. } => expression_needs_interpreter(value),
-        Stmt::SetAttribute { .. } => true,
-    }
+struct Checker<'a> {
+    functions: HashMap<String, &'a Function>,
+    stack: Vec<String>,
 }
 
-fn expression_needs_interpreter(expression: &Expr) -> bool {
-    match expression {
-        Expr::Element(nodes) => template_needs_interpreter(nodes),
-        Expr::Attribute { .. } => true,
-        Expr::List(items) => items.iter().any(expression_needs_interpreter),
-        Expr::Binary { left, right, .. } => {
-            expression_needs_interpreter(left) || expression_needs_interpreter(right)
-        }
-        Expr::Call { args, .. } => args.iter().any(|argument| {
-            matches!(argument.value, Expr::String(_) | Expr::FString(_))
-                || expression_needs_interpreter(&argument.value)
-        }),
-        Expr::FString(parts) => parts.iter().any(|part| match part {
-            FStringPart::Text(_) => false,
-            FStringPart::Value(value) => expression_needs_interpreter(value),
-        }),
-        Expr::Conditional {
-            condition,
-            then_value,
-            else_value,
-        } => {
-            expression_needs_interpreter(condition)
-                || expression_needs_interpreter(then_value)
-                || expression_needs_interpreter(else_value)
-        }
-        Expr::Int(_) | Expr::String(_) | Expr::Name(_) => false,
+impl Checker<'_> {
+    fn function(&mut self, function: &Function) -> bool {
+        function
+            .body
+            .iter()
+            .any(|statement| self.statement(statement))
     }
-}
 
-/// Whether an element template uses a node the native renderer cannot lower.
-fn template_needs_interpreter(nodes: &[Node]) -> bool {
-    nodes.iter().any(|node| match node {
-        Node::Text { .. } => false,
-        Node::Expression { source, .. } => match crate::parser::parse_expression(source) {
-            Ok(expression) => expression_needs_interpreter(&expression),
-            Err(_) => true,
-        },
-        Node::Element {
-            attributes,
-            children,
-            ..
-        } => {
-            attributes.iter().any(|attribute| {
-                matches!(
-                    attribute.value,
-                    Some(crate::element::AttributeValue::Expression(_))
-                )
-            }) || template_needs_interpreter(children)
+    fn statement(&mut self, statement: &Stmt) -> bool {
+        match statement {
+            Stmt::If {
+                condition,
+                then_body,
+                else_body,
+            } => {
+                self.expression(condition)
+                    || then_body.iter().any(|body| self.statement(body))
+                    || else_body.iter().any(|body| self.statement(body))
+            }
+            Stmt::Return(value) | Stmt::Expr(value) => self.expression(value),
+            Stmt::Assign { value, .. } => self.expression(value),
+            Stmt::SetAttribute { .. } => true,
         }
-        Node::Condition {
-            condition,
-            then_body,
-            else_body,
-            ..
-        } => {
-            crate::parser::parse_expression(condition)
-                .map_or(true, |expression| expression_needs_interpreter(&expression))
-                || template_needs_interpreter(then_body)
-                || template_needs_interpreter(else_body)
+    }
+
+    fn expression(&mut self, expression: &Expr) -> bool {
+        match expression {
+            Expr::Element(nodes) => self.template(nodes),
+            Expr::Attribute { .. } => true,
+            Expr::List(items) => items.iter().any(|item| self.expression(item)),
+            Expr::Binary { left, right, .. } => self.expression(left) || self.expression(right),
+            Expr::Call { name, args } => self.call(name, args),
+            Expr::FString(parts) => parts.iter().any(|part| match part {
+                FStringPart::Text(_) => false,
+                FStringPart::Value(value) => self.expression(value),
+            }),
+            Expr::Conditional {
+                condition,
+                then_value,
+                else_value,
+            } => {
+                self.expression(condition)
+                    || self.expression(then_value)
+                    || self.expression(else_value)
+            }
+            Expr::Int(_) | Expr::String(_) | Expr::Name(_) => false,
         }
-        Node::Loop {
-            target,
-            iterable,
-            body,
-            ..
-        } => {
-            if target.contains(',') {
-                true
-            } else {
-                match crate::parser::parse_expression(iterable) {
-                    Ok(Expr::List(items)) => {
-                        items.iter().any(expression_needs_interpreter)
-                            || template_needs_interpreter(body)
+    }
+
+    /// A string argument is native only when the callee declares that
+    /// parameter as `str`.
+    fn call(&mut self, name: &str, args: &[Argument]) -> bool {
+        let function = self.functions.get(name).cloned();
+        args.iter().enumerate().any(|(index, argument)| {
+            if self.expression(&argument.value) {
+                return true;
+            }
+            if !matches!(argument.value, Expr::String(_) | Expr::FString(_)) {
+                return false;
+            }
+            let Some(function) = function else {
+                return true;
+            };
+            let parameter = match &argument.name {
+                Some(keyword) => function
+                    .parameters
+                    .iter()
+                    .find(|parameter| *parameter == keyword),
+                None => function.parameters.get(index),
+            };
+            match parameter {
+                Some(parameter) => !function.string_parameters.contains(parameter),
+                None => true,
+            }
+        })
+    }
+
+    /// Whether an element template uses a node the native renderer cannot lower.
+    fn template(&mut self, nodes: &[Node]) -> bool {
+        nodes.iter().any(|node| match node {
+            Node::Text { .. } => false,
+            Node::Expression { source, .. } => match crate::parser::parse_expression(source) {
+                Ok(expression) => self.expression(&expression),
+                Err(_) => true,
+            },
+            Node::Element {
+                attributes,
+                children,
+                ..
+            } => {
+                attributes.iter().any(|attribute| {
+                    matches!(
+                        attribute.value,
+                        Some(crate::element::AttributeValue::Expression(_))
+                    )
+                }) || self.template(children)
+            }
+            Node::Condition {
+                condition,
+                then_body,
+                else_body,
+                ..
+            } => {
+                crate::parser::parse_expression(condition)
+                    .map_or(true, |expression| self.expression(&expression))
+                    || self.template(then_body)
+                    || self.template(else_body)
+            }
+            Node::Loop {
+                target,
+                iterable,
+                body,
+                ..
+            } => {
+                if target.contains(',') {
+                    true
+                } else {
+                    match crate::parser::parse_expression(iterable) {
+                        Ok(Expr::List(items)) => {
+                            items.iter().any(|item| self.expression(item)) || self.template(body)
+                        }
+                        _ => true,
                     }
-                    _ => true,
                 }
             }
+            Node::Component {
+                name,
+                props,
+                children,
+                ..
+            } => self.component(name, props, children),
+        })
+    }
+
+    fn component(
+        &mut self,
+        name: &str,
+        props: &[crate::element::Attribute],
+        children: &[Node],
+    ) -> bool {
+        if !children.is_empty() {
+            return true;
         }
-        Node::Component { .. } => true,
-    })
+        let Some(function) = self.functions.get(name).cloned() else {
+            return true;
+        };
+        if self.stack.iter().any(|entry| entry == name) || !returns_element(function) {
+            return true;
+        }
+        let provided: Vec<&str> = props.iter().map(|prop| prop.name.as_str()).collect();
+        if !function
+            .parameters
+            .iter()
+            .all(|parameter| provided.contains(&parameter.as_str()))
+        {
+            return true;
+        }
+        let bad_prop = props.iter().any(|prop| match &prop.value {
+            None => false,
+            Some(crate::element::AttributeValue::Text(_)) => {
+                !function.string_parameters.contains(&prop.name)
+            }
+            Some(crate::element::AttributeValue::Expression(source)) => {
+                match crate::parser::parse_expression(source) {
+                    Ok(expression) => self.expression(&expression),
+                    Err(_) => true,
+                }
+            }
+        });
+        if bad_prop {
+            return true;
+        }
+        self.stack.push(name.to_string());
+        let result = self.function(function);
+        self.stack.pop();
+        result
+    }
+}
+
+/// Whether every return of a function yields a rendered string.
+fn returns_element(function: &Function) -> bool {
+    fn scan(body: &[Stmt], element: &mut bool, other: &mut bool) {
+        for statement in body {
+            match statement {
+                Stmt::Return(Expr::Element(_)) => *element = true,
+                Stmt::Return(Expr::FString(_) | Expr::String(_)) => {}
+                Stmt::Return(_) => *other = true,
+                Stmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    scan(then_body, element, other);
+                    scan(else_body, element, other);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut element = false;
+    let mut other = false;
+    scan(&function.body, &mut element, &mut other);
+    element && !other
 }
 
 pub fn int(value: i64) -> Expr {

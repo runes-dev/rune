@@ -207,6 +207,7 @@ fn renderable(nodes: &[Node], expressions: bool) -> bool {
             expressions && renderable(then_body, expressions) && renderable(else_body, expressions)
         }
         Node::Loop { body, .. } => expressions && renderable(body, expressions),
+        Node::Component { children, .. } => expressions && renderable(children, expressions),
         _ => false,
     })
 }
