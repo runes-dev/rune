@@ -1,9 +1,12 @@
+use crate::element::Node;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Expr {
     Int(i64),
     String(String),
     Name(String),
     List(Vec<Expr>),
+    Element(Vec<Node>),
     Binary {
         op: BinaryOp,
         left: Box<Expr>,

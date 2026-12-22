@@ -172,6 +172,7 @@ impl Generator {
             Expr::List(items) => self.list(lines, items, env),
             Expr::Binary { op, left, right } => self.binary(lines, *op, left, right, env),
             Expr::Call { name, arg } => self.call(lines, name, arg, env),
+            Expr::Element(_) => panic!("element expressions are not compiled"),
         }
     }
 

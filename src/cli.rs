@@ -704,7 +704,15 @@ fn has_run_flags(options: &RunOptions) -> bool {
 
 fn run_file(options: &RunOptions) -> Result<ExitCode, String> {
     let source = std::fs::read_to_string(&options.path).map_err(|error| error.to_string())?;
+    let extracted = crate::template::extract(&source);
+    let has_elements = !extracted.templates.is_empty();
     if options.emit_ir {
+        if has_elements {
+            for nodes in &extracted.templates {
+                println!("{}", crate::element::to_json(nodes));
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
         return match parser::parse(&source) {
             Ok(items) => {
                 println!("{}", crate::codegen::emit_ir(&items));
@@ -716,7 +724,7 @@ fn run_file(options: &RunOptions) -> Result<ExitCode, String> {
     if options.cpython {
         return run_with_cpython(&options.path, &options.program_arguments);
     }
-    if options.fallback {
+    if options.fallback || has_elements {
         return fallback(&options.path, &source, &options.program_arguments);
     }
     compiled(options, &source)

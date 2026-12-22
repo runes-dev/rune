@@ -1,21 +1,36 @@
 use crate::ast::{self, BinaryOp, Expr, Function, Item, Stmt};
+use crate::element::Node;
 use crate::lexer::{self, Token};
 
 pub fn parse(source: &str) -> Result<Vec<Item>, String> {
-    let tokens = lexer::tokenize(source)?;
-    let mut parser = Parser::new(tokens);
+    let extracted = crate::template::extract(source);
+    let tokens = lexer::tokenize(&extracted.source)?;
+    let mut parser = Parser::new(tokens, extracted.templates);
     parser.program()
+}
+
+/// Parses one Python expression, the form kept inside an element template.
+pub fn parse_expression(source: &str) -> Result<Expr, String> {
+    let extracted = crate::template::extract(source);
+    let tokens = lexer::tokenize(&extracted.source)?;
+    let mut parser = Parser::new(tokens, extracted.templates);
+    let value = parser.expression()?;
+    parser.skip_newlines();
+    parser.expect(&Token::Eof)?;
+    Ok(value)
 }
 
 struct Parser {
     tokens: Vec<Token>,
+    templates: Vec<Vec<Node>>,
     position: usize,
 }
 
 impl Parser {
-    fn new(tokens: Vec<Token>) -> Self {
+    fn new(tokens: Vec<Token>, templates: Vec<Vec<Node>>) -> Self {
         Self {
             tokens,
+            templates,
             position: 0,
         }
     }
@@ -167,6 +182,9 @@ impl Parser {
             }
             Token::Name(value) => {
                 self.advance();
+                if let Some(element) = self.element(&value)? {
+                    return Ok(element);
+                }
                 if self.peek() == &Token::LParen {
                     self.advance();
                     let arg = self.expression()?;
@@ -202,6 +220,29 @@ impl Parser {
             }
             other => Err(format!("expected expression, found {other:?}")),
         }
+    }
+
+    /// Reads a marker written by [`crate::template::extract`] into the
+    /// element template it stands for.
+    fn element(&mut self, name: &str) -> Result<Option<Expr>, String> {
+        let Some(index) = name
+            .strip_prefix("__rune_element_")
+            .and_then(|rest| rest.strip_suffix("__"))
+        else {
+            return Ok(None);
+        };
+        let index: usize = index
+            .parse()
+            .map_err(|_| format!("line: invalid element marker {name}"))?;
+        self.expect(&Token::LParen)?;
+        let _ = self.expression()?;
+        self.expect(&Token::RParen)?;
+        let nodes = self
+            .templates
+            .get(index)
+            .cloned()
+            .ok_or_else(|| format!("invalid element marker {name}"))?;
+        Ok(Some(Expr::Element(nodes)))
     }
 
     fn end_statement(&mut self) -> Result<(), String> {
@@ -273,5 +314,37 @@ mod tests {
     #[test]
     fn test_parse_rejects_missing_colon() {
         assert!(parse("def f()\n    return 1\n").is_err());
+    }
+
+    #[test]
+    fn test_parse_reads_an_element() {
+        let items = parse("x = <p>hi</p>\n").unwrap();
+        let Item::Stmt(Stmt::Assign { value, .. }) = &items[0] else {
+            panic!("expected an assignment");
+        };
+        assert!(matches!(value, Expr::Element(_)));
+    }
+
+    #[test]
+    fn test_parse_expression_reads_one_expression() {
+        assert_eq!(
+            parse_expression("1 + 2").unwrap(),
+            ast::binary(BinaryOp::Add, ast::int(1), ast::int(2))
+        );
+    }
+
+    #[test]
+    fn test_parse_expression_rejects_trailing_tokens() {
+        assert!(parse_expression("1 2").is_err());
+    }
+
+    #[test]
+    fn test_parse_rejects_an_element_marker_with_a_bad_index() {
+        assert!(parse("x = __rune_element_x__(0)\n").is_err());
+    }
+
+    #[test]
+    fn test_parse_rejects_an_unknown_element_marker() {
+        assert!(parse("x = __rune_element_9__(0)\n").is_err());
     }
 }

@@ -22,6 +22,7 @@ pub mod runtime;
 pub mod search_command;
 pub mod serve_command;
 pub mod task_command;
+pub mod template;
 pub mod test_command;
 pub mod tui;
 pub mod upgrade_command;
