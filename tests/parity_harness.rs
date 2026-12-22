@@ -1020,6 +1020,39 @@ fn parity_data_structures() {
 }
 
 #[test]
+fn parity_class_inheritance() {
+    let source = write_local_workload(
+        "inheritance",
+        concat!(
+            "class Animal:\n",
+            "    def __init__(self, name):\n",
+            "        self.name = name\n",
+            "    def speak(self):\n",
+            "        return f\"{self.name} makes a sound\"\n",
+            "    def describe(self):\n",
+            "        return f\"{self.name} says: {self.speak()}\"\n",
+            "class Dog(Animal):\n",
+            "    def __init__(self, name, breed):\n",
+            "        Animal.__init__(self, name)\n",
+            "        self.breed = breed\n",
+            "    def speak(self):\n",
+            "        return f\"{self.name} barks\"\n",
+            "class Puppy(Dog):\n",
+            "    def speak(self):\n",
+            "        return f\"{self.name} yips\"\n",
+            "dog = Dog(\"Rex\", \"lab\")\n",
+            "print(dog.name, dog.breed)\n",
+            "print(dog.speak())\n",
+            "print(dog.describe())\n",
+            "print(Puppy(\"Bit\", \"pug\").describe())\n",
+            "print(isinstance(dog, Dog), isinstance(dog, Animal))\n",
+        ),
+    );
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn parity_print_options() {
     let source = write_local_workload(
         "print-options",

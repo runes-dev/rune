@@ -42,6 +42,8 @@ enum Value {
     },
     /// A builtin function such as `len` used as a value.
     Builtin(&'static str),
+    /// A class used as a value, such as `Animal` in `Animal.__init__`.
+    Class(String),
     Element(Vec<Node>),
     Instance(Instance),
 }
@@ -195,6 +197,7 @@ impl Value {
             Value::Exception { .. } => "Exception",
             Value::Callable { .. } => "function",
             Value::Builtin(_) => "builtin_function_or_method",
+            Value::Class(_) => "type",
             Value::Element(_) => "Element",
             Value::Instance(_) => "object",
         }
@@ -215,6 +218,7 @@ impl Value {
             Value::Exception { .. } => true,
             Value::Callable { .. } => true,
             Value::Builtin(_) => true,
+            Value::Class(_) => true,
             Value::Element(nodes) => !nodes.is_empty(),
             Value::Instance(_) => true,
         }
@@ -276,6 +280,7 @@ impl Value {
             }
             Value::Callable { function, .. } => format!("<function {}>", function.name),
             Value::Builtin(name) => format!("<built-in function {name}>"),
+            Value::Class(name) => format!("<class '__main__.{name}'>"),
             Value::Element(nodes) => TextRenderer.render(nodes),
             Value::Instance(instance) => {
                 let mut fields: Vec<String> = instance
@@ -886,6 +891,34 @@ impl Interpreter {
         Ok(Flow::Normal)
     }
 
+    /// Whether a class is, or inherits from, another class.
+    fn class_is(&self, class: &str, wanted: &str) -> bool {
+        if class == wanted {
+            return true;
+        }
+        self.classes.get(class).is_some_and(|declared| {
+            declared
+                .bases
+                .iter()
+                .any(|base| self.class_is(base, wanted))
+        })
+    }
+
+    /// A method of a class or of its nearest base, depth first, with the
+    /// class that defines it.
+    fn class_method(&self, class_name: &str, name: &str) -> Option<(String, Function)> {
+        let class = self.classes.get(class_name)?;
+        if let Some(method) = class.methods.iter().find(|method| method.name == name) {
+            return Some((class_name.to_string(), method.clone()));
+        }
+        for base in &class.bases {
+            if let Some(found) = self.class_method(base, name) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
     /// Every scope a comprehension body runs in, one per combination of
     /// the clauses.
     fn comprehension_scopes(
@@ -1059,6 +1092,7 @@ impl Interpreter {
                     _ if builtin_name(name).is_some() => {
                         Ok(Value::Builtin(builtin_name(name).expect("checked")))
                     }
+                    _ if self.classes.contains_key(name) => Ok(Value::Class(name.to_string())),
                     _ => match self.functions.get(name) {
                         Some(function) => Ok(Value::Callable {
                             function: std::rc::Rc::new(function.clone()),
@@ -1353,6 +1387,42 @@ impl Interpreter {
                 None => positional.push(value),
             }
         }
+        if let Value::Class(class_name) = &target {
+            // An unbound method call such as `Animal.__init__(self, name)`.
+            let (defining_class, method) = self
+                .class_method(class_name, name)
+                .ok_or_else(|| format!("{class_name} has no method {name}"))?;
+            let defaults = self
+                .method_defaults
+                .get(&(defining_class, name.to_string()))
+                .cloned()
+                .unwrap_or_default();
+            let mut scope = bind_arguments(
+                name,
+                &method.parameters,
+                &method.keyword_only,
+                &defaults,
+                method.vararg.as_deref(),
+                method.kwarg.as_deref(),
+                positional,
+                keywords,
+            )?;
+            let flow = self.exec_block(&method.body, &mut scope)?;
+            // The mutated self goes back to the variable it came from.
+            if let (Some(parameter), Some(Expr::Name(binding))) = (
+                method.parameters.first(),
+                args.first().map(|arg| &arg.value),
+            ) {
+                if let Some(value) = scope.get(parameter).cloned() {
+                    local.insert(binding.clone(), value);
+                }
+            }
+            return match flow {
+                Flow::Return(result) => Ok(result),
+                Flow::Normal => Ok(Value::None),
+                Flow::Break | Flow::Continue => Err("loop control outside a loop".to_string()),
+            };
+        }
         if !matches!(target, Value::Instance(_)) {
             if !keywords.is_empty() {
                 return Err(format!("{}() got an unexpected keyword argument", name));
@@ -1362,20 +1432,15 @@ impl Interpreter {
         let Value::Instance(instance) = target else {
             unreachable!("checked above");
         };
-        let class = self
-            .classes
-            .get(&instance.class)
-            .cloned()
-            .ok_or_else(|| format!("undefined class: {}", instance.class))?;
-        let method = class
-            .methods
-            .iter()
-            .find(|method| method.name == name)
-            .cloned()
-            .ok_or_else(|| format!("{} has no method {name}", class.name))?;
+        if !self.classes.contains_key(&instance.class) {
+            return Err(format!("undefined class: {}", instance.class));
+        }
+        let (defining_class, method) = self
+            .class_method(&instance.class, name)
+            .ok_or_else(|| format!("{} has no method {name}", instance.class))?;
         let defaults = self
             .method_defaults
-            .get(&(instance.class.clone(), name.to_string()))
+            .get(&(defining_class, name.to_string()))
             .cloned()
             .unwrap_or_default();
         let defaults = defaults.get(1..).unwrap_or(&[]);
@@ -1390,8 +1455,15 @@ impl Interpreter {
             keywords,
         )?;
         let self_name = method.parameters[0].clone();
-        scope.insert(self_name, Value::Instance(instance));
-        match self.exec_block(&method.body, &mut scope)? {
+        scope.insert(self_name.clone(), Value::Instance(instance));
+        let flow = self.exec_block(&method.body, &mut scope)?;
+        // The mutated self goes back to the variable it came from.
+        if let Expr::Name(binding) = object {
+            if let Some(value) = scope.get(&self_name).cloned() {
+                local.insert(binding.clone(), value);
+            }
+        }
+        match flow {
             Flow::Return(result) => Ok(result),
             Flow::Normal => Ok(Value::None),
             Flow::Break | Flow::Continue => Err("loop control outside a loop".to_string()),
@@ -1403,12 +1475,7 @@ impl Interpreter {
             class: class.name.clone(),
             fields: HashMap::new(),
         };
-        let Some(init) = class
-            .methods
-            .iter()
-            .find(|method| method.name == "__init__")
-            .cloned()
-        else {
+        let Some((_, init)) = self.class_method(&class.name, "__init__") else {
             if !values.is_empty() {
                 return Err(format!("{} takes no arguments", class.name));
             }
@@ -1915,14 +1982,24 @@ impl Interpreter {
                 let [value, types] = positional else {
                     return Err("isinstance() takes 2 arguments".to_string());
                 };
-                let matches = match types {
-                    Value::Type(name) => value.matches_type(name),
-                    Value::Tuple(entries) => entries.iter().any(|entry| match entry {
-                        Value::Type(name) => value.matches_type(name),
-                        _ => false,
-                    }),
-                    _ => return Err("isinstance() arg 2 must be a type".to_string()),
+                let candidates = match types {
+                    Value::Tuple(entries) => entries.clone(),
+                    other => vec![other.clone()],
                 };
+                let mut matches = false;
+                for candidate in &candidates {
+                    matches = match candidate {
+                        Value::Type(name) => value.matches_type(name),
+                        Value::Class(name) => match value {
+                            Value::Instance(instance) => self.class_is(&instance.class, name),
+                            _ => false,
+                        },
+                        _ => return Err("isinstance() arg 2 must be a type".to_string()),
+                    };
+                    if matches {
+                        break;
+                    }
+                }
                 Value::Bool(matches)
             }
             _ => return Ok(None),
@@ -3806,6 +3883,30 @@ mod tests {
         let items = parser::parse("x = 1\nx()\n").unwrap();
         let mut interpreter = Interpreter::default();
         assert!(interpreter.run(&items).is_err());
+    }
+
+    #[test]
+    fn test_run_inherits_methods_and_overrides_them() {
+        assert_eq!(
+            lines("class Animal:\n    def __init__(self, name):\n        self.name = name\n    def speak(self):\n        return f\"{self.name} makes a sound\"\n    def describe(self):\n        return f\"{self.name} says: {self.speak()}\"\n\nclass Dog(Animal):\n    def __init__(self, name, breed):\n        Animal.__init__(self, name)\n        self.breed = breed\n    def speak(self):\n        return f\"{self.name} barks\"\n\ndog = Dog(\"Rex\", \"lab\")\nprint(dog.name, dog.breed)\nprint(dog.speak())\nprint(dog.describe())\nprint(isinstance(dog, Dog))\n"),
+            vec!["Rex lab", "Rex barks", "Rex says: Rex barks", "True"]
+        );
+    }
+
+    #[test]
+    fn test_run_resolves_a_method_of_a_grandparent() {
+        assert_eq!(
+            lines("class A:\n    def label(self):\n        return \"a\"\nclass B(A):\n    pass\nclass C(B):\n    pass\nprint(C().label())\n"),
+            vec!["a"]
+        );
+    }
+
+    #[test]
+    fn test_run_isinstance_checks_base_classes() {
+        assert_eq!(
+            lines("class A:\n    pass\nclass B(A):\n    pass\nb = B()\nprint(isinstance(b, B), isinstance(b, A), isinstance(b, (int, A)))\n"),
+            vec!["True True True"]
+        );
     }
 
     #[test]

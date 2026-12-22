@@ -255,6 +255,19 @@ impl Parser {
     fn class(&mut self) -> Result<ast::Class, String> {
         self.expect(&Token::Class)?;
         let name = self.take_name()?;
+        let mut bases = Vec::new();
+        if self.peek() == &Token::LParen {
+            self.advance();
+            while self.peek() != &Token::RParen {
+                bases.push(self.take_name()?);
+                if self.peek() == &Token::Comma {
+                    self.advance();
+                } else {
+                    break;
+                }
+            }
+            self.expect(&Token::RParen)?;
+        }
         self.header()?;
         let mut methods = Vec::new();
         loop {
@@ -262,12 +275,21 @@ impl Parser {
             if self.peek() == &Token::Dedent || self.peek() == &Token::Eof {
                 break;
             }
+            if self.peek() == &Token::Pass {
+                self.advance();
+                self.end_statement()?;
+                continue;
+            }
             methods.push(self.function()?);
         }
         if self.peek() == &Token::Dedent {
             self.advance();
         }
-        Ok(ast::Class { name, methods })
+        Ok(ast::Class {
+            name,
+            bases,
+            methods,
+        })
     }
 
     fn statement(&mut self) -> Result<Stmt, String> {
