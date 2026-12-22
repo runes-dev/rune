@@ -55,9 +55,6 @@ pub fn build(
     no_cache: bool,
     runtime_version: &str,
 ) -> Result<Build, String> {
-    if !crate::template::extract(source).templates.is_empty() {
-        return Err("rune: element templates run in the interpreter".to_string());
-    }
     let directory = cache_dir.join(key(source, runtime_version));
     let binary = directory.join(program_name());
     if !no_cache && binary.is_file() {

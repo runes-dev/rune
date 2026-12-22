@@ -726,10 +726,14 @@ fn run_file(options: &RunOptions) -> Result<ExitCode, String> {
     let has_elements = !extracted.templates.is_empty();
     if options.emit_ir {
         if has_elements {
-            for nodes in &extracted.templates {
-                println!("{}", crate::element::JsonRenderer.render(nodes));
+            if let Ok(items) = parser::parse(&source) {
+                if crate::ast::needs_interpreter(&items) {
+                    for nodes in &extracted.templates {
+                        println!("{}", crate::element::JsonRenderer.render(nodes));
+                    }
+                    return Ok(ExitCode::SUCCESS);
+                }
             }
-            return Ok(ExitCode::SUCCESS);
         }
         return match parser::parse(&source) {
             Ok(items) => {
@@ -742,7 +746,7 @@ fn run_file(options: &RunOptions) -> Result<ExitCode, String> {
     if options.cpython || (!has_elements && crate::python_main::defines_main(&source)) {
         return run_with_cpython(&options.path, &options.program_arguments);
     }
-    if options.fallback || has_elements {
+    if options.fallback {
         return fallback(&options.path, &source, &options.program_arguments);
     }
     if let Ok(items) = parser::parse(&source) {

@@ -186,7 +186,12 @@ impl Generator {
             Expr::List(items) => self.list(lines, items, env),
             Expr::Binary { op, left, right } => self.binary(lines, *op, left, right, env),
             Expr::Call { name, args } => self.call(lines, name, args, env),
-            Expr::Element(_) => panic!("element expressions are not compiled"),
+            Expr::Element(nodes) => {
+                if !crate::element::is_static(nodes) {
+                    panic!("dynamic element expressions are not compiled");
+                }
+                CgValue::Str(self.string_global(&crate::element::to_text(nodes)))
+            }
             Expr::Conditional {
                 condition,
                 then_value,
@@ -502,6 +507,14 @@ fn sanitize(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_static_element_is_compiled_to_a_string() {
+        let items = crate::parser::parse("print(<p>hi</p>)\n").unwrap();
+        let ir = emit_ir(&items);
+        assert!(ir.contains("@rune_str_"), "{ir}");
+        assert!(ir.contains("call i32 (ptr, ...) @printf"));
+    }
     use crate::parser;
 
     #[test]

@@ -128,7 +128,8 @@ fn statement_needs_interpreter(statement: &Stmt) -> bool {
 
 fn expression_needs_interpreter(expression: &Expr) -> bool {
     match expression {
-        Expr::Element(_) | Expr::Attribute { .. } => true,
+        Expr::Element(nodes) => !crate::element::is_static(nodes),
+        Expr::Attribute { .. } => true,
         Expr::List(items) => items.iter().any(expression_needs_interpreter),
         Expr::Binary { left, right, .. } => {
             expression_needs_interpreter(left) || expression_needs_interpreter(right)

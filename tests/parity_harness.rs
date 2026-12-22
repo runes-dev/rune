@@ -345,3 +345,19 @@ fn parity_keyword_arguments() {
     assert_native_compiles(&source);
     remove_workload(&source);
 }
+
+#[test]
+fn parity_static_element() {
+    let source = write_local_workload("static-element", "print(<p class=\"note\">hi</p>)\n");
+    let native = run_rune_native(&source);
+    let fallback = run_rune_fallback(&source);
+    assert_same(
+        "static element/native-fallback",
+        &source,
+        &native,
+        &fallback,
+    );
+    remove_workload(&source);
+    assert_eq!(native.status, 0);
+    assert!(String::from_utf8_lossy(&native.stdout).contains("<p class=\"note\">hi</p>"));
+}

@@ -174,6 +174,24 @@ impl Renderer for JsonRenderer {
     }
 }
 
+/// Whether a tree is fully literal, so it can be rendered at compile time.
+pub fn is_static(nodes: &[Node]) -> bool {
+    nodes.iter().all(|node| match node {
+        Node::Text { .. } => true,
+        Node::Element {
+            attributes,
+            children,
+            ..
+        } => {
+            attributes
+                .iter()
+                .all(|attribute| !matches!(attribute.value, Some(AttributeValue::Expression(_))))
+                && is_static(children)
+        }
+        _ => false,
+    })
+}
+
 /// Renders a lowered template as markup for a console.
 pub fn to_text(nodes: &[Node]) -> String {
     nodes.iter().map(Node::to_text).collect()
@@ -461,6 +479,64 @@ mod tests {
     #[test]
     fn test_empty_template_is_an_empty_array() {
         assert_eq!(to_json(&[]), "[]");
+    }
+
+    #[test]
+    fn test_static_tree_has_no_dynamic_nodes() {
+        let nodes = vec![Node::Element {
+            tag: "p".to_string(),
+            attributes: vec![Attribute {
+                name: "class".to_string(),
+                value: Some(AttributeValue::Text("note".to_string())),
+            }],
+            children: vec![Node::Text {
+                value: "hi".to_string(),
+                position: position(1, 1),
+            }],
+            position: position(1, 1),
+        }];
+        assert!(is_static(&nodes));
+    }
+
+    #[test]
+    fn test_static_tree_rejects_an_expression() {
+        let nodes = vec![Node::Element {
+            tag: "p".to_string(),
+            attributes: Vec::new(),
+            children: vec![Node::Expression {
+                source: "label".to_string(),
+                position: position(1, 1),
+            }],
+            position: position(1, 1),
+        }];
+        assert!(!is_static(&nodes));
+        assert!(!is_static(&[Node::Component {
+            name: "Badge".to_string(),
+            props: Vec::new(),
+            children: Vec::new(),
+            position: position(1, 1),
+        }]));
+        assert!(!is_static(&[Node::Condition {
+            condition: "x".to_string(),
+            then_body: Vec::new(),
+            else_body: Vec::new(),
+            position: position(1, 1),
+        }]));
+        assert!(!is_static(&[Node::Loop {
+            target: "x".to_string(),
+            iterable: "xs".to_string(),
+            body: Vec::new(),
+            position: position(1, 1),
+        }]));
+        assert!(!is_static(&[Node::Element {
+            tag: "p".to_string(),
+            attributes: vec![Attribute {
+                name: "class".to_string(),
+                value: Some(AttributeValue::Expression("variant".to_string())),
+            }],
+            children: Vec::new(),
+            position: position(1, 1),
+        }]));
     }
 
     #[test]
