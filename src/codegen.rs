@@ -11,9 +11,16 @@ enum CgValue {
     Int(String),
     Str(String),
     StrPtr(String),
-    IntList { ptr: String, len: usize },
+    IntList {
+        ptr: String,
+        len: usize,
+        element: Option<String>,
+    },
     ListPtr(String),
-    Instance { class: String, pointer: String },
+    Instance {
+        class: String,
+        pointer: String,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -529,10 +536,10 @@ impl Generator {
                 } => {
                     let expression =
                         crate::parser::parse_expression(iterable).expect("template loop");
-                    let base = match self.expression(lines, &expression, env) {
-                        CgValue::IntList { ptr, .. } => format!("%{ptr}"),
-                        CgValue::ListPtr(pointer) => pointer,
-                        CgValue::Instance { pointer, .. } => pointer,
+                    let (base, element) = match self.expression(lines, &expression, env) {
+                        CgValue::IntList { ptr, element, .. } => (format!("%{ptr}"), element),
+                        CgValue::ListPtr(pointer) => (pointer, None),
+                        CgValue::Instance { pointer, .. } => (pointer, None),
                         _ => panic!("a native loop needs a list value"),
                     };
                     let length = self.temp("len");
@@ -568,7 +575,20 @@ impl Generator {
                     let value = self.temp("val");
                     lines.push(format!("%{value} = load i64, ptr %{element_ptr}"));
                     let mut scope = env.clone();
-                    bind_targets(lines, &mut scope, target, &value);
+                    match &element {
+                        Some(class) if !target.contains(',') => {
+                            let pointer = self.temp("ptr");
+                            lines.push(format!("%{pointer} = inttoptr i64 %{value} to ptr"));
+                            scope.insert(
+                                target.trim().to_string(),
+                                CgValue::Instance {
+                                    class: class.clone(),
+                                    pointer: format!("%{pointer}"),
+                                },
+                            );
+                        }
+                        _ => bind_targets(lines, &mut scope, target, &value),
+                    }
                     let mut body_format = String::new();
                     let mut body_arguments = Vec::new();
                     self.element_nodes(lines, body, &scope, &mut body_format, &mut body_arguments);
@@ -922,8 +942,12 @@ impl Generator {
             "%{header} = getelementptr inbounds [{width} x i64], ptr %{ptr}, i64 0, i64 0"
         ));
         lines.push(format!("store i64 {len}, ptr %{header}"));
+        let mut element = None;
         for (index, item) in items.iter().enumerate() {
             let value = self.expression(lines, item, env);
+            if let CgValue::Instance { class, .. } = &value {
+                element = Some(class.clone());
+            }
             let value = self.as_i64(lines, value);
             let slot = self.temp("slot");
             lines.push(format!(
@@ -932,7 +956,7 @@ impl Generator {
             ));
             lines.push(format!("store i64 {value}, ptr %{slot}"));
         }
-        CgValue::IntList { ptr, len }
+        CgValue::IntList { ptr, len, element }
     }
 
     fn binary(

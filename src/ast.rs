@@ -503,7 +503,46 @@ impl Checker<'_> {
                     }
                     _ => false,
                 };
-                !iterable_ok || self.template(body)
+                if !iterable_ok {
+                    return true;
+                }
+                let element_class = match crate::parser::parse_expression(iterable) {
+                    Ok(Expr::List(items)) => {
+                        let classes: Vec<Option<String>> = items
+                            .iter()
+                            .map(|item| match item {
+                                Expr::Name(name) => self.instances.get(name).cloned(),
+                                _ => None,
+                            })
+                            .collect();
+                        match classes.first() {
+                            Some(Some(class))
+                                if classes.iter().all(|entry| entry.as_ref() == Some(class)) =>
+                            {
+                                Some(class.clone())
+                            }
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
+                match element_class {
+                    Some(class) if !target.contains(',') => {
+                        let name = target.trim().to_string();
+                        let previous = self.instances.insert(name.clone(), class);
+                        let needs = self.template(body);
+                        match previous {
+                            Some(previous) => {
+                                self.instances.insert(name, previous);
+                            }
+                            None => {
+                                self.instances.remove(&name);
+                            }
+                        }
+                        needs
+                    }
+                    _ => self.template(body),
+                }
             }
             Node::Component {
                 name,

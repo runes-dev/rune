@@ -812,3 +812,29 @@ fn parity_element_loop_over_a_method_call() {
     assert_eq!(native.status, 0);
     assert!(String::from_utf8_lossy(&native.stdout).contains("<ul><li>1</li><li>2</li></ul>"));
 }
+
+#[test]
+fn parity_element_loop_over_instances() {
+    let source = write_local_workload(
+        "element-loop-instances",
+        concat!(
+            "class User:\n",
+            "    def __init__(self, name: str):\n",
+            "        self.name = name\n\n\n",
+            "a = User(\"Ada\")\n",
+            "b = User(\"Bob\")\n",
+            "print(<ul>{ for user in [a, b]: <li>{user.name}</li> }</ul>)\n",
+        ),
+    );
+    let native = run_rune_native(&source);
+    let fallback = run_rune_fallback(&source);
+    assert_same(
+        "element loop instances/native-fallback",
+        &source,
+        &native,
+        &fallback,
+    );
+    remove_workload(&source);
+    assert_eq!(native.status, 0);
+    assert!(String::from_utf8_lossy(&native.stdout).contains("<ul><li>Ada</li><li>Bob</li></ul>"));
+}
