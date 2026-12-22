@@ -10,6 +10,11 @@ pub fn output_path(source: &Path, directory: &Path) -> PathBuf {
 pub fn run(source: &Path) -> Result<(), String> {
     let text = std::fs::read_to_string(source)
         .map_err(|error| format!("rune build: {}: {error}", source.display()))?;
+    if !crate::template::extract(&text).templates.is_empty() {
+        return Err(
+            "rune build: element templates run in the interpreter; use rune <file.py>".to_string(),
+        );
+    }
     if crate::parser::parse(&text).is_err() {
         let imports = crate::check_command::dev_imports(source)
             .map_err(|error| format!("rune build: {error}"))?;
@@ -225,5 +230,19 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let error = run(&path).unwrap_err();
         assert!(error.starts_with("rune build"));
+    }
+
+    #[test]
+    fn test_run_rejects_an_element_template() {
+        let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tmp")
+            .join(format!("rune-build-elements-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let source = directory.join("main.py");
+        std::fs::write(&source, "def G(label: str):\n    return <p>{label}</p>\n").unwrap();
+        let error = run(&source).unwrap_err();
+        let _ = std::fs::remove_dir_all(&directory);
+        assert!(error.contains("element templates run in the interpreter"));
     }
 }
