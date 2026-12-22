@@ -87,10 +87,10 @@ impl Interpreter {
                 then_body,
                 else_body,
             } => {
-                let body = if self.eval(condition, local)?.as_int()? == 0 {
-                    else_body
-                } else {
+                let body = if self.eval(condition, local)?.truthy() {
                     then_body
+                } else {
+                    else_body
                 };
                 self.exec_block(body, local)
             }
@@ -378,6 +378,17 @@ mod tests {
         let items = parser::parse(&source).unwrap();
         let mut interpreter = Interpreter::default();
         assert_eq!(interpreter.run(&items).unwrap(), vec!["6765".to_string()]);
+    }
+
+    #[test]
+    fn test_run_uses_truthiness_in_a_python_condition() {
+        let source = "def f(items):\n    if items:\n        return 1\n    else:\n        return 0\nprint(f([]))\nprint(f([1]))\n";
+        let items = parser::parse(source).unwrap();
+        let mut interpreter = Interpreter::default();
+        assert_eq!(
+            interpreter.run(&items).unwrap(),
+            vec!["0".to_string(), "1".to_string()]
+        );
     }
 
     #[test]
