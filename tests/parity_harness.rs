@@ -306,12 +306,9 @@ fn parity_element_component_condition_and_loop() {
     remove_workload(&source);
     assert_eq!(native.status, 0);
     let stdout = String::from_utf8_lossy(&native.stdout);
-    assert!(stdout.contains("\"tag\":\"button\""));
-    assert!(stdout.contains("\"value\":\"primary\""));
-    assert!(stdout.contains("\"tag\":\"i\""));
-    assert!(stdout.contains("\"tag\":\"b\""));
-    assert!(stdout.contains(
-        "\"tag\":\"i\",\"attributes\":[],\"children\":[{\"kind\":\"text\",\"value\":\"off\""
-    ));
-    assert_eq!(stdout.matches("\"tag\":\"li\"").count(), 2);
+    assert!(stdout.contains("<button class=\"primary\">primary</button>"));
+    assert!(stdout.contains("<i>n2</i>"));
+    assert!(stdout.contains("<span><b>on</b></span>"));
+    assert!(stdout.contains("<span><i>off</i></span>"));
+    assert!(stdout.contains("<ul><li>1</li><li>2</li></ul>"));
 }

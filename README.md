@@ -37,7 +37,7 @@ eval "$(./target/release/rune venv --active)"
 eval "$(./target/release/rune venv --desactive)"
 ```
 
-The supported source today is integer literals, one parameter functions with annotations, `if` and `else`, `return`, addition, subtraction, `<`, recursion and `print`. Rust emits LLVM IR as text, clang compiles it with `-O2`, and the cache key hashes the source, the compiler version and the Python runtime version. `--fallback` evaluates the same AST in Rust and prints the same output. `--no-cache` forces a rebuild. Program output goes to stdout. Element templates are parsed and run by the interpreter: a returned element lowers to the neutral IR described in [docs/elements.md](docs/elements.md), and printing an element prints its JSON.
+The supported source today is integer literals, one parameter functions with annotations, `if` and `else`, `return`, addition, subtraction, `<`, recursion and `print`. Rust emits LLVM IR as text, clang compiles it with `-O2`, and the cache key hashes the source, the compiler version and the Python runtime version. `--fallback` evaluates the same AST in Rust and prints the same output. `--no-cache` forces a rebuild. Program output goes to stdout. Element templates are parsed and run by the interpreter: a returned element lowers to the neutral IR described in [docs/elements.md](docs/elements.md), and printing an element renders it as markup such as `<p>hi</p>`.
 
 The source file stays valid Python and still runs with `python3 examples/fib.py`. The measured numbers are in [benchmarks/README.md](benchmarks/README.md). `rune venv` creates the project environment `@rune`. `rune venv --active` and `rune venv --desactive` print shell commands for the caller to evaluate. See [docs/venv.md](docs/venv.md).
 

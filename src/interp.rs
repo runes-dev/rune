@@ -39,7 +39,7 @@ impl Value {
                     .join(", ");
                 format!("[{inner}]")
             }
-            Value::Element(nodes) => crate::element::to_json(nodes),
+            Value::Element(nodes) => crate::element::to_text(nodes),
         }
     }
 }
@@ -417,13 +417,7 @@ mod tests {
     fn test_run_renders_an_element() {
         let output =
             lines("def Greeting(label):\n    return <p>{label}</p>\nprint(Greeting(\"hi\"))\n");
-        assert_eq!(
-            output,
-            vec![
-                "[{\"kind\":\"element\",\"tag\":\"p\",\"attributes\":[],\"children\":[{\"kind\":\"text\",\"value\":\"hi\",\"position\":{\"line\":2,\"column\":15}}],\"position\":{\"line\":2,\"column\":12}}]"
-                    .to_string()
-            ]
-        );
+        assert_eq!(output, vec!["<p>hi</p>".to_string()]);
     }
 
     #[test]
@@ -431,13 +425,10 @@ mod tests {
         let output = lines(
             "def Input(value):\n    return <input class=\"field\" value={value} disabled />\nprint(Input(\"x\"))\n",
         );
-        let rendered = &output[0];
-        assert!(rendered
-            .contains("\"name\":\"class\",\"value\":{\"kind\":\"text\",\"value\":\"field\"}"));
-        assert!(
-            rendered.contains("\"name\":\"value\",\"value\":{\"kind\":\"text\",\"value\":\"x\"}")
+        assert_eq!(
+            output,
+            vec!["<input class=\"field\" value=\"x\" disabled />".to_string()]
         );
-        assert!(rendered.contains("\"name\":\"disabled\",\"value\":null"));
     }
 
     #[test]
@@ -445,23 +436,20 @@ mod tests {
         let output = lines(
             "def Badge(ignored):\n    return <b>ok</b>\ndef Panel(ignored):\n    return <div><Badge /></div>\nprint(<Panel />)\n",
         );
-        let rendered = &output[0];
-        assert!(rendered.contains("\"tag\":\"div\""));
-        assert!(rendered.contains("\"tag\":\"b\""));
-        assert!(rendered.contains("\"value\":\"ok\""));
+        assert_eq!(output, vec!["<div><b>ok</b></div>".to_string()]);
     }
 
     #[test]
     fn test_run_passes_one_prop_to_a_component() {
         let output =
             lines("def Badge(label):\n    return <b>{label}</b>\nprint(<Badge label=\"x\" />)\n");
-        assert!(output[0].contains("\"value\":\"x\""));
+        assert_eq!(output, vec!["<b>x</b>".to_string()]);
     }
 
     #[test]
     fn test_run_passes_a_bare_prop_as_true() {
         let output = lines("def Badge(flag):\n    return <b>{flag}</b>\nprint(<Badge flag />)\n");
-        assert!(output[0].contains("\"value\":\"1\""));
+        assert_eq!(output, vec!["<b>1</b>".to_string()]);
     }
 
     #[test]
@@ -478,8 +466,7 @@ mod tests {
         let output = lines(
             "def Pair(first, second):\n    return <b>{first}{second}</b>\nprint(<Pair second=\"2\" first=\"1\" />)\n",
         );
-        assert!(output[0].contains("\"value\":\"1\""));
-        assert!(output[0].contains("\"value\":\"2\""));
+        assert_eq!(output, vec!["<b>12</b>".to_string()]);
     }
 
     #[test]
@@ -529,7 +516,7 @@ mod tests {
     #[test]
     fn test_run_renders_nothing_when_a_component_returns_nothing() {
         let output = lines("def Badge(ignored):\n    x = 1\nprint(<Badge />)\n");
-        assert_eq!(output, vec!["[]".to_string()]);
+        assert_eq!(output, vec![String::new()]);
     }
 
     #[test]
@@ -537,10 +524,13 @@ mod tests {
         let output = lines(
             "def Badge(active):\n    return <span>{ if active: <b>on</b> else: <i>off</i> }</span>\nprint(Badge(1))\nprint(Badge(0))\n",
         );
-        assert!(output[0].contains("\"tag\":\"b\""));
-        assert!(output[0].contains("\"value\":\"on\""));
-        assert!(output[1].contains("\"tag\":\"i\""));
-        assert!(output[1].contains("\"value\":\"off\""));
+        assert_eq!(
+            output,
+            vec![
+                "<span><b>on</b></span>".to_string(),
+                "<span><i>off</i></span>".to_string()
+            ]
+        );
     }
 
     #[test]
@@ -548,10 +538,7 @@ mod tests {
         let output = lines(
             "def Items(items):\n    return <ul>{ for item in items: <li>{item}</li> }</ul>\nprint(Items([1, 2]))\n",
         );
-        let rendered = &output[0];
-        assert_eq!(rendered.matches("\"tag\":\"li\"").count(), 2);
-        assert!(rendered.contains("\"value\":\"1\""));
-        assert!(rendered.contains("\"value\":\"2\""));
+        assert_eq!(output, vec!["<ul><li>1</li><li>2</li></ul>".to_string()]);
     }
 
     #[test]

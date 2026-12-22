@@ -399,5 +399,5 @@ fn test_run_elements_in_the_interpreter() {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(String::from_utf8_lossy(&output.stdout).contains("\"value\":\"hi\""));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("<p>hi</p>"));
 }

@@ -149,6 +149,85 @@ pub fn to_json(nodes: &[Node]) -> String {
     nodes_json(nodes)
 }
 
+/// Renders a lowered template as markup for a console.
+pub fn to_text(nodes: &[Node]) -> String {
+    nodes.iter().map(Node::to_text).collect()
+}
+
+impl Node {
+    /// Renders this node as markup, for example `<p class="note">hi</p>`.
+    pub fn to_text(&self) -> String {
+        match self {
+            Node::Element {
+                tag,
+                attributes,
+                children,
+                ..
+            } => {
+                let attributes = attributes_text(attributes);
+                let children: String = children.iter().map(Node::to_text).collect();
+                if children.is_empty() {
+                    format!("<{tag}{attributes} />")
+                } else {
+                    format!("<{tag}{attributes}>{children}</{tag}>")
+                }
+            }
+            Node::Component {
+                name,
+                props,
+                children,
+                ..
+            } => {
+                let props = attributes_text(props);
+                let children: String = children.iter().map(Node::to_text).collect();
+                if children.is_empty() {
+                    format!("<{name}{props} />")
+                } else {
+                    format!("<{name}{props}>{children}</{name}>")
+                }
+            }
+            Node::Text { value, .. } => value.clone(),
+            Node::Expression { source, .. } => format!("{{{source}}}"),
+            Node::Condition {
+                condition,
+                then_body,
+                else_body,
+                ..
+            } => {
+                let then_text: String = then_body.iter().map(Node::to_text).collect();
+                let else_text: String = else_body.iter().map(Node::to_text).collect();
+                if else_text.is_empty() {
+                    format!("{{if {condition}: {then_text}}}")
+                } else {
+                    format!("{{if {condition}: {then_text} else: {else_text}}}")
+                }
+            }
+            Node::Loop {
+                target,
+                iterable,
+                body,
+                ..
+            } => {
+                let body: String = body.iter().map(Node::to_text).collect();
+                format!("{{for {target} in {iterable}: {body}}}")
+            }
+        }
+    }
+}
+
+fn attributes_text(attributes: &[Attribute]) -> String {
+    attributes
+        .iter()
+        .map(|attribute| match &attribute.value {
+            None => format!(" {}", attribute.name),
+            Some(AttributeValue::Text(value)) => format!(" {}=\"{value}\"", attribute.name),
+            Some(AttributeValue::Expression(source)) => {
+                format!(" {}={{{source}}}", attribute.name)
+            }
+        })
+        .collect()
+}
+
 fn nodes_json(nodes: &[Node]) -> String {
     let items: Vec<String> = nodes.iter().map(Node::to_json).collect();
     format!("[{}]", items.join(","))
@@ -357,6 +436,102 @@ mod tests {
     #[test]
     fn test_empty_template_is_an_empty_array() {
         assert_eq!(to_json(&[]), "[]");
+    }
+
+    #[test]
+    fn test_text_render_is_markup() {
+        let nodes = vec![Node::Element {
+            tag: "p".to_string(),
+            attributes: vec![Attribute {
+                name: "class".to_string(),
+                value: Some(AttributeValue::Text("note".to_string())),
+            }],
+            children: vec![Node::Text {
+                value: "hi".to_string(),
+                position: position(1, 1),
+            }],
+            position: position(1, 1),
+        }];
+        assert_eq!(to_text(&nodes), "<p class=\"note\">hi</p>");
+    }
+
+    #[test]
+    fn test_text_render_of_a_self_closing_element() {
+        let node = Node::Element {
+            tag: "br".to_string(),
+            attributes: Vec::new(),
+            children: Vec::new(),
+            position: position(1, 1),
+        };
+        assert_eq!(node.to_text(), "<br />");
+    }
+
+    #[test]
+    fn test_text_render_of_a_component() {
+        let node = Node::Component {
+            name: "Badge".to_string(),
+            props: vec![Attribute {
+                name: "size".to_string(),
+                value: Some(AttributeValue::Expression("large".to_string())),
+            }],
+            children: Vec::new(),
+            position: position(1, 1),
+        };
+        assert_eq!(node.to_text(), "<Badge size={large} />");
+    }
+
+    #[test]
+    fn test_text_render_of_a_bare_attribute() {
+        let node = Node::Element {
+            tag: "input".to_string(),
+            attributes: vec![Attribute {
+                name: "disabled".to_string(),
+                value: None,
+            }],
+            children: Vec::new(),
+            position: position(1, 1),
+        };
+        assert_eq!(node.to_text(), "<input disabled />");
+    }
+
+    #[test]
+    fn test_text_render_of_an_expression() {
+        let node = Node::Expression {
+            source: "index + 1".to_string(),
+            position: position(1, 1),
+        };
+        assert_eq!(node.to_text(), "{index + 1}");
+    }
+
+    #[test]
+    fn test_text_render_of_a_condition() {
+        let node = Node::Condition {
+            condition: "active".to_string(),
+            then_body: vec![Node::Text {
+                value: "on".to_string(),
+                position: position(1, 1),
+            }],
+            else_body: vec![Node::Text {
+                value: "off".to_string(),
+                position: position(1, 1),
+            }],
+            position: position(1, 1),
+        };
+        assert_eq!(node.to_text(), "{if active: on else: off}");
+    }
+
+    #[test]
+    fn test_text_render_of_a_loop() {
+        let node = Node::Loop {
+            target: "item".to_string(),
+            iterable: "items".to_string(),
+            body: vec![Node::Text {
+                value: "x".to_string(),
+                position: position(1, 1),
+            }],
+            position: position(1, 1),
+        };
+        assert_eq!(node.to_text(), "{for item in items: x}");
     }
 
     #[test]
