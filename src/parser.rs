@@ -323,6 +323,7 @@ impl Parser {
                 Ok(Stmt::Pass)
             }
             Token::Try => self.try_statement(),
+            Token::Def => Ok(Stmt::FunctionDef(self.function()?)),
             Token::With => {
                 self.advance();
                 let mut items = Vec::new();

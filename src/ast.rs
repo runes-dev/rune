@@ -190,6 +190,8 @@ pub enum Stmt {
     },
     /// `del name`.
     Del(String),
+    /// A nested `def`.
+    FunctionDef(Function),
     /// `with expr as name, ...:`.
     With {
         items: Vec<(Expr, Option<String>)>,
@@ -558,6 +560,7 @@ impl Checker<'_> {
             | Stmt::Assert { .. }
             | Stmt::Del(_)
             | Stmt::With { .. }
+            | Stmt::FunctionDef(_)
             | Stmt::Raise(_) => true,
             Stmt::Pass => false,
             Stmt::Return(value) | Stmt::Expr(value) => self.expression(value),

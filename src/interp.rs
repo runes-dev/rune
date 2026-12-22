@@ -43,6 +43,8 @@ enum Value {
     Callable {
         function: std::rc::Rc<Function>,
         defaults: std::rc::Rc<Vec<Option<Value>>>,
+        /// The enclosing scope a nested function reads through.
+        closure: Option<std::rc::Rc<HashMap<String, Value>>>,
     },
     /// A builtin function such as `len` used as a value.
     Builtin(&'static str),
@@ -863,6 +865,18 @@ impl Interpreter {
                 }
                 result
             }
+            Stmt::FunctionDef(function) => {
+                let defaults = self.evaluate_defaults(&function.defaults, local)?;
+                local.insert(
+                    function.name.clone(),
+                    Value::Callable {
+                        function: std::rc::Rc::new(function.clone()),
+                        defaults: std::rc::Rc::new(defaults),
+                        closure: Some(std::rc::Rc::new(local.clone())),
+                    },
+                );
+                Ok(Flow::Normal)
+            }
             Stmt::With { items, body } => {
                 let mut opened: Vec<(Option<String>, Value)> = Vec::new();
                 for (expression, name) in items {
@@ -1161,6 +1175,7 @@ impl Interpreter {
                 Ok(Value::Callable {
                     function: std::rc::Rc::new(function),
                     defaults: std::rc::Rc::new(evaluated),
+                    closure: Some(std::rc::Rc::new(local.clone())),
                 })
             }
             Expr::GenExpr { element, clauses } => {
@@ -1224,6 +1239,7 @@ impl Interpreter {
                             defaults: std::rc::Rc::new(
                                 self.defaults.get(name).cloned().unwrap_or_default(),
                             ),
+                            closure: None,
                         }),
                         None => Err(format!("NameError: name '{name}' is not defined")),
                     },
@@ -1778,7 +1794,11 @@ impl Interpreter {
         keywords: Vec<(String, Value)>,
     ) -> Result<Value, String> {
         match callable {
-            Value::Callable { function, defaults } => {
+            Value::Callable {
+                function,
+                defaults,
+                closure,
+            } => {
                 let mut scope = bind_arguments(
                     &function.name,
                     &function.parameters,
@@ -1789,6 +1809,18 @@ impl Interpreter {
                     positional,
                     keywords,
                 )?;
+                if let Some(closure) = &closure {
+                    for (name, value) in closure.iter() {
+                        scope.entry(name.clone()).or_insert_with(|| value.clone());
+                    }
+                }
+                scope
+                    .entry(function.name.clone())
+                    .or_insert(Value::Callable {
+                        function: function.clone(),
+                        defaults: defaults.clone(),
+                        closure: closure.clone(),
+                    });
                 match self.exec_block(&function.body, &mut scope)? {
                     Flow::Return(result) => Ok(result),
                     Flow::Normal => Ok(Value::None),
@@ -4378,6 +4410,22 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&directory);
         assert_eq!(result, vec!["missing"]);
+    }
+
+    #[test]
+    fn test_run_reads_a_nested_function_closure() {
+        assert_eq!(
+            lines("def make_adder(n):\n    def add(x):\n        return x + n\n    return add\nadd5 = make_adder(5)\nprint(add5(3))\n"),
+            vec!["8"]
+        );
+    }
+
+    #[test]
+    fn test_run_recurses_in_a_nested_function() {
+        assert_eq!(
+            lines("def outer():\n    def fact(n):\n        if n <= 1:\n            return 1\n        return n * fact(n - 1)\n    return fact(5)\nprint(outer())\n"),
+            vec!["120"]
+        );
     }
 
     #[test]
