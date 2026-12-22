@@ -609,6 +609,7 @@ pub fn tidy(source: &str) -> String {
     let trimmed = source
         .lines()
         .map(str::trim_end)
+        .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
         .join("\n");
     squeeze_tag_ends(&trimmed)
@@ -847,6 +848,19 @@ mod tests {
     #[test]
     fn test_tidy_keeps_text_and_indentation() {
         assert_eq!(tidy("<p>\n  Hello\n</p>"), "<p>\n  Hello\n</p>");
+    }
+
+    #[test]
+    fn test_tidy_drops_blank_lines() {
+        assert_eq!(tidy("<p>\n\n  Hello\n\n</p>"), "<p>\n  Hello\n</p>");
+    }
+
+    #[test]
+    fn test_tidy_keeps_one_line_per_tag() {
+        assert_eq!(
+            tidy("<header>\n  <p>hi</p>\n  <b>x</b>\n</header>"),
+            "<header>\n  <p>hi</p>\n  <b>x</b>\n</header>"
+        );
     }
 
     #[test]
