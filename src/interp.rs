@@ -1,6 +1,12 @@
-use crate::ast::{BinaryOp, Expr, Function, Item, Stmt};
+use crate::ast::{BinaryOp, Class, Expr, Function, Item, Stmt};
 use crate::element::{Attribute, AttributeValue, Node};
 use std::collections::HashMap;
+
+#[derive(Clone, Debug, PartialEq)]
+struct Instance {
+    class: String,
+    fields: HashMap<String, Value>,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 enum Value {
@@ -8,6 +14,7 @@ enum Value {
     Str(String),
     List(Vec<Value>),
     Element(Vec<Node>),
+    Instance(Instance),
 }
 
 impl Value {
@@ -24,6 +31,7 @@ impl Value {
             Value::Str(value) => !value.is_empty(),
             Value::List(items) => !items.is_empty(),
             Value::Element(nodes) => !nodes.is_empty(),
+            Value::Instance(_) => true,
         }
     }
 
@@ -40,6 +48,15 @@ impl Value {
                 format!("[{inner}]")
             }
             Value::Element(nodes) => crate::element::to_text(nodes),
+            Value::Instance(instance) => {
+                let mut fields: Vec<String> = instance
+                    .fields
+                    .iter()
+                    .map(|(name, value)| format!("{name}={}", value.display()))
+                    .collect();
+                fields.sort();
+                format!("{}({})", instance.class, fields.join(", "))
+            }
         }
     }
 }
@@ -47,6 +64,7 @@ impl Value {
 #[derive(Default)]
 pub struct Interpreter {
     functions: HashMap<String, Function>,
+    classes: HashMap<String, Class>,
     output: Vec<String>,
 }
 
@@ -58,6 +76,9 @@ impl Interpreter {
                 Item::Function(function) => {
                     self.functions
                         .insert(function.name.clone(), function.clone());
+                }
+                Item::Class(class) => {
+                    self.classes.insert(class.name.clone(), class.clone());
                 }
                 Item::Stmt(statement) => {
                     self.exec(statement, &mut scope)?;
@@ -82,6 +103,20 @@ impl Interpreter {
                 let value = self.eval(value, local)?;
                 local.insert(name.clone(), value);
                 Ok(None)
+            }
+            Stmt::SetAttribute {
+                object,
+                name,
+                value,
+            } => {
+                let value = self.eval(value, local)?;
+                match local.get_mut(object) {
+                    Some(Value::Instance(instance)) => {
+                        instance.fields.insert(name.clone(), value);
+                        Ok(None)
+                    }
+                    _ => Err(format!("cannot set {object}.{name}: not an instance")),
+                }
             }
             Stmt::If {
                 condition,
@@ -140,6 +175,20 @@ impl Interpreter {
                     }
                 }
                 Ok(Value::Str(value))
+            }
+            Expr::Attribute { value, name } => {
+                let value = self.eval(value, local)?;
+                match value {
+                    Value::Instance(instance) => instance
+                        .fields
+                        .get(name)
+                        .cloned()
+                        .ok_or_else(|| format!("{}.{name} is not a field", instance.class)),
+                    other => Err(format!(
+                        "cannot read attribute {name} of {}",
+                        other.display()
+                    )),
+                }
             }
             Expr::Conditional {
                 condition,
@@ -302,6 +351,48 @@ impl Interpreter {
         Ok(evaluated)
     }
 
+    fn construct(&mut self, class: &Class, values: Vec<Value>) -> Result<Value, String> {
+        let instance = Instance {
+            class: class.name.clone(),
+            fields: HashMap::new(),
+        };
+        let Some(init) = class
+            .methods
+            .iter()
+            .find(|method| method.name == "__init__")
+            .cloned()
+        else {
+            if !values.is_empty() {
+                return Err(format!("{} takes no arguments", class.name));
+            }
+            return Ok(Value::Instance(instance));
+        };
+        let Some(self_name) = init.parameters.first().cloned() else {
+            return Err(format!("__init__ of {} needs self", class.name));
+        };
+        if init.parameters.len() != values.len() + 1 {
+            return Err(format!(
+                "{} expects {} arguments, got {}",
+                class.name,
+                init.parameters.len() - 1,
+                values.len()
+            ));
+        }
+        let mut scope: HashMap<String, Value> = init
+            .parameters
+            .iter()
+            .skip(1)
+            .cloned()
+            .zip(values)
+            .collect();
+        scope.insert(self_name.clone(), Value::Instance(instance));
+        self.exec_block(&init.body, &mut scope)?;
+        match scope.remove(&self_name) {
+            Some(Value::Instance(instance)) => Ok(Value::Instance(instance)),
+            _ => Err(format!("__init__ of {} lost self", class.name)),
+        }
+    }
+
     fn binary(
         &mut self,
         op: BinaryOp,
@@ -352,6 +443,9 @@ impl Interpreter {
                 total += item.as_int()?;
             }
             return Ok(Value::Int(total));
+        }
+        if let Some(class) = self.classes.get(name).cloned() {
+            return self.construct(&class, positional);
         }
         let function = self
             .functions
@@ -550,6 +644,102 @@ mod tests {
     fn test_run_binds_keyword_arguments() {
         let output = lines("def sub(a, b):\n    return a - b\nprint(sub(b=1, a=5))\n");
         assert_eq!(output, vec!["4".to_string()]);
+    }
+
+    #[test]
+    fn test_run_constructs_a_class_and_reads_an_attribute() {
+        let output = lines(
+            "class User:\n    def __init__(self, name):\n        self.name = name\n\nu = User(\"Ada\")\nprint(u.name)\n",
+        );
+        assert_eq!(output, vec!["Ada".to_string()]);
+    }
+
+    #[test]
+    fn test_run_reads_an_attribute_in_a_template() {
+        let output = lines(
+            "class User:\n    def __init__(self, name):\n        self.name = name\ndef Badge(user):\n    return <b>{user.name}</b>\nprint(Badge(User(\"Ada\")))\n",
+        );
+        assert_eq!(output, vec!["<b>Ada</b>".to_string()]);
+    }
+
+    #[test]
+    fn test_run_displays_an_instance() {
+        let output = lines(
+            "class User:\n    def __init__(self, name):\n        self.name = name\nprint(User(\"Ada\"))\n",
+        );
+        assert_eq!(output, vec!["User(name=Ada)".to_string()]);
+    }
+
+    #[test]
+    fn test_run_constructs_a_class_without_init() {
+        let output =
+            lines("class Empty:\n    def value(self):\n        return 1\ne = Empty()\nprint(1)\n");
+        assert_eq!(output, vec!["1".to_string()]);
+    }
+
+    #[test]
+    fn test_run_uses_an_instance_as_true() {
+        let output = lines(
+            "class User:\n    def __init__(self, name):\n        self.name = name\nu = User(\"Ada\")\nif u:\n    print(1)\n",
+        );
+        assert_eq!(output, vec!["1".to_string()]);
+    }
+
+    #[test]
+    fn test_run_rejects_an_unknown_attribute() {
+        let source = "class User:\n    def __init__(self, name):\n        self.name = name\nprint(User(\"Ada\").missing)\n";
+        let items = parser::parse(source).unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
+    }
+
+    #[test]
+    fn test_run_rejects_an_attribute_on_a_non_instance() {
+        let source = "x = 1\nprint(x.name)\n";
+        let items = parser::parse(source).unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
+    }
+
+    #[test]
+    fn test_run_rejects_setting_an_attribute_on_a_non_instance() {
+        let source = "x = 1\nx.name = 2\n";
+        let items = parser::parse(source).unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
+    }
+
+    #[test]
+    fn test_run_rejects_a_constructor_with_the_wrong_arguments() {
+        let source =
+            "class User:\n    def __init__(self, name):\n        self.name = name\nUser()\n";
+        let items = parser::parse(source).unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
+    }
+
+    #[test]
+    fn test_run_rejects_arguments_for_a_class_without_init() {
+        let source = "class Empty:\n    def value(self):\n        return 1\nEmpty(1)\n";
+        let items = parser::parse(source).unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
+    }
+
+    #[test]
+    fn test_run_rejects_an_init_without_self() {
+        let source = "class User:\n    def __init__():\n        return 1\nUser()\n";
+        let items = parser::parse(source).unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
+    }
+
+    #[test]
+    fn test_run_rejects_an_init_that_rebinds_self() {
+        let source = "class User:\n    def __init__(self):\n        self = 1\nUser()\n";
+        let items = parser::parse(source).unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
     }
 
     #[test]

@@ -11,6 +11,7 @@ pub enum Token {
     FString(Vec<FStringPart>),
     Name(String),
     Def,
+    Class,
     If,
     Else,
     Return,
@@ -24,6 +25,7 @@ pub enum Token {
     RBracket,
     Comma,
     Colon,
+    Dot,
     Arrow,
     Indent,
     Dedent,
@@ -98,6 +100,7 @@ impl Lexer {
                 ']' => self.tokens.push(Token::RBracket),
                 ',' => self.tokens.push(Token::Comma),
                 ':' => self.tokens.push(Token::Colon),
+                '.' => self.tokens.push(Token::Dot),
                 '"' | '\'' => self.push_string(ch, &mut chars, number, index)?,
                 c if c.is_ascii_digit() => self.push_int(c, &mut chars),
                 c if c.is_ascii_alphabetic() || c == '_' => {
@@ -317,6 +320,7 @@ fn strip_comment(line: &str) -> &str {
 fn keyword(word: &str) -> Token {
     match word {
         "def" => Token::Def,
+        "class" => Token::Class,
         "if" => Token::If,
         "else" => Token::Else,
         "return" => Token::Return,

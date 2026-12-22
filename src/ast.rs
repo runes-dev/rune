@@ -33,6 +33,10 @@ pub enum Expr {
     List(Vec<Expr>),
     Element(Vec<Node>),
     FString(Vec<FStringPart>),
+    Attribute {
+        value: Box<Expr>,
+        name: String,
+    },
     Conditional {
         condition: Box<Expr>,
         then_value: Box<Expr>,
@@ -68,6 +72,11 @@ pub enum Stmt {
         name: String,
         value: Expr,
     },
+    SetAttribute {
+        object: String,
+        name: String,
+        value: Expr,
+    },
     Expr(Expr),
 }
 
@@ -79,9 +88,69 @@ pub struct Function {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct Class {
+    pub name: String,
+    pub methods: Vec<Function>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Item {
     Function(Function),
+    Class(Class),
     Stmt(Stmt),
+}
+
+/// Whether the items use a construct that only the interpreter runs.
+pub fn needs_interpreter(items: &[Item]) -> bool {
+    items.iter().any(|item| match item {
+        Item::Class(_) => true,
+        Item::Function(function) => function.body.iter().any(statement_needs_interpreter),
+        Item::Stmt(statement) => statement_needs_interpreter(statement),
+    })
+}
+
+fn statement_needs_interpreter(statement: &Stmt) -> bool {
+    match statement {
+        Stmt::If {
+            condition,
+            then_body,
+            else_body,
+        } => {
+            expression_needs_interpreter(condition)
+                || then_body.iter().any(statement_needs_interpreter)
+                || else_body.iter().any(statement_needs_interpreter)
+        }
+        Stmt::Return(value) | Stmt::Expr(value) => expression_needs_interpreter(value),
+        Stmt::Assign { value, .. } => expression_needs_interpreter(value),
+        Stmt::SetAttribute { .. } => true,
+    }
+}
+
+fn expression_needs_interpreter(expression: &Expr) -> bool {
+    match expression {
+        Expr::Element(_) | Expr::Attribute { .. } => true,
+        Expr::List(items) => items.iter().any(expression_needs_interpreter),
+        Expr::Binary { left, right, .. } => {
+            expression_needs_interpreter(left) || expression_needs_interpreter(right)
+        }
+        Expr::Call { args, .. } => args
+            .iter()
+            .any(|argument| expression_needs_interpreter(&argument.value)),
+        Expr::FString(parts) => parts.iter().any(|part| match part {
+            FStringPart::Text(_) => false,
+            FStringPart::Value(value) => expression_needs_interpreter(value),
+        }),
+        Expr::Conditional {
+            condition,
+            then_value,
+            else_value,
+        } => {
+            expression_needs_interpreter(condition)
+                || expression_needs_interpreter(then_value)
+                || expression_needs_interpreter(else_value)
+        }
+        Expr::Int(_) | Expr::String(_) | Expr::Name(_) => false,
+    }
 }
 
 pub fn int(value: i64) -> Expr {
@@ -110,6 +179,58 @@ pub fn call(name: &str, args: Vec<Argument>) -> Expr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_needs_interpreter_accepts_the_native_subset() {
+        let call = Expr::Call {
+            name: "f".to_string(),
+            args: vec![Argument::positional(int(1))],
+        };
+        let expression = Expr::Conditional {
+            condition: Box::new(binary(BinaryOp::Lt, int(1), int(2))),
+            then_value: Box::new(Expr::List(vec![call])),
+            else_value: Box::new(Expr::FString(vec![FStringPart::Text("x".to_string())])),
+        };
+        let statement = Stmt::If {
+            condition: int(1),
+            then_body: vec![Stmt::Return(expression)],
+            else_body: vec![Stmt::Expr(name("g"))],
+        };
+        let function = Function {
+            name: "f".to_string(),
+            parameters: Vec::new(),
+            body: vec![statement],
+        };
+        assert!(!needs_interpreter(&[Item::Function(function)]));
+    }
+
+    #[test]
+    fn test_needs_interpreter_detects_a_class() {
+        let class = Class {
+            name: "User".to_string(),
+            methods: Vec::new(),
+        };
+        assert!(needs_interpreter(&[Item::Class(class)]));
+    }
+
+    #[test]
+    fn test_needs_interpreter_detects_an_attribute() {
+        let attribute = Expr::Attribute {
+            value: Box::new(name("user")),
+            name: "name".to_string(),
+        };
+        assert!(needs_interpreter(&[Item::Stmt(Stmt::Return(attribute))]));
+        let inside_If = Stmt::If {
+            condition: int(1),
+            then_body: Vec::new(),
+            else_body: vec![Stmt::SetAttribute {
+                object: "user".to_string(),
+                name: "name".to_string(),
+                value: int(1),
+            }],
+        };
+        assert!(needs_interpreter(&[Item::Stmt(inside_If)]));
+    }
 
     #[test]
     fn test_binary_stores_operands() {

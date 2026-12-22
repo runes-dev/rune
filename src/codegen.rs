@@ -39,6 +39,7 @@ impl Generator {
         for item in items {
             match item {
                 Item::Function(function) => functions.push(function.clone()),
+                Item::Class(_) => panic!("classes are not compiled"),
                 Item::Stmt(statement) => body.push(statement.clone()),
             }
         }
@@ -135,6 +136,7 @@ impl Generator {
                     let value = self.expression(lines, value, env);
                     env.insert(name.clone(), value);
                 }
+                Stmt::SetAttribute { .. } => panic!("attributes are not compiled"),
                 Stmt::If {
                     condition,
                     then_body,
@@ -191,6 +193,7 @@ impl Generator {
                 else_value,
             } => self.conditional(lines, condition, then_value, else_value, env),
             Expr::FString(parts) => self.fstring(lines, parts, env),
+            Expr::Attribute { .. } => panic!("attributes are not compiled"),
         }
     }
 

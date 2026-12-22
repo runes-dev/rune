@@ -744,6 +744,11 @@ fn run_file(options: &RunOptions) -> Result<ExitCode, String> {
     if options.fallback || has_elements {
         return fallback(&options.path, &source, &options.program_arguments);
     }
+    if let Ok(items) = parser::parse(&source) {
+        if crate::ast::needs_interpreter(&items) {
+            return fallback(&options.path, &source, &options.program_arguments);
+        }
+    }
     compiled(options, &source)
 }
 

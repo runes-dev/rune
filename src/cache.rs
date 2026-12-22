@@ -66,7 +66,11 @@ pub fn build(
             from_cache: true,
         });
     }
-    let ir = codegen::emit_ir(&crate::parser::parse(source)?);
+    let items = crate::parser::parse(source)?;
+    if crate::ast::needs_interpreter(&items) {
+        return Err("rune: this source runs in the interpreter".to_string());
+    }
+    let ir = codegen::emit_ir(&items);
     let staging = staging_directory(&directory);
     std::fs::create_dir_all(&staging).map_err(|error| error.to_string())?;
     let result = compile_into(&staging, &ir).and_then(|staged| publish(&staged, &binary));

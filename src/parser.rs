@@ -42,6 +42,7 @@ impl Parser {
             match self.peek() {
                 Token::Eof => return Ok(items),
                 Token::Def => items.push(Item::Function(self.function()?)),
+                Token::Class => items.push(Item::Class(self.class()?)),
                 _ => items.push(Item::Stmt(self.statement()?)),
             }
         }
@@ -98,6 +99,24 @@ impl Parser {
         Ok(())
     }
 
+    fn class(&mut self) -> Result<ast::Class, String> {
+        self.expect(&Token::Class)?;
+        let name = self.take_name()?;
+        self.header()?;
+        let mut methods = Vec::new();
+        loop {
+            self.skip_newlines();
+            if self.peek() == &Token::Dedent || self.peek() == &Token::Eof {
+                break;
+            }
+            methods.push(self.function()?);
+        }
+        if self.peek() == &Token::Dedent {
+            self.advance();
+        }
+        Ok(ast::Class { name, methods })
+    }
+
     fn statement(&mut self) -> Result<Stmt, String> {
         match self.peek() {
             Token::If => self.conditional(),
@@ -106,6 +125,23 @@ impl Parser {
                 let value = self.expression()?;
                 self.end_statement()?;
                 Ok(Stmt::Return(value))
+            }
+            Token::Name(_)
+                if self.tokens.get(self.position + 1) == Some(&Token::Dot)
+                    && matches!(self.tokens.get(self.position + 2), Some(Token::Name(_)))
+                    && self.tokens.get(self.position + 3) == Some(&Token::Eq) =>
+            {
+                let object = self.take_name()?;
+                self.expect(&Token::Dot)?;
+                let name = self.take_name()?;
+                self.expect(&Token::Eq)?;
+                let value = self.expression()?;
+                self.end_statement()?;
+                Ok(Stmt::SetAttribute {
+                    object,
+                    name,
+                    value,
+                })
             }
             Token::Name(_) if self.tokens.get(self.position + 1) == Some(&Token::Eq) => {
                 let Token::Name(name) = self.peek().clone() else {
@@ -211,14 +247,14 @@ impl Parser {
     }
 
     fn primary(&mut self) -> Result<Expr, String> {
-        match self.peek().clone() {
+        let value = match self.peek().clone() {
             Token::Int(value) => {
                 self.advance();
-                Ok(ast::int(value))
+                ast::int(value)
             }
             Token::String(value) => {
                 self.advance();
-                Ok(Expr::String(value))
+                Expr::String(value)
             }
             Token::FString(parts) => {
                 self.advance();
@@ -231,7 +267,7 @@ impl Parser {
                         }
                     });
                 }
-                Ok(Expr::FString(converted))
+                Expr::FString(converted)
             }
             Token::Name(value) => {
                 self.advance();
@@ -255,15 +291,16 @@ impl Parser {
                         }
                     }
                     self.expect(&Token::RParen)?;
-                    return Ok(ast::call(&value, args));
+                    ast::call(&value, args)
+                } else {
+                    ast::name(&value)
                 }
-                Ok(ast::name(&value))
             }
             Token::LParen => {
                 self.advance();
                 let value = self.expression()?;
                 self.expect(&Token::RParen)?;
-                Ok(value)
+                value
             }
             Token::LBracket => {
                 self.advance();
@@ -282,10 +319,23 @@ impl Parser {
                     }
                 }
                 self.expect(&Token::RBracket)?;
-                Ok(Expr::List(items))
+                Expr::List(items)
             }
-            other => Err(format!("expected expression, found {other:?}")),
+            other => return Err(format!("expected expression, found {other:?}")),
+        };
+        self.postfix(value)
+    }
+
+    fn postfix(&mut self, mut value: Expr) -> Result<Expr, String> {
+        while self.peek() == &Token::Dot {
+            self.advance();
+            let name = self.take_name()?;
+            value = Expr::Attribute {
+                value: Box::new(value),
+                name,
+            };
         }
+        Ok(value)
     }
 
     /// Reads a marker written by [`crate::template::extract`] into the
@@ -386,6 +436,47 @@ mod tests {
             panic!("expected a condition");
         };
         assert_eq!(else_body.len(), 1);
+    }
+
+    #[test]
+    fn test_parse_reads_a_class() {
+        let items = parse("class User:\n    def __init__(self, name):\n        self.name = name\n")
+            .unwrap();
+        let Item::Class(class) = &items[0] else {
+            panic!("expected a class");
+        };
+        assert_eq!(class.name, "User");
+        assert_eq!(class.methods.len(), 1);
+        assert_eq!(
+            class.methods[0].parameters,
+            vec!["self".to_string(), "name".to_string()]
+        );
+    }
+
+    #[test]
+    fn test_parse_reads_an_attribute_assignment() {
+        let items = parse("user.name = value\n").unwrap();
+        let Item::Stmt(Stmt::SetAttribute {
+            object,
+            name,
+            value,
+            ..
+        }) = &items[0]
+        else {
+            panic!("expected an attribute assignment");
+        };
+        assert_eq!(object, "user");
+        assert_eq!(name, "name");
+        assert_eq!(value, &ast::name("value"));
+    }
+
+    #[test]
+    fn test_parse_reads_an_attribute_expression() {
+        let items = parse("print(user.name)\n").unwrap();
+        let Item::Stmt(Stmt::Expr(Expr::Call { args, .. })) = &items[0] else {
+            panic!("expected a call");
+        };
+        assert!(matches!(&args[0].value, Expr::Attribute { name, .. } if name == "name"));
     }
 
     #[test]
