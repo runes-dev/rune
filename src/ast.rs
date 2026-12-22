@@ -324,16 +324,22 @@ impl Checker<'_> {
         props: &[crate::element::Attribute],
         children: &[Node],
     ) -> bool {
-        if !children.is_empty() {
-            return true;
-        }
         let Some(function) = self.functions.get(name).cloned() else {
             return true;
         };
+        if !children.is_empty()
+            && (!function.string_parameters.contains(&"children".to_string())
+                || self.template(children))
+        {
+            return true;
+        }
         if self.stack.iter().any(|entry| entry == name) || !returns_element(function) {
             return true;
         }
-        let provided: Vec<&str> = props.iter().map(|prop| prop.name.as_str()).collect();
+        let mut provided: Vec<&str> = props.iter().map(|prop| prop.name.as_str()).collect();
+        if !children.is_empty() {
+            provided.push("children");
+        }
         if !function
             .parameters
             .iter()

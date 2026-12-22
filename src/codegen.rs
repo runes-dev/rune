@@ -498,7 +498,12 @@ impl Generator {
                     format.push_str("%s");
                     arguments.push(format!("ptr %{accumulator}"));
                 }
-                Node::Component { name, props, .. } => {
+                Node::Component {
+                    name,
+                    props,
+                    children,
+                    ..
+                } => {
                     let parameters = self.signatures.get(name).cloned().unwrap_or_default();
                     let mut slots: Vec<Option<CgValue>> = parameters.iter().map(|_| None).collect();
                     for prop in props {
@@ -519,6 +524,16 @@ impl Generator {
                         {
                             Some(index) => slots[index] = Some(value),
                             None => panic!("component {name} has no prop {}", prop.name),
+                        }
+                    }
+                    if !children.is_empty() {
+                        let pointer = self.element_pointer(lines, children, env);
+                        match parameters
+                            .iter()
+                            .position(|parameter| parameter == "children")
+                        {
+                            Some(index) => slots[index] = Some(CgValue::StrPtr(pointer)),
+                            None => panic!("component {name} has no children parameter"),
                         }
                     }
                     let values: Vec<CgValue> = slots

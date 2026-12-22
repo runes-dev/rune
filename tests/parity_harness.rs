@@ -564,3 +564,22 @@ fn parity_sum_over_a_list_parameter() {
     assert_eq!(native.status, 0);
     assert_eq!(String::from_utf8_lossy(&native.stdout).trim(), "6");
 }
+
+#[test]
+fn parity_component_children() {
+    let source = write_local_workload(
+        "component-children",
+        "def Card(children: str):\n    return <div class=\"card\">{children}</div>\n\n\nprint(<Card><b>hi</b></Card>)\n",
+    );
+    let native = run_rune_native(&source);
+    let fallback = run_rune_fallback(&source);
+    assert_same(
+        "component children/native-fallback",
+        &source,
+        &native,
+        &fallback,
+    );
+    remove_workload(&source);
+    assert_eq!(native.status, 0);
+    assert!(String::from_utf8_lossy(&native.stdout).contains("<div class=\"card\"><b>hi</b></div>"));
+}

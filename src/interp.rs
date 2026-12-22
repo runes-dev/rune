@@ -239,8 +239,13 @@ impl Interpreter {
                     position: *position,
                 });
             }
-            Node::Component { name, props, .. } => {
-                self.render_component(name, props, local, rendered)?;
+            Node::Component {
+                name,
+                props,
+                children,
+                ..
+            } => {
+                self.render_component(name, props, children, local, rendered)?;
             }
             Node::Expression { source, position } => {
                 let expression = crate::parser::parse_expression(source)?;
@@ -288,6 +293,7 @@ impl Interpreter {
         &mut self,
         name: &str,
         props: &[Attribute],
+        children: &[Node],
         local: &HashMap<String, Value>,
         rendered: &mut Vec<Node>,
     ) -> Result<(), String> {
@@ -303,6 +309,16 @@ impl Interpreter {
             }
             let value = self.attribute_value(&prop.value, local)?;
             scope.insert(prop.name.clone(), value);
+        }
+        if !children.is_empty() {
+            if !function.parameters.contains(&"children".to_string()) {
+                return Err(format!("component {name} has no children parameter"));
+            }
+            let rendered_children = self.eval_template(children, local)?;
+            scope.insert(
+                "children".to_string(),
+                Value::Str(TextRenderer.render(&rendered_children)),
+            );
         }
         match self.exec_block(&function.body, &mut scope)? {
             Some(Value::Element(nodes)) => rendered.extend(nodes),
