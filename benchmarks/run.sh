@@ -135,7 +135,7 @@ measure_simple() {
     echo "parity: ok"
     r_m=$(median3 "$r1" "$r2" "$r3")
     c_m=$(median3 "$c1" "$c2" "$c3")
-    echo "| ${label} | n/a | n/a | ${r_m} s | n/a | ${c_m} s | n/a | ${parity} |" >> "$row_file"
+    echo "| ${label} | n/a | n/a | ${r_m} s | ${c_m} s | n/a | n/a | ${parity} |" >> "$row_file"
     echo "medians: rune=${r_m}s cpython=${c_m}s"
 }
 
