@@ -20,6 +20,47 @@ pub fn parse_expression(source: &str) -> Result<Expr, String> {
     Ok(value)
 }
 
+/// Splits the inside of an f-string field into its expression, its
+/// `!r` or `!s` conversion and its format spec.
+fn split_format_spec(source: &str) -> (String, Option<char>, Option<String>) {
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let characters: Vec<char> = source.chars().collect();
+    let mut index = 0;
+    while index < characters.len() {
+        let character = characters[index];
+        if let Some(open) = quote {
+            if character == open {
+                quote = None;
+            }
+            index += 1;
+            continue;
+        }
+        match character {
+            '\'' | '"' => quote = Some(character),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            '!' if depth == 0 && characters.get(index + 1) != Some(&'=') => {
+                let expression: String = characters[..index].iter().collect();
+                let rest: String = characters[index + 1..].iter().collect();
+                let (conversion, spec) = match rest.split_once(':') {
+                    Some((conversion, spec)) => (conversion, Some(spec.to_string())),
+                    None => (rest.as_str(), None),
+                };
+                return (expression, conversion.chars().next(), spec);
+            }
+            ':' if depth == 0 => {
+                let expression: String = characters[..index].iter().collect();
+                let spec: String = characters[index + 1..].iter().collect();
+                return (expression, None, Some(spec));
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    (source.to_string(), None, None)
+}
+
 /// Builds the statement for `targets = value`.
 fn assign_statement(targets: Vec<Expr>, value: Expr) -> Stmt {
     if let [target] = targets.as_slice() {
@@ -559,7 +600,12 @@ impl Parser {
                     converted.push(match part {
                         lexer::FStringPart::Text(text) => ast::FStringPart::Text(text),
                         lexer::FStringPart::Expression(source) => {
-                            ast::FStringPart::Value(parse_expression(&source)?)
+                            let (expression, conversion, spec) = split_format_spec(&source);
+                            ast::FStringPart::Value {
+                                expression: parse_expression(&expression)?,
+                                conversion,
+                                spec,
+                            }
                         }
                     });
                 }
@@ -950,7 +996,11 @@ mod tests {
             value,
             &Expr::FString(vec![
                 ast::FStringPart::Text("a ".to_string()),
-                ast::FStringPart::Value(ast::binary(BinaryOp::Add, ast::int(1), ast::int(2))),
+                ast::FStringPart::Value {
+                    expression: ast::binary(BinaryOp::Add, ast::int(1), ast::int(2)),
+                    conversion: None,
+                    spec: None,
+                },
                 ast::FStringPart::Text(" b".to_string()),
             ])
         );

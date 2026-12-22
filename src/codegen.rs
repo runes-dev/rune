@@ -516,33 +516,44 @@ impl Generator {
         for part in parts {
             match part {
                 FStringPart::Text(text) => format.push_str(&text.replace('%', "%%")),
-                FStringPart::Value(expr) => match self.expression(lines, expr, env) {
-                    CgValue::Str(global) => {
-                        format.push_str("%s");
-                        let pointer = self.temp("str");
-                        let len = self.string_len(&global);
-                        lines.push(format!(
+                FStringPart::Value {
+                    expression,
+                    conversion,
+                    spec,
+                } if conversion.is_none() && spec.is_none() => {
+                    match self.expression(lines, expression, env) {
+                        CgValue::Str(global) => {
+                            format.push_str("%s");
+                            let pointer = self.temp("str");
+                            let len = self.string_len(&global);
+                            lines.push(format!(
                             "%{pointer} = getelementptr inbounds [{len} x i8], ptr @{global}, i64 0, i64 0"
                         ));
-                        arguments.push(format!("ptr %{pointer}"));
+                            arguments.push(format!("ptr %{pointer}"));
+                        }
+                        CgValue::Int(value) => {
+                            format.push_str("%lld");
+                            arguments.push(format!("i64 {value}"));
+                        }
+                        CgValue::Bool(value) => {
+                            format.push_str("%s");
+                            let pointer = self.bool_text(lines, &value);
+                            arguments.push(format!("ptr {pointer}"));
+                        }
+                        CgValue::StrPtr(pointer) => {
+                            format.push_str("%s");
+                            arguments.push(format!("ptr {pointer}"));
+                        }
+                        CgValue::IntList { .. }
+                        | CgValue::ListPtr(_)
+                        | CgValue::Instance { .. } => {
+                            panic!("f-string of this value not supported in codegen")
+                        }
                     }
-                    CgValue::Int(value) => {
-                        format.push_str("%lld");
-                        arguments.push(format!("i64 {value}"));
-                    }
-                    CgValue::Bool(value) => {
-                        format.push_str("%s");
-                        let pointer = self.bool_text(lines, &value);
-                        arguments.push(format!("ptr {pointer}"));
-                    }
-                    CgValue::StrPtr(pointer) => {
-                        format.push_str("%s");
-                        arguments.push(format!("ptr {pointer}"));
-                    }
-                    CgValue::IntList { .. } | CgValue::ListPtr(_) | CgValue::Instance { .. } => {
-                        panic!("f-string of this value not supported in codegen")
-                    }
-                },
+                }
+                FStringPart::Value { .. } => {
+                    panic!("a converted or formatted f-string field is not compiled")
+                }
             }
         }
         self.format_buffer(lines, &format, arguments)

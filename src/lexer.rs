@@ -477,11 +477,27 @@ impl Lexer {
     }
 }
 
+/// Drops a trailing comment, ignoring `#` inside a string literal.
 fn strip_comment(line: &str) -> &str {
-    match line.find('#') {
-        Some(index) => &line[..index],
-        None => line,
+    let mut quote: Option<char> = None;
+    let mut characters = line.char_indices();
+    while let Some((index, ch)) = characters.next() {
+        match quote {
+            Some(open) => {
+                if ch == '\\' {
+                    characters.next();
+                } else if ch == open {
+                    quote = None;
+                }
+            }
+            None => match ch {
+                '\'' | '"' => quote = Some(ch),
+                '#' => return &line[..index],
+                _ => {}
+            },
+        }
     }
+    line
 }
 
 fn keyword(word: &str) -> Token {
@@ -581,6 +597,13 @@ mod tests {
     fn test_tokenize_ignores_comments() {
         let tokens = tokenize("print(1) # note\n").unwrap();
         assert_eq!(tokens[0], Token::Name("print".into()));
+        assert_eq!(tokens.last(), Some(&Token::Eof));
+    }
+
+    #[test]
+    fn test_tokenize_keeps_a_hash_inside_a_string() {
+        let tokens = tokenize("print(\"# not a comment\") # real\n").unwrap();
+        assert_eq!(tokens[2], Token::String("# not a comment".to_string()));
         assert_eq!(tokens.last(), Some(&Token::Eof));
     }
 

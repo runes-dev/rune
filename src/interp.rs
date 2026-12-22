@@ -296,6 +296,285 @@ fn python_string_repr(text: &str) -> String {
     output
 }
 
+/// A parsed format spec such as `>10.2f` or `03d`.
+#[derive(Default)]
+struct FormatSpec {
+    fill: char,
+    align: Option<char>,
+    sign: Option<char>,
+    alternate: bool,
+    zero: bool,
+    width: Option<usize>,
+    comma: bool,
+    precision: Option<usize>,
+    kind: Option<char>,
+}
+
+fn parse_format_spec(spec: &str) -> Result<FormatSpec, String> {
+    let mut parsed = FormatSpec {
+        fill: ' ',
+        ..FormatSpec::default()
+    };
+    let characters: Vec<char> = spec.chars().collect();
+    let mut index = 0;
+    if characters.len() >= 2 && matches!(characters[1], '<' | '>' | '^' | '=') {
+        parsed.fill = characters[0];
+        parsed.align = Some(characters[1]);
+        index = 2;
+    } else if index < characters.len() && matches!(characters[index], '<' | '>' | '^' | '=') {
+        parsed.align = Some(characters[index]);
+        index += 1;
+    }
+    if index < characters.len() && matches!(characters[index], '+' | '-' | ' ') {
+        parsed.sign = Some(characters[index]);
+        index += 1;
+    }
+    if index < characters.len() && characters[index] == '#' {
+        parsed.alternate = true;
+        index += 1;
+    }
+    if index < characters.len() && characters[index] == '0' {
+        parsed.zero = true;
+        index += 1;
+    }
+    let width_start = index;
+    while index < characters.len() && characters[index].is_ascii_digit() {
+        index += 1;
+    }
+    if index > width_start {
+        let width: String = characters[width_start..index].iter().collect();
+        parsed.width = Some(width.parse().map_err(|_| "invalid width".to_string())?);
+    }
+    if index < characters.len() && characters[index] == ',' {
+        parsed.comma = true;
+        index += 1;
+    }
+    if index < characters.len() && characters[index] == '.' {
+        index += 1;
+        let precision_start = index;
+        while index < characters.len() && characters[index].is_ascii_digit() {
+            index += 1;
+        }
+        if index == precision_start {
+            return Err("format spec has no precision digits".to_string());
+        }
+        let precision: String = characters[precision_start..index].iter().collect();
+        parsed.precision = Some(
+            precision
+                .parse()
+                .map_err(|_| "invalid precision".to_string())?,
+        );
+    }
+    if index < characters.len() {
+        parsed.kind = Some(characters[index]);
+        index += 1;
+    }
+    if index != characters.len() {
+        return Err(format!("invalid format spec '{spec}'"));
+    }
+    Ok(parsed)
+}
+
+fn sign_text(spec: &FormatSpec) -> &'static str {
+    match spec.sign {
+        Some('+') => "+",
+        Some(' ') => " ",
+        _ => "",
+    }
+}
+
+fn pad_text(text: &str, spec: &FormatSpec, default_align: char) -> String {
+    let Some(width) = spec.width else {
+        return text.to_string();
+    };
+    let length = text.chars().count();
+    if length >= width {
+        return text.to_string();
+    }
+    let padding = width - length;
+    let fill = spec.fill.to_string();
+    match spec.align.unwrap_or(default_align) {
+        '<' => format!("{text}{}", fill.repeat(padding)),
+        '^' => {
+            let left = padding / 2;
+            format!("{}{text}{}", fill.repeat(left), fill.repeat(padding - left))
+        }
+        _ => format!("{}{text}", fill.repeat(padding)),
+    }
+}
+
+fn pad_number(sign: &str, body: &str, spec: &FormatSpec) -> String {
+    let text = format!("{sign}{body}");
+    let Some(width) = spec.width else {
+        return text;
+    };
+    let length = text.chars().count();
+    if length >= width {
+        return text;
+    }
+    let padding = width - length;
+    if spec.zero && spec.align.is_none() {
+        return format!("{sign}{}{body}", "0".repeat(padding));
+    }
+    let fill = spec.fill.to_string();
+    match spec.align.unwrap_or('>') {
+        '<' => format!("{text}{}", fill.repeat(padding)),
+        '^' => {
+            let left = padding / 2;
+            format!("{}{text}{}", fill.repeat(left), fill.repeat(padding - left))
+        }
+        _ => format!("{}{text}", fill.repeat(padding)),
+    }
+}
+
+fn group_thousands(digits: &str) -> String {
+    let mut grouped = String::new();
+    for (index, character) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(character);
+    }
+    grouped
+}
+
+/// Rewrites a Rust exponent such as `1.5e2` into Python's `1.5e+02`.
+fn python_exponent(text: &str) -> String {
+    let Some((mantissa, exponent)) = text.split_once('e') else {
+        return text.to_string();
+    };
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let sign = if exponent < 0 { '-' } else { '+' };
+    format!("{mantissa}e{sign}{:02}", exponent.abs())
+}
+
+fn format_int(value: i64, spec: &FormatSpec) -> Result<String, String> {
+    let negative = value < 0;
+    let magnitude = value.unsigned_abs();
+    let sign = if negative { "-" } else { sign_text(spec) };
+    let (digits, prefix) = match spec.kind {
+        None | Some('d') => {
+            let digits = magnitude.to_string();
+            let digits = if spec.comma {
+                group_thousands(&digits)
+            } else {
+                digits
+            };
+            (digits, String::new())
+        }
+        Some('x') => (
+            format!("{magnitude:x}"),
+            if spec.alternate { "0x" } else { "" }.to_string(),
+        ),
+        Some('X') => (
+            format!("{magnitude:X}"),
+            if spec.alternate { "0X" } else { "" }.to_string(),
+        ),
+        Some('o') => (
+            format!("{magnitude:o}"),
+            if spec.alternate { "0o" } else { "" }.to_string(),
+        ),
+        Some('b') => (
+            format!("{magnitude:b}"),
+            if spec.alternate { "0b" } else { "" }.to_string(),
+        ),
+        Some('n') => (group_thousands(&magnitude.to_string()), String::new()),
+        Some('c') => match char::from_u32(magnitude as u32) {
+            Some(character) => (character.to_string(), String::new()),
+            None => return Err("invalid character code".to_string()),
+        },
+        Some('f') | Some('e') | Some('E') | Some('g') | Some('%') => {
+            return format_float_spec(value as f64, spec)
+        }
+        Some(kind) => return Err(format!("unknown format code '{kind}' for int")),
+    };
+    Ok(pad_number(sign, &format!("{prefix}{digits}"), spec))
+}
+
+fn format_float_spec(value: f64, spec: &FormatSpec) -> Result<String, String> {
+    let precision = spec.precision;
+    let body = match spec.kind {
+        None => match precision {
+            Some(precision) => format!("{value:.precision$}"),
+            None => format_float(value),
+        },
+        Some('f') => format!("{value:.precision$}", precision = precision.unwrap_or(6)),
+        Some('e') => python_exponent(&format!(
+            "{value:.precision$e}",
+            precision = precision.unwrap_or(6)
+        )),
+        Some('E') => python_exponent(&format!(
+            "{value:.precision$e}",
+            precision = precision.unwrap_or(6)
+        ))
+        .to_uppercase(),
+        Some('g') => {
+            let precision = precision.unwrap_or(6).max(1);
+            let magnitude = value.abs();
+            if magnitude != 0.0 && (magnitude < 1e-4 || magnitude >= 10f64.powi(precision as i32)) {
+                python_exponent(&format!("{value:.prec$e}", prec = precision - 1))
+            } else {
+                let text = format!("{value:.prec$}", prec = precision);
+                let trimmed = text.trim_end_matches('0').trim_end_matches('.');
+                if trimmed.is_empty() || trimmed == "-" {
+                    "0".to_string()
+                } else {
+                    trimmed.to_string()
+                }
+            }
+        }
+        Some('%') => format!(
+            "{:.precision$}%",
+            value * 100.0,
+            precision = precision.unwrap_or(6)
+        ),
+        Some('d') => return format_int(value as i64, spec),
+        Some(kind) => return Err(format!("unknown format code '{kind}' for float")),
+    };
+    let negative = body.starts_with('-');
+    let magnitude = body.trim_start_matches('-');
+    let sign = if negative { "-" } else { sign_text(spec) };
+    let body = if spec.comma {
+        match magnitude.split_once('.') {
+            Some((integer, fraction)) => format!("{}.{fraction}", group_thousands(integer)),
+            None => group_thousands(magnitude),
+        }
+    } else {
+        magnitude.to_string()
+    };
+    Ok(pad_number(sign, &body, spec))
+}
+
+fn format_text(text: &str, spec: &FormatSpec) -> Result<String, String> {
+    let mut text = text.to_string();
+    if let Some(precision) = spec.precision {
+        text = text.chars().take(precision).collect();
+    }
+    match spec.kind {
+        None | Some('s') => Ok(pad_text(&text, spec, '<')),
+        Some(kind) => Err(format!("unknown format code '{kind}' for str")),
+    }
+}
+
+/// `format(value, spec)`, the engine behind f-string fields.
+fn format_value(value: &Value, spec: &str) -> Result<String, String> {
+    let parsed = parse_format_spec(spec)?;
+    match value {
+        Value::Int(number) => format_int(*number, &parsed),
+        Value::Bool(flag) => match parsed.kind {
+            None | Some('s') => format_text(if *flag { "True" } else { "False" }, &parsed),
+            _ => format_int(i64::from(*flag), &parsed),
+        },
+        Value::Float(number) => format_float_spec(*number, &parsed),
+        Value::Str(text) => format_text(text, &parsed),
+        other if parsed.kind.is_none() && parsed.width.is_none() => Ok(other.display()),
+        other => Err(format!(
+            "unsupported format string for '{}'",
+            other.type_name()
+        )),
+    }
+}
+
 /// How a statement ends: normally, or by leaving its block.
 #[derive(Clone, Debug, PartialEq)]
 enum Flow {
@@ -690,8 +969,21 @@ impl Interpreter {
                 for part in parts {
                     match part {
                         crate::ast::FStringPart::Text(text) => value.push_str(text),
-                        crate::ast::FStringPart::Value(expr) => {
-                            value.push_str(&self.eval(expr, local)?.display());
+                        crate::ast::FStringPart::Value {
+                            expression,
+                            conversion,
+                            spec,
+                        } => {
+                            let mut evaluated = self.eval(expression, local)?;
+                            if conversion == &Some('r') {
+                                evaluated = Value::Str(evaluated.repr());
+                            } else if conversion == &Some('s') {
+                                evaluated = Value::Str(evaluated.display());
+                            }
+                            match spec {
+                                Some(spec) => value.push_str(&format_value(&evaluated, spec)?),
+                                None => value.push_str(&evaluated.display()),
+                            }
                         }
                     }
                 }
@@ -1310,6 +1602,11 @@ impl Interpreter {
                     .all(Value::truthy),
             ),
             "repr" => Value::Str(one_argument(positional, "repr")?.repr()),
+            "format" => match positional {
+                [value] => Value::Str(format_value(value, "")?),
+                [value, spec] => Value::Str(format_value(value, spec.as_str()?)?),
+                _ => return Err("format() takes 1 or 2 arguments".to_string()),
+            },
             "round" => match positional {
                 [value] => match value {
                     Value::Int(value) => Value::Int(*value),
@@ -2984,6 +3281,46 @@ mod tests {
     #[test]
     fn test_run_rejects_a_zero_slice_step() {
         let items = parser::parse("print([1, 2][::0])\n").unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
+    }
+
+    #[test]
+    fn test_run_formats_fstring_specs() {
+        assert_eq!(
+            lines("value = 3.14159\nprint(f\"{value:.2f}\")\nprint(f\"{value:10.3f}\")\nprint(f\"{value:<10.3f}|\")\nprint(f\"{42:05d}\")\nprint(f\"{-42:05d}\")\nprint(f\"{42:+d}\")\nprint(f\"{1234567:,}\")\nprint(f\"{255:x} {255:#x} {5:o} {5:b}\")\n"),
+            vec![
+                "3.14",
+                "     3.142",
+                "3.142     |",
+                "00042",
+                "-0042",
+                "+42",
+                "1,234,567",
+                "ff 0xff 5 101"
+            ]
+        );
+    }
+
+    #[test]
+    fn test_run_formats_fstring_conversions() {
+        assert_eq!(
+            lines("print(f\"{[1, 'a']!r}\")\nprint(f\"{1 < 2}\")\nprint(f\"{True:d}\")\n"),
+            vec!["[1, 'a']", "True", "1"]
+        );
+    }
+
+    #[test]
+    fn test_run_formats_text_and_percent() {
+        assert_eq!(
+            lines("print(f\"{'hi':>5}|\")\nprint(f\"{'hello':.3}\")\nprint(f\"{0.5:%}\")\n"),
+            vec!["   hi|", "hel", "50.000000%"]
+        );
+    }
+
+    #[test]
+    fn test_run_rejects_an_unknown_format_code() {
+        let items = parser::parse("print(f\"{1:q}\")\n").unwrap();
         let mut interpreter = Interpreter::default();
         assert!(interpreter.run(&items).is_err());
     }

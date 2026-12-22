@@ -23,7 +23,13 @@ impl Argument {
 #[derive(Clone, Debug, PartialEq)]
 pub enum FStringPart {
     Text(String),
-    Value(Expr),
+    Value {
+        expression: Expr,
+        /// `!r` or `!s`, which picks repr or str before formatting.
+        conversion: Option<char>,
+        /// The text after `:`, such as `.2f` or `>5`.
+        spec: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -550,7 +556,11 @@ impl Checker<'_> {
             Expr::Call { name, args } => self.call(name, args),
             Expr::FString(parts) => parts.iter().any(|part| match part {
                 FStringPart::Text(_) => false,
-                FStringPart::Value(value) => self.expression(value),
+                FStringPart::Value {
+                    expression,
+                    conversion,
+                    spec,
+                } => conversion.is_some() || spec.is_some() || self.expression(expression),
             }),
             Expr::Conditional {
                 condition,
