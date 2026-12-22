@@ -721,7 +721,7 @@ fn run_file(options: &RunOptions) -> Result<ExitCode, String> {
             Err(_) => run_with_cpython(&options.path, &options.program_arguments),
         };
     }
-    if options.cpython {
+    if options.cpython || (!has_elements && crate::python_main::defines_main(&source)) {
         return run_with_cpython(&options.path, &options.program_arguments);
     }
     if options.fallback || has_elements {
