@@ -55,7 +55,7 @@ pub fn build(
     no_cache: bool,
     runtime_version: &str,
 ) -> Result<Build, String> {
-    let directory = cache_dir.join(key(source, runtime_version));
+    let directory = cache_dir.join(key(source, runtime_version, &compiler_id()));
     let binary = directory.join(program_name());
     if !no_cache && binary.is_file() {
         return Ok(Build {
@@ -120,10 +120,31 @@ fn publish(staged: &Path, binary: &Path) -> Result<(), String> {
     ))
 }
 
-fn key(source: &str, runtime_version: &str) -> String {
+/// Identity of the running compiler binary, so a rebuild never reuses
+/// a binary produced by an older code generator.
+fn compiler_id() -> String {
+    let Ok(executable) = std::env::current_exe() else {
+        return "unknown".to_string();
+    };
+    match std::fs::metadata(&executable) {
+        Ok(metadata) => {
+            let modified = metadata
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|duration| duration.as_nanos())
+                .unwrap_or_default();
+            format!("{}:{modified}:{}", executable.display(), metadata.len())
+        }
+        Err(_) => executable.display().to_string(),
+    }
+}
+
+fn key(source: &str, runtime_version: &str, compiler: &str) -> String {
     let mut hasher = DefaultHasher::new();
     VERSION.hash(&mut hasher);
     runtime_version.hash(&mut hasher);
+    compiler.hash(&mut hasher);
     source.hash(&mut hasher);
     format!("{:016x}", hasher.finish())
 }
@@ -136,6 +157,19 @@ mod tests {
         let path = std::env::temp_dir().join(format!("rune-cache-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
         path
+    }
+
+    #[test]
+    fn test_key_changes_with_the_compiler_build() {
+        assert_ne!(
+            key("print(1)\n", "3.12.7", "compiler-a"),
+            key("print(1)\n", "3.12.7", "compiler-b")
+        );
+    }
+
+    #[test]
+    fn test_compiler_id_is_not_empty() {
+        assert!(!compiler_id().is_empty());
     }
 
     #[test]
@@ -174,17 +208,26 @@ mod tests {
 
     #[test]
     fn test_key_is_stable_for_the_same_source() {
-        assert_eq!(key("print(1)\n", "3.12.7"), key("print(1)\n", "3.12.7"));
+        assert_eq!(
+            key("print(1)\n", "3.12.7", "compiler-a"),
+            key("print(1)\n", "3.12.7", "compiler-a")
+        );
     }
 
     #[test]
     fn test_key_changes_with_the_source() {
-        assert_ne!(key("print(1)\n", "3.12.7"), key("print(2)\n", "3.12.7"));
+        assert_ne!(
+            key("print(1)\n", "3.12.7", "compiler-a"),
+            key("print(2)\n", "3.12.7", "compiler-a")
+        );
     }
 
     #[test]
     fn test_key_changes_with_the_runtime_version() {
-        assert_ne!(key("print(1)\n", "3.12.7"), key("print(1)\n", "3.13.0"));
+        assert_ne!(
+            key("print(1)\n", "3.12.7", "compiler-a"),
+            key("print(1)\n", "3.13.0", "compiler-a")
+        );
     }
 
     #[test]
