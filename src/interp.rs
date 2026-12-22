@@ -688,6 +688,8 @@ pub struct Interpreter {
     modules: HashMap<String, HashMap<String, Value>>,
     /// Modules being loaded, to detect circular imports.
     loading: Vec<String>,
+    /// The package of each module being loaded, for relative imports.
+    packages: Vec<String>,
     /// The namespace of the module being executed, for name lookup.
     module_scope: Option<std::rc::Rc<std::cell::RefCell<HashMap<String, Value>>>>,
     output: Vec<String>,
@@ -727,7 +729,8 @@ impl Interpreter {
                         Value::Callable {
                             function: std::rc::Rc::new(function.clone()),
                             defaults: std::rc::Rc::new(defaults),
-                            closure: None,
+                            // The module namespace of the function.
+                            closure: Some(std::rc::Rc::new(std::cell::RefCell::new(scope.clone()))),
                         },
                     );
                 }
@@ -762,6 +765,33 @@ impl Interpreter {
         Ok(())
     }
 
+    /// Resolves a relative module reference against the package of the
+    /// module being loaded.
+    fn absolute_module(&self, module: &str, level: usize) -> Result<String, String> {
+        if level == 0 {
+            return Ok(module.to_string());
+        }
+        let Some(package) = self.packages.last() else {
+            return Err(
+                "ImportError: attempted relative import with no known parent package".to_string(),
+            );
+        };
+        let mut package = package.clone();
+        for _ in 1..level {
+            package = package
+                .rsplit_once('.')
+                .map(|(parent, _)| parent.to_string())
+                .unwrap_or_default();
+        }
+        if module.is_empty() {
+            Ok(package)
+        } else if package.is_empty() {
+            Ok(module.to_string())
+        } else {
+            Ok(format!("{package}.{module}"))
+        }
+    }
+
     /// Loads a module once into its own namespace.
     fn load_module(&mut self, name: &str) -> Result<(), String> {
         if self.modules.contains_key(name) {
@@ -792,6 +822,14 @@ impl Interpreter {
         let source = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
         let items = crate::parser::parse(&source)?;
         self.loading.push(name.to_string());
+        let package = if path.ends_with("__init__.py") {
+            name.to_string()
+        } else {
+            name.rsplit_once('.')
+                .map(|(parent, _)| parent.to_string())
+                .unwrap_or_default()
+        };
+        self.packages.push(package);
         let previous = self
             .module_scope
             .replace(std::rc::Rc::new(std::cell::RefCell::new(HashMap::new())));
@@ -799,6 +837,7 @@ impl Interpreter {
         let result = self.execute(&items, &mut scope);
         self.module_scope = previous;
         self.loading.pop();
+        self.packages.pop();
         result?;
         self.modules.insert(name.to_string(), scope);
         if let Some((parent, child)) = name.rsplit_once('.') {
@@ -976,9 +1015,11 @@ impl Interpreter {
             }
             Stmt::FromImport {
                 module,
+                level,
                 names,
                 star,
             } => {
+                let module = &self.absolute_module(module, *level)?;
                 self.load_module(module)?;
                 let exports = self.modules.get(module).cloned().unwrap_or_default();
                 if *star {
@@ -989,9 +1030,19 @@ impl Interpreter {
                     }
                 } else {
                     for (name, alias) in names {
-                        let value = exports.get(name).cloned().ok_or_else(|| {
-                            format!("ImportError: cannot import name '{name}' from '{module}'")
-                        })?;
+                        let value = match exports.get(name).cloned() {
+                            Some(value) => value,
+                            None if *level > 0 => {
+                                let submodule = format!("{module}.{name}");
+                                self.load_module(&submodule)?;
+                                Value::Module(submodule)
+                            }
+                            None => {
+                                return Err(format!(
+                                    "ImportError: cannot import name '{name}' from '{module}'"
+                                ))
+                            }
+                        };
                         local.insert(alias.clone().unwrap_or(name.clone()), value);
                     }
                 }
@@ -4817,6 +4868,39 @@ mod tests {
             lines("pairs = [(1, 2), (3, 4)]\nprint(sum(a * b for a, b in pairs))\n"),
             vec!["14"]
         );
+    }
+
+    #[test]
+    fn test_run_reads_relative_imports() {
+        let directory = std::path::PathBuf::from("tmp").join(format!(
+            "rune_rel_m{}_{}",
+            std::process::id(),
+            line!()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(
+            directory.join("__init__.py"),
+            "from .helper import doubled\nfrom . import helper\nname = \"pkg\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            directory.join("helper.py"),
+            "value = 21\n\ndef doubled():\n    return value * 2\n",
+        )
+        .unwrap();
+        let package = format!("tmp.{}", directory.file_name().unwrap().to_string_lossy());
+        let result = lines(&format!(
+            "from {package} import doubled, name, helper\nprint(doubled())\nprint(name)\nprint(helper.value)\n"
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        assert_eq!(result, vec!["42", "pkg", "21"]);
+    }
+
+    #[test]
+    fn test_run_rejects_a_relative_import_outside_a_package() {
+        let items = parser::parse("from .helper import value\n").unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
     }
 
     #[test]

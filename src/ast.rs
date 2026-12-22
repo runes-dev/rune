@@ -204,6 +204,8 @@ pub enum Stmt {
     /// `from module import name [as alias], ...` or `*`.
     FromImport {
         module: String,
+        /// Leading dots: 1 for `.`, 2 for `..`.
+        level: usize,
         names: Vec<(String, Option<String>)>,
         star: bool,
     },

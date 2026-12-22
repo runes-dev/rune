@@ -338,13 +338,23 @@ impl Parser {
             }
             Token::From => {
                 self.advance();
-                let module = self.dotted_name()?;
+                let mut level = 0;
+                while self.peek() == &Token::Dot {
+                    self.advance();
+                    level += 1;
+                }
+                let module = if level > 0 && self.peek() == &Token::Import {
+                    String::new()
+                } else {
+                    self.dotted_name()?
+                };
                 self.expect(&Token::Import)?;
                 if self.peek() == &Token::Star {
                     self.advance();
                     self.end_statement()?;
                     return Ok(Stmt::FromImport {
                         module,
+                        level,
                         names: Vec::new(),
                         star: true,
                     });
@@ -368,6 +378,7 @@ impl Parser {
                 self.end_statement()?;
                 Ok(Stmt::FromImport {
                     module,
+                    level,
                     names,
                     star: false,
                 })
