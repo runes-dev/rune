@@ -246,12 +246,16 @@ impl Checker<'_> {
                 children,
                 ..
             } => {
-                attributes.iter().any(|attribute| {
-                    matches!(
-                        attribute.value,
-                        Some(crate::element::AttributeValue::Expression(_))
-                    )
-                }) || self.template(children)
+                let bad_attribute = attributes.iter().any(|attribute| match &attribute.value {
+                    Some(crate::element::AttributeValue::Expression(source)) => {
+                        match crate::parser::parse_expression(source) {
+                            Ok(expression) => self.expression(&expression),
+                            Err(_) => true,
+                        }
+                    }
+                    _ => false,
+                });
+                bad_attribute || self.template(children)
             }
             Node::Condition {
                 condition,

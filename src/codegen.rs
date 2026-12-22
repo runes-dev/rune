@@ -376,28 +376,8 @@ impl Generator {
                 Node::Expression { source, .. } => {
                     let expression =
                         crate::parser::parse_expression(source).expect("template expression");
-                    match self.expression(lines, &expression, env) {
-                        CgValue::Int(value) => {
-                            format.push_str("%lld");
-                            arguments.push(format!("i64 {value}"));
-                        }
-                        CgValue::Str(global) => {
-                            format.push_str("%s");
-                            let pointer = self.temp("str");
-                            let len = self.string_len(&global);
-                            lines.push(format!(
-                                "%{pointer} = getelementptr inbounds [{len} x i8], ptr @{global}, i64 0, i64 0"
-                            ));
-                            arguments.push(format!("ptr %{pointer}"));
-                        }
-                        CgValue::StrPtr(pointer) => {
-                            format.push_str("%s");
-                            arguments.push(format!("ptr {pointer}"));
-                        }
-                        CgValue::IntList { .. } | CgValue::ListPtr(_) => {
-                            panic!("element of a list not supported")
-                        }
-                    }
+                    let value = self.expression(lines, &expression, env);
+                    self.format_value(lines, value, format, arguments);
                 }
                 Node::Element {
                     tag,
@@ -417,8 +397,13 @@ impl Generator {
                                 format.push_str(&value.replace('%', "%%"));
                                 format.push('"');
                             }
-                            Some(AttributeValue::Expression(_)) => {
-                                panic!("attribute expressions are not compiled")
+                            Some(AttributeValue::Expression(source)) => {
+                                let expression = crate::parser::parse_expression(source)
+                                    .expect("attribute expression");
+                                let value = self.expression(lines, &expression, env);
+                                format.push_str("=\"");
+                                self.format_value(lines, value, format, arguments);
+                                format.push('"');
                             }
                         }
                     }
@@ -557,6 +542,38 @@ impl Generator {
                     }
                 }
                 _ => panic!("this element node is not compiled"),
+            }
+        }
+    }
+
+    /// Appends one runtime value to a format string and its arguments.
+    fn format_value(
+        &mut self,
+        lines: &mut Vec<String>,
+        value: CgValue,
+        format: &mut String,
+        arguments: &mut Vec<String>,
+    ) {
+        match value {
+            CgValue::Int(value) => {
+                format.push_str("%lld");
+                arguments.push(format!("i64 {value}"));
+            }
+            CgValue::Str(global) => {
+                format.push_str("%s");
+                let pointer = self.temp("str");
+                let len = self.string_len(&global);
+                lines.push(format!(
+                    "%{pointer} = getelementptr inbounds [{len} x i8], ptr @{global}, i64 0, i64 0"
+                ));
+                arguments.push(format!("ptr %{pointer}"));
+            }
+            CgValue::StrPtr(pointer) => {
+                format.push_str("%s");
+                arguments.push(format!("ptr {pointer}"));
+            }
+            CgValue::IntList { .. } | CgValue::ListPtr(_) => {
+                panic!("this value cannot be rendered")
             }
         }
     }

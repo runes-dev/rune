@@ -194,10 +194,9 @@ fn renderable(nodes: &[Node], expressions: bool) -> bool {
             children,
             ..
         } => {
-            attributes
-                .iter()
-                .all(|attribute| !matches!(attribute.value, Some(AttributeValue::Expression(_))))
-                && renderable(children, expressions)
+            attributes.iter().all(|attribute| {
+                expressions || !matches!(attribute.value, Some(AttributeValue::Expression(_)))
+            }) && renderable(children, expressions)
         }
         Node::Condition {
             then_body,

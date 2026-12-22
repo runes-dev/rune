@@ -529,3 +529,24 @@ fn parity_element_loop_with_unpacking() {
     assert_eq!(native.status, 0);
     assert!(String::from_utf8_lossy(&native.stdout).contains("<ul><li>1-2</li><li>3-4</li></ul>"));
 }
+
+#[test]
+fn parity_element_attribute_expression() {
+    let source = write_local_workload(
+        "element-attribute",
+        "def Button(label: str, variant: str):\n    return <button class={variant}>{label}</button>\n\n\nprint(Button(\"Go\", \"primary\"))\n",
+    );
+    let native = run_rune_native(&source);
+    let fallback = run_rune_fallback(&source);
+    assert_same(
+        "element attribute/native-fallback",
+        &source,
+        &native,
+        &fallback,
+    );
+    remove_workload(&source);
+    assert_eq!(native.status, 0);
+    assert!(
+        String::from_utf8_lossy(&native.stdout).contains("<button class=\"primary\">Go</button>")
+    );
+}
