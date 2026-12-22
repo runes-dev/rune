@@ -44,6 +44,11 @@ enum Value {
     Builtin(&'static str),
     /// A class used as a value, such as `Animal` in `Animal.__init__`.
     Class(String),
+    /// `super()` inside a method: the class that called and the instance.
+    Super {
+        class: String,
+        instance: Box<Instance>,
+    },
     Element(Vec<Node>),
     Instance(Instance),
 }
@@ -198,6 +203,7 @@ impl Value {
             Value::Callable { .. } => "function",
             Value::Builtin(_) => "builtin_function_or_method",
             Value::Class(_) => "type",
+            Value::Super { .. } => "super",
             Value::Element(_) => "Element",
             Value::Instance(_) => "object",
         }
@@ -219,6 +225,7 @@ impl Value {
             Value::Callable { .. } => true,
             Value::Builtin(_) => true,
             Value::Class(_) => true,
+            Value::Super { .. } => true,
             Value::Element(nodes) => !nodes.is_empty(),
             Value::Instance(_) => true,
         }
@@ -281,6 +288,7 @@ impl Value {
             Value::Callable { function, .. } => format!("<function {}>", function.name),
             Value::Builtin(name) => format!("<built-in function {name}>"),
             Value::Class(name) => format!("<class '__main__.{name}'>"),
+            Value::Super { class, .. } => format!("<super: <class '{class}'> >"),
             Value::Element(nodes) => TextRenderer.render(nodes),
             Value::Instance(instance) => {
                 let mut fields: Vec<String> = instance
@@ -634,6 +642,9 @@ pub struct Interpreter {
     method_defaults: HashMap<(String, String), Vec<Option<Value>>>,
     output: Vec<String>,
     pending: String,
+    /// The class and instance of every method being executed, for
+    /// zero-argument `super()`.
+    method_context: Vec<(String, Instance)>,
 }
 
 impl Interpreter {
@@ -902,6 +913,17 @@ impl Interpreter {
                 .iter()
                 .any(|base| self.class_is(base, wanted))
         })
+    }
+
+    /// A method of the bases of a class, for `super()`.
+    fn method_from_base(&self, class_name: &str, name: &str) -> Option<(String, Function)> {
+        let class = self.classes.get(class_name)?;
+        for base in &class.bases {
+            if let Some(found) = self.class_method(base, name) {
+                return Some(found);
+            }
+        }
+        None
     }
 
     /// A method of a class or of its nearest base, depth first, with the
@@ -1387,6 +1409,49 @@ impl Interpreter {
                 None => positional.push(value),
             }
         }
+        if let Value::Super { class, instance } = &target {
+            let (defining_class, method) = self
+                .method_from_base(class, name)
+                .ok_or_else(|| format!("super has no method {name}"))?;
+            let defaults = self
+                .method_defaults
+                .get(&(defining_class.clone(), name.to_string()))
+                .cloned()
+                .unwrap_or_default();
+            let mut scope = bind_arguments(
+                name,
+                &method.parameters[1..],
+                &method.keyword_only,
+                defaults.get(1..).unwrap_or(&[]),
+                method.vararg.as_deref(),
+                method.kwarg.as_deref(),
+                positional,
+                keywords,
+            )?;
+            scope.insert(
+                method.parameters[0].clone(),
+                Value::Instance((**instance).clone()),
+            );
+            self.method_context
+                .push((defining_class.clone(), (**instance).clone()));
+            let flow = self.exec_block(&method.body, &mut scope);
+            self.method_context.pop();
+            let flow = flow?;
+            // super() binds self implicitly: write the mutated instance back
+            // to the caller's self parameter.
+            if let Some(parameter) = method.parameters.first() {
+                if local.contains_key(parameter) {
+                    if let Some(value) = scope.get(parameter).cloned() {
+                        local.insert(parameter.clone(), value);
+                    }
+                }
+            }
+            return match flow {
+                Flow::Return(result) => Ok(result),
+                Flow::Normal => Ok(Value::None),
+                Flow::Break | Flow::Continue => Err("loop control outside a loop".to_string()),
+            };
+        }
         if let Value::Class(class_name) = &target {
             // An unbound method call such as `Animal.__init__(self, name)`.
             let (defining_class, method) = self
@@ -1440,7 +1505,7 @@ impl Interpreter {
             .ok_or_else(|| format!("{} has no method {name}", instance.class))?;
         let defaults = self
             .method_defaults
-            .get(&(defining_class, name.to_string()))
+            .get(&(defining_class.clone(), name.to_string()))
             .cloned()
             .unwrap_or_default();
         let defaults = defaults.get(1..).unwrap_or(&[]);
@@ -1455,8 +1520,10 @@ impl Interpreter {
             keywords,
         )?;
         let self_name = method.parameters[0].clone();
+        self.method_context.push((defining_class, instance.clone()));
         scope.insert(self_name.clone(), Value::Instance(instance));
         let flow = self.exec_block(&method.body, &mut scope)?;
+        self.method_context.pop();
         // The mutated self goes back to the variable it came from.
         if let Expr::Name(binding) = object {
             if let Some(value) = scope.get(&self_name).cloned() {
@@ -1499,8 +1566,12 @@ impl Interpreter {
             .cloned()
             .zip(values)
             .collect();
+        self.method_context
+            .push((class.name.clone(), instance.clone()));
         scope.insert(self_name.clone(), Value::Instance(instance));
-        match self.exec_block(&init.body, &mut scope)? {
+        let flow = self.exec_block(&init.body, &mut scope);
+        self.method_context.pop();
+        match flow? {
             Flow::Return(_) => return Err(format!("'return' in __init__ of {}", class.name)),
             Flow::Break | Flow::Continue => {
                 return Err("'break' outside loop".to_string());
@@ -1542,6 +1613,15 @@ impl Interpreter {
         }
         if let Some(callable) = local.get(name).cloned() {
             return self.call_value(callable, positional, keywords);
+        }
+        if name == "super" && positional.is_empty() && keywords.is_empty() {
+            let Some((class, instance)) = self.method_context.last().cloned() else {
+                return Err("RuntimeError: super(): no arguments".to_string());
+            };
+            return Ok(Value::Super {
+                class,
+                instance: Box::new(instance),
+            });
         }
         if is_exception_name(name) {
             let message = positional
@@ -3891,6 +3971,29 @@ mod tests {
             lines("class Animal:\n    def __init__(self, name):\n        self.name = name\n    def speak(self):\n        return f\"{self.name} makes a sound\"\n    def describe(self):\n        return f\"{self.name} says: {self.speak()}\"\n\nclass Dog(Animal):\n    def __init__(self, name, breed):\n        Animal.__init__(self, name)\n        self.breed = breed\n    def speak(self):\n        return f\"{self.name} barks\"\n\ndog = Dog(\"Rex\", \"lab\")\nprint(dog.name, dog.breed)\nprint(dog.speak())\nprint(dog.describe())\nprint(isinstance(dog, Dog))\n"),
             vec!["Rex lab", "Rex barks", "Rex says: Rex barks", "True"]
         );
+    }
+
+    #[test]
+    fn test_run_calls_super_for_init_and_methods() {
+        assert_eq!(
+            lines("class Animal:\n    def __init__(self, name):\n        self.name = name\n    def speak(self):\n        return f\"{self.name} speaks\"\n\nclass Dog(Animal):\n    def __init__(self, name, breed):\n        super().__init__(name)\n        self.breed = breed\n    def speak(self):\n        return super().speak() + \" loudly\"\n\ndog = Dog(\"Rex\", \"lab\")\nprint(dog.name, dog.breed)\nprint(dog.speak())\n"),
+            vec!["Rex lab", "Rex speaks loudly"]
+        );
+    }
+
+    #[test]
+    fn test_run_calls_super_in_a_grandchild() {
+        assert_eq!(
+            lines("class A:\n    def label(self):\n        return \"a\"\nclass B(A):\n    def label(self):\n        return super().label() + \"b\"\nclass C(B):\n    def label(self):\n        return super().label() + \"c\"\nprint(C().label())\n"),
+            vec!["abc"]
+        );
+    }
+
+    #[test]
+    fn test_run_rejects_super_outside_a_method() {
+        let items = parser::parse("super()\n").unwrap();
+        let mut interpreter = Interpreter::default();
+        assert!(interpreter.run(&items).is_err());
     }
 
     #[test]

@@ -631,6 +631,9 @@ impl Checker<'_> {
     /// A string argument is native only when the callee declares that
     /// parameter as `str`.
     fn call(&mut self, name: &str, args: &[Argument]) -> bool {
+        if name == "super" {
+            return true;
+        }
         if self.classes.contains_key(name) {
             return args.iter().any(|argument| self.expression(&argument.value));
         }
