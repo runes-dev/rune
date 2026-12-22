@@ -671,3 +671,33 @@ fn parity_element_condition_on_a_string() {
     assert!(String::from_utf8_lossy(&native.stdout).contains("<p><b>on</b></p>"));
     assert!(String::from_utf8_lossy(&native.stdout).contains("<p><i>off</i></p>"));
 }
+
+#[test]
+fn parity_element_attribute_access() {
+    let source = write_local_workload(
+        "element-attribute-access",
+        concat!(
+            "class User:\n",
+            "    def __init__(self, name: str):\n",
+            "        self.name = name\n\n\n",
+            "class Point:\n",
+            "    def __init__(self, x: int, y: int):\n",
+            "        self.x = x\n",
+            "        self.y = y\n\n\n",
+            "user = User(\"Ada\")\n",
+            "point = Point(2, 3)\n",
+            "print(<p>{user.name} {point.x} {point.y}</p>)\n",
+        ),
+    );
+    let native = run_rune_native(&source);
+    let fallback = run_rune_fallback(&source);
+    assert_same(
+        "element attribute access/native-fallback",
+        &source,
+        &native,
+        &fallback,
+    );
+    remove_workload(&source);
+    assert_eq!(native.status, 0);
+    assert!(String::from_utf8_lossy(&native.stdout).contains("<p>Ada 2 3</p>"));
+}

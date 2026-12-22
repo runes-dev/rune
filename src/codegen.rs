@@ -1,4 +1,4 @@
-use crate::ast::{BinaryOp, Expr, Function, Item, Stmt};
+use crate::ast::{BinaryOp, Class, Expr, Function, Item, Stmt};
 use std::collections::HashMap;
 
 pub fn emit_ir(items: &[Item]) -> String {
@@ -13,6 +13,7 @@ enum CgValue {
     StrPtr(String),
     IntList { ptr: String, len: usize },
     ListPtr(String),
+    Instance { class: String, pointer: String },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -37,6 +38,18 @@ struct Generator {
     signatures: HashMap<String, Vec<String>>,
     pointer_signatures: HashMap<String, Vec<String>>,
     pointer_returns: HashMap<String, PointerReturn>,
+    classes: HashMap<String, ClassInfo>,
+}
+
+#[derive(Clone, Default)]
+struct ClassInfo {
+    fields: Vec<FieldInfo>,
+}
+
+#[derive(Clone)]
+struct FieldInfo {
+    name: String,
+    is_string: bool,
 }
 
 type Env = HashMap<String, CgValue>;
@@ -45,11 +58,27 @@ impl Generator {
     fn module(&mut self, items: &[Item]) -> String {
         let mut body = Vec::new();
         let mut functions = Vec::new();
+        let mut classes = Vec::new();
         for item in items {
             match item {
                 Item::Function(function) => functions.push(function.clone()),
-                Item::Class(_) => panic!("classes are not compiled"),
+                Item::Class(class) => classes.push(class.clone()),
                 Item::Stmt(statement) => body.push(statement.clone()),
+            }
+        }
+        for class in &classes {
+            self.classes.insert(class.name.clone(), class_info(class));
+            if let Some(init) = class
+                .methods
+                .iter()
+                .find(|method| method.name == "__init__")
+            {
+                self.signatures.insert(
+                    class.name.clone(),
+                    init.parameters.iter().skip(1).cloned().collect(),
+                );
+                self.pointer_signatures
+                    .insert(class.name.clone(), init.string_parameters.clone());
             }
         }
         for function in &functions {
@@ -64,6 +93,9 @@ impl Generator {
             }
         }
         let mut function_lines = Vec::new();
+        for class in &classes {
+            function_lines.extend(self.constructor(class));
+        }
         for function in &functions {
             function_lines.extend(self.function(function));
         }
@@ -231,7 +263,7 @@ impl Generator {
                 else_value,
             } => self.conditional(lines, condition, then_value, else_value, env),
             Expr::FString(parts) => self.fstring(lines, parts, env),
-            Expr::Attribute { .. } => panic!("attributes are not compiled"),
+            Expr::Attribute { value, name } => self.attribute(lines, value, name, env),
         }
     }
 
@@ -299,8 +331,8 @@ impl Generator {
                         format.push_str("%s");
                         arguments.push(format!("ptr {pointer}"));
                     }
-                    CgValue::IntList { .. } | CgValue::ListPtr(_) => {
-                        panic!("f-string of a list not supported in codegen")
+                    CgValue::IntList { .. } | CgValue::ListPtr(_) | CgValue::Instance { .. } => {
+                        panic!("f-string of this value not supported in codegen")
                     }
                 },
             }
@@ -441,6 +473,7 @@ impl Generator {
                     let base = match self.expression(lines, &expression, env) {
                         CgValue::IntList { ptr, .. } => format!("%{ptr}"),
                         CgValue::ListPtr(pointer) => pointer,
+                        CgValue::Instance { pointer, .. } => pointer,
                         _ => panic!("a native loop needs a list value"),
                     };
                     let length = self.temp("len");
@@ -589,6 +622,11 @@ impl Generator {
                 lines.push(format!("%{test} = icmp ne i64 %{length}, 0"));
                 test
             }
+            CgValue::Instance { pointer, .. } => {
+                let test = self.temp("test");
+                lines.push(format!("%{test} = icmp ne ptr {pointer}, null"));
+                test
+            }
         }
     }
 
@@ -626,9 +664,123 @@ impl Generator {
                 format.push_str("%s");
                 arguments.push(format!("ptr {pointer}"));
             }
-            CgValue::IntList { .. } | CgValue::ListPtr(_) => {
+            CgValue::IntList { .. } | CgValue::ListPtr(_) | CgValue::Instance { .. } => {
                 panic!("this value cannot be rendered")
             }
+        }
+    }
+
+    /// Builds the heap record of a class and fills its fields.
+    fn constructor(&mut self, class: &Class) -> Vec<String> {
+        let info = self.classes.get(&class.name).cloned().unwrap_or_default();
+        let init = class
+            .methods
+            .iter()
+            .find(|method| method.name == "__init__");
+        let parameters: Vec<String> = init
+            .map(|init| {
+                init.parameters
+                    .iter()
+                    .skip(1)
+                    .map(|parameter| {
+                        let kind = if init.string_parameters.contains(parameter) {
+                            "ptr"
+                        } else {
+                            "i64"
+                        };
+                        format!("{kind} %{}", sanitize(parameter))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut lines = vec![
+            format!(
+                "define ptr @rune_{}({}) {{",
+                sanitize(&class.name),
+                parameters.join(", ")
+            ),
+            "entry:".to_string(),
+        ];
+        let object = self.temp("obj");
+        lines.push(format!(
+            "%{object} = call ptr @malloc(i64 {})",
+            info.fields.len().max(1) * 8
+        ));
+        let mut env = Env::new();
+        env.insert(
+            "self".to_string(),
+            CgValue::Instance {
+                class: class.name.clone(),
+                pointer: format!("%{object}"),
+            },
+        );
+        if let Some(init) = init {
+            for parameter in init.parameters.iter().skip(1) {
+                let value = format!("%{}", sanitize(parameter));
+                let value = if init.string_parameters.contains(parameter) {
+                    CgValue::StrPtr(value)
+                } else {
+                    CgValue::Int(value)
+                };
+                env.insert(parameter.clone(), value);
+            }
+            for statement in &init.body {
+                let Stmt::SetAttribute {
+                    object: target,
+                    name,
+                    value,
+                } = statement
+                else {
+                    continue;
+                };
+                if target != "self" {
+                    continue;
+                }
+                let value = self.expression(&mut lines, value, &env);
+                let value = self.as_i64(&mut lines, value);
+                let Some(index) = info.fields.iter().position(|field| field.name == *name) else {
+                    continue;
+                };
+                let slot = self.temp("field");
+                lines.push(format!(
+                    "%{slot} = getelementptr inbounds i8, ptr %{object}, i64 {}",
+                    index * 8
+                ));
+                lines.push(format!("store i64 {value}, ptr %{slot}"));
+            }
+        }
+        lines.push(format!("ret ptr %{object}"));
+        lines.push("}".to_string());
+        lines
+    }
+
+    fn attribute(
+        &mut self,
+        lines: &mut Vec<String>,
+        value: &Expr,
+        name: &str,
+        env: &Env,
+    ) -> CgValue {
+        let CgValue::Instance { class, pointer } = self.expression(lines, value, env) else {
+            panic!("attribute access needs an instance");
+        };
+        let info = self.classes.get(&class).cloned().unwrap_or_default();
+        let Some(index) = info.fields.iter().position(|field| field.name == name) else {
+            panic!("unknown field: {name}");
+        };
+        let slot = self.temp("field");
+        lines.push(format!(
+            "%{slot} = getelementptr inbounds i8, ptr {pointer}, i64 {}",
+            index * 8
+        ));
+        let loaded = self.temp("loaded");
+        lines.push(format!("%{loaded} = load i64, ptr %{slot}"));
+        if info.fields[index].is_string {
+            let pointer = self.temp("ptr");
+            lines.push(format!("%{pointer} = inttoptr i64 %{loaded} to ptr"));
+            CgValue::StrPtr(format!("%{pointer}"))
+        } else {
+            CgValue::Int(format!("%{loaded}"))
         }
     }
 
@@ -734,8 +886,8 @@ impl Generator {
                         "%{temp} = call i32 (ptr, ...) @printf(ptr @rune_str_fmt, ptr {pointer})"
                     ));
                 }
-                CgValue::IntList { .. } | CgValue::ListPtr(_) => {
-                    panic!("print of list not supported in codegen")
+                CgValue::IntList { .. } | CgValue::ListPtr(_) | CgValue::Instance { .. } => {
+                    panic!("print of this value not supported in codegen")
                 }
             }
             return CgValue::Int("0".to_string());
@@ -792,6 +944,18 @@ impl Generator {
         }
         let values = self.ordered_arguments(name, evaluated);
         let arguments = self.call_arguments(lines, name, values);
+        if self.classes.contains_key(name) {
+            let object = self.temp("object");
+            lines.push(format!(
+                "%{object} = call ptr @rune_{}({})",
+                sanitize(name),
+                arguments.join(", ")
+            ));
+            return CgValue::Instance {
+                class: name.to_string(),
+                pointer: format!("%{object}"),
+            };
+        }
         let temp = self.temp("call");
         lines.push(format!(
             "%{temp} = call i64 @rune_{}({})",
@@ -861,6 +1025,7 @@ impl Generator {
                 lines.push(format!("%{pointer} = inttoptr i64 {value} to ptr"));
                 format!("%{pointer}")
             }
+            CgValue::Instance { pointer, .. } => pointer,
         }
     }
 
@@ -888,6 +1053,11 @@ impl Generator {
                 format!("%{integer}")
             }
             CgValue::ListPtr(pointer) => {
+                let integer = self.temp("int");
+                lines.push(format!("%{integer} = ptrtoint ptr {pointer} to i64"));
+                format!("%{integer}")
+            }
+            CgValue::Instance { pointer, .. } => {
                 let integer = self.temp("int");
                 lines.push(format!("%{integer} = ptrtoint ptr {pointer} to i64"));
                 format!("%{integer}")
@@ -985,6 +1155,37 @@ fn bind_targets(lines: &mut Vec<String>, scope: &mut Env, target: &str, value: &
         lines.push(format!("%{part} = load i64, ptr %{slot}"));
         scope.insert(name.to_string(), CgValue::Int(format!("%{part}")));
     }
+}
+
+fn class_info(class: &Class) -> ClassInfo {
+    let Some(init) = class
+        .methods
+        .iter()
+        .find(|method| method.name == "__init__")
+    else {
+        return ClassInfo::default();
+    };
+    let mut fields: Vec<FieldInfo> = Vec::new();
+    for statement in &init.body {
+        let Stmt::SetAttribute {
+            object,
+            name,
+            value,
+        } = statement
+        else {
+            continue;
+        };
+        if object != "self" || fields.iter().any(|field| field.name == *name) {
+            continue;
+        }
+        let is_string =
+            matches!(value, Expr::Name(parameter) if init.string_parameters.contains(parameter));
+        fields.push(FieldInfo {
+            name: name.clone(),
+            is_string,
+        });
+    }
+    ClassInfo { fields }
 }
 
 fn pointer_return(function: &Function) -> Option<PointerReturn> {

@@ -119,10 +119,12 @@ pub fn needs_interpreter(items: &[Item]) -> bool {
         stack: Vec::new(),
         lists: std::collections::HashSet::new(),
         parameter_lists: std::collections::HashSet::new(),
+        classes: std::collections::HashSet::new(),
+        instances: std::collections::HashSet::new(),
     };
     for item in items {
         let needs = match item {
-            Item::Class(_) => true,
+            Item::Class(class) => checker.class(class),
             Item::Function(function) => checker.function(function),
             Item::Stmt(statement) => checker.statement(statement),
         };
@@ -140,6 +142,9 @@ struct Checker<'a> {
     lists: std::collections::HashSet<String>,
     /// List parameters of the function being checked.
     parameter_lists: std::collections::HashSet<String>,
+    /// Classes seen so far, and names assigned an instance of one.
+    classes: std::collections::HashSet<String>,
+    instances: std::collections::HashSet<String>,
 }
 
 impl Checker<'_> {
@@ -162,6 +167,27 @@ impl Checker<'_> {
         needs
     }
 
+    /// A class is native when it is one `__init__` of field assignments.
+    fn class(&mut self, class: &Class) -> bool {
+        self.classes.insert(class.name.clone());
+        for method in &class.methods {
+            if method.name != "__init__" {
+                return true;
+            }
+            for statement in &method.body {
+                match statement {
+                    Stmt::SetAttribute { value, .. } => {
+                        if self.expression(value) {
+                            return true;
+                        }
+                    }
+                    _ => return true,
+                }
+            }
+        }
+        false
+    }
+
     fn statement(&mut self, statement: &Stmt) -> bool {
         match statement {
             Stmt::If {
@@ -175,10 +201,19 @@ impl Checker<'_> {
             }
             Stmt::Return(value) | Stmt::Expr(value) => self.expression(value),
             Stmt::Assign { name, value } => {
-                if matches!(value, Expr::List(_)) {
-                    self.lists.insert(name.clone());
-                } else {
-                    self.lists.remove(name);
+                match value {
+                    Expr::List(_) => {
+                        self.lists.insert(name.clone());
+                        self.instances.remove(name);
+                    }
+                    Expr::Call { name: callee, .. } if self.classes.contains(callee) => {
+                        self.instances.insert(name.clone());
+                        self.lists.remove(name);
+                    }
+                    _ => {
+                        self.lists.remove(name);
+                        self.instances.remove(name);
+                    }
                 }
                 self.expression(value)
             }
@@ -189,7 +224,10 @@ impl Checker<'_> {
     fn expression(&mut self, expression: &Expr) -> bool {
         match expression {
             Expr::Element(nodes) => self.template(nodes),
-            Expr::Attribute { .. } => true,
+            Expr::Attribute { value, .. } => match value.as_ref() {
+                Expr::Name(base) => !self.instances.contains(base),
+                _ => true,
+            },
             Expr::List(items) => items.iter().any(|item| self.expression(item)),
             Expr::Binary { left, right, .. } => self.expression(left) || self.expression(right),
             Expr::Call { name, args } => self.call(name, args),
@@ -213,6 +251,9 @@ impl Checker<'_> {
     /// A string argument is native only when the callee declares that
     /// parameter as `str`.
     fn call(&mut self, name: &str, args: &[Argument]) -> bool {
+        if self.classes.contains(name) {
+            return args.iter().any(|argument| self.expression(&argument.value));
+        }
         let function = self.functions.get(name).cloned();
         args.iter().enumerate().any(|(index, argument)| {
             if self.expression(&argument.value) {
@@ -525,6 +566,18 @@ mod tests {
         let class = Class {
             name: "User".to_string(),
             methods: Vec::new(),
+        };
+        assert!(!needs_interpreter(&[Item::Class(class)]));
+        let method = Function {
+            name: "greet".to_string(),
+            parameters: Vec::new(),
+            string_parameters: Vec::new(),
+            list_parameters: Vec::new(),
+            body: Vec::new(),
+        };
+        let class = Class {
+            name: "User".to_string(),
+            methods: vec![method],
         };
         assert!(needs_interpreter(&[Item::Class(class)]));
     }
