@@ -13,7 +13,7 @@ README = ROOT / "README.md"
 INSTALL = ROOT / "docs" / "install.md"
 PACKAGES = ROOT / "docs" / "packages.md"
 PYTHON_GUIDE = ROOT / "docs" / "python.md"
-EXPECTED_VERSION = "0.3.0"
+EXPECTED_VERSION = "0.4.0"
 
 
 def cargo_version() -> str:
