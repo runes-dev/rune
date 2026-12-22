@@ -2,6 +2,8 @@
 
 `rune format` formats Python files by delegating to `ruff format`. `rune fmt` is the same command. Pass paths to select files, or no path to format the current directory.
 
+A file that contains element templates is formatted in two steps: rune replaces each template with a marker, runs `ruff format` on the Python through stdin, then puts each template back unchanged. The Python around the templates is formatted; the templates themselves are not. `rune format` handles template files passed as explicit paths, and delegates directories to ruff as before.
+
 ```bash
 rune format
 rune format main.py tests

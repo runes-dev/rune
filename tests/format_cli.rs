@@ -99,3 +99,48 @@ fn test_format_reports_a_missing_formatter() {
     assert!(!output.status.success());
     assert!(stderr(&output).contains("install ruff"));
 }
+
+#[cfg(unix)]
+#[test]
+fn test_format_keeps_templates_while_formatting_python() {
+    let directory = project("template");
+    std::fs::write(
+        directory.join("main.py"),
+        "def Greeting(label: str):\n    return <p>{label}</p>\nx=1\n",
+    )
+    .unwrap();
+    let formatter = stub(
+        &directory,
+        "template-ruff",
+        "#!/bin/sh\nsed 's/x=1/x = 1/'\n",
+        "@echo",
+    );
+    let output = run(&directory, &formatter, &["format", "main.py"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let text = std::fs::read_to_string(directory.join("main.py")).unwrap();
+    assert!(text.contains("return <p>{label}</p>"));
+    assert!(text.contains("x = 1"));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_format_check_reports_a_template_file_without_writing() {
+    let directory = project("template-check");
+    let source = "def Greeting(label: str):\n    return <p>{label}</p>\nx=1\n";
+    std::fs::write(directory.join("main.py"), source).unwrap();
+    let formatter = stub(
+        &directory,
+        "template-check-ruff",
+        "#!/bin/sh\nsed 's/x=1/x = 1/'\n",
+        "@echo",
+    );
+    let output = run(&directory, &formatter, &["format", "--check", "main.py"]);
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("would reformat"));
+    let text = std::fs::read_to_string(directory.join("main.py")).unwrap();
+    assert_eq!(text, source);
+    let formatted = run(&directory, &formatter, &["format", "main.py"]);
+    assert!(formatted.status.success());
+    let checked = run(&directory, &formatter, &["format", "--check", "main.py"]);
+    assert!(checked.status.success(), "stderr: {}", stderr(&checked));
+}

@@ -16,12 +16,14 @@ use crate::element::{Attribute, AttributeValue, Node, Position};
 pub struct Extracted {
     pub source: String,
     pub templates: Vec<Vec<Node>>,
+    pub raw: Vec<String>,
 }
 
 /// Replaces every element expression with `__rune_element_<n>__(0)`.
 pub fn extract(source: &str) -> Extracted {
     let mut scanner = Scanner::new(source);
     let mut templates = Vec::new();
+    let mut raw = Vec::new();
     let mut output = String::new();
     while let Some(character) = scanner.peek() {
         match character {
@@ -33,6 +35,7 @@ pub fn extract(source: &str) -> Extracted {
                     Some(nodes) => {
                         output.push_str(&marker(templates.len()));
                         templates.push(nodes);
+                        raw.push(source[saved..scanner.index].to_string());
                     }
                     None => {
                         scanner.index = saved + 1;
@@ -49,10 +52,11 @@ pub fn extract(source: &str) -> Extracted {
     Extracted {
         source: output,
         templates,
+        raw,
     }
 }
 
-fn marker(index: usize) -> String {
+pub fn marker(index: usize) -> String {
     format!("__rune_element_{index}__(0)")
 }
 
