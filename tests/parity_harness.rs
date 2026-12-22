@@ -550,3 +550,17 @@ fn parity_element_attribute_expression() {
         String::from_utf8_lossy(&native.stdout).contains("<button class=\"primary\">Go</button>")
     );
 }
+
+#[test]
+fn parity_sum_over_a_list_parameter() {
+    let source = write_local_workload(
+        "sum-param",
+        "def total(items: list[int]):\n    return sum(items)\n\n\nprint(total([1, 2, 3]))\n",
+    );
+    let native = run_rune_native(&source);
+    let fallback = run_rune_fallback(&source);
+    assert_same("sum parameter/native-fallback", &source, &native, &fallback);
+    remove_workload(&source);
+    assert_eq!(native.status, 0);
+    assert_eq!(String::from_utf8_lossy(&native.stdout).trim(), "6");
+}

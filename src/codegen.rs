@@ -687,30 +687,53 @@ impl Generator {
             return CgValue::Int("0".to_string());
         }
         if name == "sum" {
-            let [(_, CgValue::IntList { ptr, len })] = evaluated.as_slice() else {
-                panic!("sum expects an int list in codegen");
+            let [(_, value)] = evaluated.as_slice() else {
+                panic!("sum expects one argument in codegen");
             };
-            let len = *len;
-            let total_slot = self.temp("sum");
-            lines.push(format!("%{total_slot} = alloca i64"));
-            lines.push(format!("store i64 0, ptr %{total_slot}"));
-            for index in 0..len {
-                let elem_ptr = self.temp("elem");
-                lines.push(format!(
-                    "%{elem_ptr} = getelementptr inbounds [{} x i64], ptr %{ptr}, i64 0, i64 {}",
-                    len + 1,
-                    index + 1
-                ));
-                let elem = self.temp("val");
-                lines.push(format!("%{elem} = load i64, ptr %{elem_ptr}"));
-                let cur = self.temp("cur");
-                lines.push(format!("%{cur} = load i64, ptr %{total_slot}"));
-                let add = self.temp("add");
-                lines.push(format!("%{add} = add i64 %{cur}, %{elem}"));
-                lines.push(format!("store i64 %{add}, ptr %{total_slot}"));
-            }
-            let result = self.temp("sumval");
-            lines.push(format!("%{result} = load i64, ptr %{total_slot}"));
+            let base = match value {
+                CgValue::IntList { ptr, .. } => format!("%{ptr}"),
+                CgValue::ListPtr(pointer) => pointer.clone(),
+                _ => panic!("sum expects an int list in codegen"),
+            };
+            let total = self.temp("sum");
+            lines.push(format!("%{total} = alloca i64"));
+            lines.push(format!("store i64 0, ptr %{total}"));
+            let index = self.temp("sum_index");
+            lines.push(format!("%{index} = alloca i64"));
+            lines.push(format!("store i64 0, ptr %{index}"));
+            let check = self.block("sum");
+            let body = self.block("sum_body");
+            let done = self.block("sum_done");
+            lines.push(format!("br label %{check}"));
+            lines.push(format!("{check}:"));
+            let current = self.temp("sum_i");
+            lines.push(format!("%{current} = load i64, ptr %{index}"));
+            let length = self.temp("sum_len");
+            lines.push(format!("%{length} = load i64, ptr {base}"));
+            let more = self.temp("sum_more");
+            lines.push(format!("%{more} = icmp slt i64 %{current}, %{length}"));
+            lines.push(format!("br i1 %{more}, label %{body}, label %{done}"));
+            lines.push(format!("{body}:"));
+            let offset = self.temp("sum_offset");
+            lines.push(format!("%{offset} = add i64 %{current}, 1"));
+            let element = self.temp("sum_elem");
+            lines.push(format!(
+                "%{element} = getelementptr inbounds i64, ptr {base}, i64 %{offset}"
+            ));
+            let value = self.temp("sum_val");
+            lines.push(format!("%{value} = load i64, ptr %{element}"));
+            let current_total = self.temp("sum_cur");
+            lines.push(format!("%{current_total} = load i64, ptr %{total}"));
+            let added = self.temp("sum_add");
+            lines.push(format!("%{added} = add i64 %{current_total}, %{value}"));
+            lines.push(format!("store i64 %{added}, ptr %{total}"));
+            let next = self.temp("sum_next");
+            lines.push(format!("%{next} = add i64 %{current}, 1"));
+            lines.push(format!("store i64 %{next}, ptr %{index}"));
+            lines.push(format!("br label %{check}"));
+            lines.push(format!("{done}:"));
+            let result = self.temp("sum_result");
+            lines.push(format!("%{result} = load i64, ptr %{total}"));
             return CgValue::Int(format!("%{result}"));
         }
         let values = self.ordered_arguments(name, evaluated);
