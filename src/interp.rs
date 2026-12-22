@@ -808,6 +808,10 @@ impl Interpreter {
         let path = match local {
             Some(path) => path.clone(),
             None => {
+                if let Some(contents) = native_module(name) {
+                    self.modules.insert(name.to_string(), contents);
+                    return Ok(());
+                }
                 let stdlib = stdlib_directory()
                     .ok_or_else(|| format!("ModuleNotFoundError: No module named '{name}'"))?;
                 candidates
@@ -2254,6 +2258,94 @@ impl Interpreter {
                 [value] => Value::List(value.items()?),
                 _ => return Err("list() takes at most 1 argument".to_string()),
             },
+            "math.sqrt" => Value::Float(one_argument(positional, "sqrt")?.as_float()?.sqrt()),
+            "math.floor" => {
+                Value::Int(one_argument(positional, "floor")?.as_float()?.floor() as i64)
+            }
+            "math.ceil" => Value::Int(one_argument(positional, "ceil")?.as_float()?.ceil() as i64),
+            "math.trunc" => {
+                Value::Int(one_argument(positional, "trunc")?.as_float()?.trunc() as i64)
+            }
+            "math.fabs" => Value::Float(one_argument(positional, "fabs")?.as_float()?.abs()),
+            "math.exp" => Value::Float(one_argument(positional, "exp")?.as_float()?.exp()),
+            "math.pow" => {
+                let [base, exponent] = positional else {
+                    return Err("math.pow() takes 2 arguments".to_string());
+                };
+                Value::Float(base.as_float()?.powf(exponent.as_float()?))
+            }
+            "math.log" => {
+                let [value, rest @ ..] = positional else {
+                    return Err("math.log() takes at least 1 argument".to_string());
+                };
+                let value = value.as_float()?;
+                match rest {
+                    [] => Value::Float(value.ln()),
+                    [base] => Value::Float(value.ln() / base.as_float()?.ln()),
+                    _ => return Err("math.log() takes at most 2 arguments".to_string()),
+                }
+            }
+            "math.log10" => Value::Float(one_argument(positional, "log10")?.as_float()?.log10()),
+            "math.log2" => Value::Float(one_argument(positional, "log2")?.as_float()?.log2()),
+            "math.sin" => Value::Float(one_argument(positional, "sin")?.as_float()?.sin()),
+            "math.cos" => Value::Float(one_argument(positional, "cos")?.as_float()?.cos()),
+            "math.tan" => Value::Float(one_argument(positional, "tan")?.as_float()?.tan()),
+            "math.asin" => Value::Float(one_argument(positional, "asin")?.as_float()?.asin()),
+            "math.acos" => Value::Float(one_argument(positional, "acos")?.as_float()?.acos()),
+            "math.atan" => Value::Float(one_argument(positional, "atan")?.as_float()?.atan()),
+            "math.atan2" => {
+                let [y, x] = positional else {
+                    return Err("math.atan2() takes 2 arguments".to_string());
+                };
+                Value::Float(y.as_float()?.atan2(x.as_float()?))
+            }
+            "math.hypot" => {
+                let mut total = 0.0;
+                for value in positional {
+                    let value = value.as_float()?;
+                    total += value * value;
+                }
+                Value::Float(total.sqrt())
+            }
+            "math.degrees" => Value::Float(
+                one_argument(positional, "degrees")?
+                    .as_float()?
+                    .to_degrees(),
+            ),
+            "math.radians" => Value::Float(
+                one_argument(positional, "radians")?
+                    .as_float()?
+                    .to_radians(),
+            ),
+            "math.isqrt" => {
+                let value = one_argument(positional, "isqrt")?.as_int()?;
+                if value < 0 {
+                    return Err("ValueError: math domain error".to_string());
+                }
+                Value::Int((value as f64).sqrt() as i64)
+            }
+            "math.fmod" => {
+                let [x, y] = positional else {
+                    return Err("math.fmod() takes 2 arguments".to_string());
+                };
+                Value::Float(x.as_float()? % y.as_float()?)
+            }
+            "math.gcd" => {
+                let mut result = 0i64;
+                for value in positional {
+                    result = gcd(result, value.as_int()?.abs());
+                }
+                Value::Int(result)
+            }
+            "math.factorial" => {
+                let value = one_argument(positional, "factorial")?.as_int()?;
+                if value < 0 {
+                    return Err(
+                        "ValueError: factorial() not defined for negative values".to_string()
+                    );
+                }
+                Value::Int((1..=value).product::<i64>())
+            }
             "open" => {
                 let (path, mode) = match positional {
                     [path] => (path.as_str()?.to_string(), "r".to_string()),
@@ -3194,6 +3286,56 @@ fn close_value(value: Value) -> Result<(), String> {
             Ok(())
         }
         _ => Ok(()),
+    }
+}
+
+/// The modules rune provides natively, without a file.
+fn native_module(name: &str) -> Option<HashMap<String, Value>> {
+    if name != "math" {
+        return None;
+    }
+    let mut scope = HashMap::new();
+    scope.insert("pi".to_string(), Value::Float(std::f64::consts::PI));
+    scope.insert("e".to_string(), Value::Float(std::f64::consts::E));
+    scope.insert("tau".to_string(), Value::Float(std::f64::consts::TAU));
+    scope.insert("inf".to_string(), Value::Float(f64::INFINITY));
+    scope.insert("nan".to_string(), Value::Float(f64::NAN));
+    for (name, implementation) in [
+        ("sqrt", "math.sqrt"),
+        ("floor", "math.floor"),
+        ("ceil", "math.ceil"),
+        ("trunc", "math.trunc"),
+        ("fabs", "math.fabs"),
+        ("exp", "math.exp"),
+        ("pow", "math.pow"),
+        ("log", "math.log"),
+        ("log10", "math.log10"),
+        ("log2", "math.log2"),
+        ("sin", "math.sin"),
+        ("cos", "math.cos"),
+        ("tan", "math.tan"),
+        ("asin", "math.asin"),
+        ("acos", "math.acos"),
+        ("atan", "math.atan"),
+        ("atan2", "math.atan2"),
+        ("hypot", "math.hypot"),
+        ("degrees", "math.degrees"),
+        ("radians", "math.radians"),
+        ("isqrt", "math.isqrt"),
+        ("fmod", "math.fmod"),
+        ("gcd", "math.gcd"),
+        ("factorial", "math.factorial"),
+    ] {
+        scope.insert(name.to_string(), Value::Builtin(implementation));
+    }
+    Some(scope)
+}
+
+fn gcd(a: i64, b: i64) -> i64 {
+    if b == 0 {
+        a
+    } else {
+        gcd(b, a % b)
     }
 }
 
@@ -4867,6 +5009,32 @@ mod tests {
         assert_eq!(
             lines("pairs = [(1, 2), (3, 4)]\nprint(sum(a * b for a, b in pairs))\n"),
             vec!["14"]
+        );
+    }
+
+    #[test]
+    fn test_run_imports_the_native_math_module() {
+        assert_eq!(
+            lines("import math\nprint(math.sqrt(16))\nprint(math.floor(2.7), math.ceil(2.1))\nprint(math.pi)\nprint(math.e)\nprint(round(math.pow(2, 10)))\nprint(round(math.log(math.e)))\nprint(round(math.exp(1), 4))\nprint(round(math.sin(0), 4), round(math.cos(0), 4))\nprint(math.factorial(5), math.gcd(12, 18))\n"),
+            vec![
+                "4.0",
+                "2 3",
+                "3.141592653589793",
+                "2.718281828459045",
+                "1024",
+                "1",
+                "2.7183",
+                "0.0 1.0",
+                "120 6"
+            ]
+        );
+    }
+
+    #[test]
+    fn test_run_imports_math_functions_directly() {
+        assert_eq!(
+            lines("from math import sqrt, floor\nprint(sqrt(9), floor(2.9))\n"),
+            vec!["3.0 2"]
         );
     }
 
