@@ -270,12 +270,37 @@ impl Checker<'_> {
                 body,
                 ..
             } => {
-                if target.contains(',') {
-                    return true;
-                }
+                let targets: Vec<&str> = target
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .collect();
                 let iterable_ok = match crate::parser::parse_expression(iterable) {
-                    Ok(Expr::List(items)) => !items.iter().any(|item| self.expression(item)),
-                    Ok(Expr::Name(name)) => self.lists.contains(&name),
+                    Ok(Expr::List(items)) => {
+                        let mut ok = true;
+                        for item in &items {
+                            if self.expression(item) {
+                                ok = false;
+                                break;
+                            }
+                            if targets.len() > 1 {
+                                match item {
+                                    Expr::List(inner) if inner.len() == targets.len() => {
+                                        if inner.iter().any(|value| self.expression(value)) {
+                                            ok = false;
+                                            break;
+                                        }
+                                    }
+                                    _ => {
+                                        ok = false;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        ok
+                    }
+                    Ok(Expr::Name(name)) if targets.len() == 1 => self.lists.contains(&name),
                     _ => false,
                 };
                 !iterable_ok || self.template(body)

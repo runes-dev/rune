@@ -492,7 +492,7 @@ impl Generator {
                     let value = self.temp("val");
                     lines.push(format!("%{value} = load i64, ptr %{element_ptr}"));
                     let mut scope = env.clone();
-                    scope.insert(target.clone(), CgValue::Int(format!("%{value}")));
+                    bind_targets(lines, &mut scope, target, &value);
                     let mut body_format = String::new();
                     let mut body_arguments = Vec::new();
                     self.element_nodes(lines, body, &scope, &mut body_format, &mut body_arguments);
@@ -588,7 +588,8 @@ impl Generator {
         ));
         lines.push(format!("store i64 {len}, ptr %{header}"));
         for (index, item) in items.iter().enumerate() {
-            let value = self.expression(lines, item, env).as_int();
+            let value = self.expression(lines, item, env);
+            let value = self.as_i64(lines, value);
             let slot = self.temp("slot");
             lines.push(format!(
                 "%{slot} = getelementptr inbounds [{width} x i64], ptr %{ptr}, i64 0, i64 {}",
@@ -865,6 +866,31 @@ impl Generator {
 
 fn symbol(name: &str) -> String {
     format!("rune_{}", sanitize(name))
+}
+
+/// Binds a loop item, unpacking a nested list for a multi-target loop.
+fn bind_targets(lines: &mut Vec<String>, scope: &mut Env, target: &str, value: &str) {
+    let targets: Vec<&str> = target
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .collect();
+    if targets.len() <= 1 {
+        scope.insert(target.trim().to_string(), CgValue::Int(format!("%{value}")));
+        return;
+    }
+    let item = format!("item{value}");
+    lines.push(format!("%{item} = inttoptr i64 %{value} to ptr"));
+    for (index, name) in targets.iter().enumerate() {
+        let slot = format!("slot{value}_{index}");
+        lines.push(format!(
+            "%{slot} = getelementptr inbounds i64, ptr %{item}, i64 {}",
+            index + 1
+        ));
+        let part = format!("part{value}_{index}");
+        lines.push(format!("%{part} = load i64, ptr %{slot}"));
+        scope.insert(name.to_string(), CgValue::Int(format!("%{part}")));
+    }
 }
 
 fn pointer_return(function: &Function) -> Option<PointerReturn> {

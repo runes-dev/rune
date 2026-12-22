@@ -510,3 +510,22 @@ fn parity_element_loop_over_a_returned_list() {
     assert_eq!(native.status, 0);
     assert!(String::from_utf8_lossy(&native.stdout).contains("<ul><li>1</li><li>2</li></ul>"));
 }
+
+#[test]
+fn parity_element_loop_with_unpacking() {
+    let source = write_local_workload(
+        "element-unpack",
+        "print(<ul>{ for index, member in [[1, 2], [3, 4]]: <li>{index}-{member}</li> }</ul>)\n",
+    );
+    let native = run_rune_native(&source);
+    let fallback = run_rune_fallback(&source);
+    assert_same(
+        "element unpack/native-fallback",
+        &source,
+        &native,
+        &fallback,
+    );
+    remove_workload(&source);
+    assert_eq!(native.status, 0);
+    assert!(String::from_utf8_lossy(&native.stdout).contains("<ul><li>1-2</li><li>3-4</li></ul>"));
+}
