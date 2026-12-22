@@ -165,6 +165,8 @@ impl Parser {
     fn statement(&mut self) -> Result<Stmt, String> {
         match self.peek() {
             Token::If => self.conditional(),
+            Token::For => self.for_loop(),
+            Token::While => self.while_loop(),
             Token::Return => {
                 self.advance();
                 let value = self.expression()?;
@@ -209,6 +211,28 @@ impl Parser {
                 Ok(Stmt::Expr(value))
             }
         }
+    }
+
+    fn for_loop(&mut self) -> Result<Stmt, String> {
+        self.expect(&Token::For)?;
+        let target = self.take_name()?;
+        self.expect(&Token::In)?;
+        let iterable = self.expression()?;
+        self.header()?;
+        let body = self.body()?;
+        Ok(Stmt::For {
+            target,
+            iterable,
+            body,
+        })
+    }
+
+    fn while_loop(&mut self) -> Result<Stmt, String> {
+        self.expect(&Token::While)?;
+        let condition = self.expression()?;
+        self.header()?;
+        let body = self.body()?;
+        Ok(Stmt::While { condition, body })
     }
 
     fn conditional(&mut self) -> Result<Stmt, String> {
@@ -268,17 +292,26 @@ impl Parser {
     }
 
     fn comparison(&mut self) -> Result<Expr, String> {
-        let left = self.additive()?;
-        if self.peek() == &Token::Lt {
+        let mut left = self.additive()?;
+        loop {
+            let op = match self.peek() {
+                Token::Lt => BinaryOp::Lt,
+                Token::Gt => BinaryOp::Gt,
+                Token::Le => BinaryOp::Le,
+                Token::Ge => BinaryOp::Ge,
+                Token::EqEq => BinaryOp::Eq,
+                Token::Ne => BinaryOp::Ne,
+                _ => break,
+            };
             self.advance();
             let right = self.additive()?;
-            return Ok(ast::binary(BinaryOp::Lt, left, right));
+            left = ast::binary(op, left, right);
         }
         Ok(left)
     }
 
     fn additive(&mut self) -> Result<Expr, String> {
-        let mut left = self.primary()?;
+        let mut left = self.multiplicative()?;
         while matches!(self.peek(), Token::Plus | Token::Minus) {
             let op = if self.peek() == &Token::Plus {
                 BinaryOp::Add
@@ -286,7 +319,46 @@ impl Parser {
                 BinaryOp::Sub
             };
             self.advance();
-            left = ast::binary(op, left, self.primary()?);
+            left = ast::binary(op, left, self.multiplicative()?);
+        }
+        Ok(left)
+    }
+
+    fn multiplicative(&mut self) -> Result<Expr, String> {
+        let mut left = self.unary()?;
+        while matches!(
+            self.peek(),
+            Token::Star | Token::Slash | Token::SlashSlash | Token::Percent
+        ) {
+            let op = match self.peek() {
+                Token::Star => BinaryOp::Mul,
+                Token::Slash => BinaryOp::Div,
+                Token::SlashSlash => BinaryOp::FloorDiv,
+                Token::Percent => BinaryOp::Mod,
+                _ => unreachable!(),
+            };
+            self.advance();
+            left = ast::binary(op, left, self.unary()?);
+        }
+        Ok(left)
+    }
+
+    /// Unary minus binds looser than `**`, as in Python: `-2 ** 2` is -4.
+    fn unary(&mut self) -> Result<Expr, String> {
+        if self.peek() == &Token::Minus {
+            self.advance();
+            let value = self.unary()?;
+            return Ok(ast::binary(BinaryOp::Sub, ast::int(0), value));
+        }
+        self.power()
+    }
+
+    fn power(&mut self) -> Result<Expr, String> {
+        let left = self.primary()?;
+        if self.peek() == &Token::StarStar {
+            self.advance();
+            let right = self.unary()?;
+            return Ok(ast::binary(BinaryOp::Pow, left, right));
         }
         Ok(left)
     }
@@ -296,6 +368,10 @@ impl Parser {
             Token::Int(value) => {
                 self.advance();
                 ast::int(value)
+            }
+            Token::Float(value) => {
+                self.advance();
+                Expr::Float(value)
             }
             Token::String(value) => {
                 self.advance();
@@ -695,5 +771,90 @@ mod tests {
         assert!(
             matches!(&args[0].value, Expr::Call { name, args } if name == "f" && args.is_empty())
         );
+    }
+
+    #[test]
+    fn test_parse_reads_a_for_loop() {
+        let items = parse("for i in [1, 2]:\n    print(i)\n").unwrap();
+        let Item::Stmt(Stmt::For {
+            target,
+            iterable,
+            body,
+        }) = &items[0]
+        else {
+            panic!("expected a for loop");
+        };
+        assert_eq!(target, "i");
+        assert!(matches!(iterable, Expr::List(_)));
+        assert_eq!(body.len(), 1);
+    }
+
+    #[test]
+    fn test_parse_reads_a_while_loop() {
+        let items = parse("while n:\n    n = n - 1\n").unwrap();
+        let Item::Stmt(Stmt::While { condition, body }) = &items[0] else {
+            panic!("expected a while loop");
+        };
+        assert_eq!(condition, &ast::name("n"));
+        assert_eq!(body.len(), 1);
+    }
+
+    #[test]
+    fn test_parse_power_is_right_associative() {
+        assert_eq!(
+            parse_expression("2 ** 3 ** 2").unwrap(),
+            ast::binary(
+                BinaryOp::Pow,
+                ast::int(2),
+                ast::binary(BinaryOp::Pow, ast::int(3), ast::int(2))
+            )
+        );
+    }
+
+    #[test]
+    fn test_parse_unary_minus_binds_looser_than_power() {
+        assert_eq!(
+            parse_expression("-2 ** 2").unwrap(),
+            ast::binary(
+                BinaryOp::Sub,
+                ast::int(0),
+                ast::binary(BinaryOp::Pow, ast::int(2), ast::int(2))
+            )
+        );
+    }
+
+    #[test]
+    fn test_parse_multiplication_binds_tighter_than_addition() {
+        assert_eq!(
+            parse_expression("1 + 2 * 3").unwrap(),
+            ast::binary(
+                BinaryOp::Add,
+                ast::int(1),
+                ast::binary(BinaryOp::Mul, ast::int(2), ast::int(3))
+            )
+        );
+    }
+
+    #[test]
+    fn parse_reads_a_float_literal() {
+        assert_eq!(parse_expression("1.5").unwrap(), Expr::Float(1.5));
+    }
+
+    #[test]
+    fn test_parse_reads_every_comparison() {
+        for (source, op) in [
+            ("a < b", BinaryOp::Lt),
+            ("a > b", BinaryOp::Gt),
+            ("a <= b", BinaryOp::Le),
+            ("a >= b", BinaryOp::Ge),
+            ("a == b", BinaryOp::Eq),
+            ("a != b", BinaryOp::Ne),
+        ] {
+            assert_eq!(
+                parse_expression(source).unwrap(),
+                ast::binary(op, ast::name("a"), ast::name("b")),
+                "{source}"
+            );
+        }
     }
 }

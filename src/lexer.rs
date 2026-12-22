@@ -7,6 +7,7 @@ pub enum FStringPart {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Token {
     Int(i64),
+    Float(f64),
     String(String),
     FString(Vec<FStringPart>),
     Name(String),
@@ -14,10 +15,24 @@ pub enum Token {
     Class,
     If,
     Else,
+    Elif,
+    For,
+    In,
+    While,
     Return,
     Plus,
     Minus,
+    Star,
+    StarStar,
+    Slash,
+    SlashSlash,
+    Percent,
     Lt,
+    Gt,
+    Le,
+    Ge,
+    EqEq,
+    Ne,
     Eq,
     LParen,
     RParen,
@@ -92,8 +107,58 @@ impl Lexer {
                 ' ' | '\t' | '\r' => {}
                 '+' => self.tokens.push(Token::Plus),
                 '-' => self.push_minus(&mut chars),
-                '<' => self.tokens.push(Token::Lt),
-                '=' => self.tokens.push(Token::Eq),
+                '*' => {
+                    if chars.peek().is_some_and(|(_, c)| *c == '*') {
+                        chars.next();
+                        self.tokens.push(Token::StarStar);
+                    } else {
+                        self.tokens.push(Token::Star);
+                    }
+                }
+                '/' => {
+                    if chars.peek().is_some_and(|(_, c)| *c == '/') {
+                        chars.next();
+                        self.tokens.push(Token::SlashSlash);
+                    } else {
+                        self.tokens.push(Token::Slash);
+                    }
+                }
+                '%' => self.tokens.push(Token::Percent),
+                '<' => {
+                    if chars.peek().is_some_and(|(_, c)| *c == '=') {
+                        chars.next();
+                        self.tokens.push(Token::Le);
+                    } else if chars.peek().is_some_and(|(_, c)| *c == '>') {
+                        chars.next();
+                        self.tokens.push(Token::Ne);
+                    } else {
+                        self.tokens.push(Token::Lt);
+                    }
+                }
+                '>' => {
+                    if chars.peek().is_some_and(|(_, c)| *c == '=') {
+                        chars.next();
+                        self.tokens.push(Token::Ge);
+                    } else {
+                        self.tokens.push(Token::Gt);
+                    }
+                }
+                '=' => {
+                    if chars.peek().is_some_and(|(_, c)| *c == '=') {
+                        chars.next();
+                        self.tokens.push(Token::EqEq);
+                    } else {
+                        self.tokens.push(Token::Eq);
+                    }
+                }
+                '!' => {
+                    if chars.peek().is_some_and(|(_, c)| *c == '=') {
+                        chars.next();
+                        self.tokens.push(Token::Ne);
+                    } else {
+                        return Err(format!("line {number}, byte {index}: unexpected '{ch}'"));
+                    }
+                }
                 '(' => self.tokens.push(Token::LParen),
                 ')' => self.tokens.push(Token::RParen),
                 '[' => self.tokens.push(Token::LBracket),
@@ -271,16 +336,66 @@ impl Lexer {
         first: char,
         chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
     ) {
-        let mut value = i64::from(first as u8 - b'0');
+        let mut text = String::from(first);
+        let mut is_float = false;
         while let Some((_, ch)) = chars.peek() {
             if ch.is_ascii_digit() {
-                value = value * 10 + i64::from(*ch as u8 - b'0');
+                text.push(*ch);
                 chars.next();
             } else {
                 break;
             }
         }
-        self.tokens.push(Token::Int(value));
+        if chars.peek().is_some_and(|(_, ch)| *ch == '.')
+            && chars
+                .clone()
+                .nth(1)
+                .is_some_and(|(_, ch)| ch.is_ascii_digit())
+        {
+            is_float = true;
+            text.push('.');
+            chars.next();
+            while let Some((_, ch)) = chars.peek() {
+                if ch.is_ascii_digit() {
+                    text.push(*ch);
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+        }
+        if chars.peek().is_some_and(|(_, ch)| *ch == 'e' || *ch == 'E') {
+            let mut lookahead = chars.clone();
+            lookahead.next();
+            let mut exponent = String::from("e");
+            if let Some((_, sign @ ('+' | '-'))) = lookahead.peek().copied() {
+                exponent.push(sign);
+                lookahead.next();
+            }
+            if lookahead.peek().is_some_and(|(_, ch)| ch.is_ascii_digit()) {
+                is_float = true;
+                chars.next();
+                if chars.peek().is_some_and(|(_, ch)| *ch == '+' || *ch == '-') {
+                    chars.next();
+                }
+                while let Some((_, ch)) = chars.peek() {
+                    if ch.is_ascii_digit() {
+                        exponent.push(*ch);
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+                text.push_str(&exponent);
+            }
+        }
+        if is_float {
+            let value: f64 = text.parse().expect("the text is a float literal");
+            self.tokens.push(Token::Float(value));
+        } else {
+            let value: i64 = text.parse().expect("the text is an int literal");
+            self.tokens.push(Token::Int(value));
+        }
     }
 
     fn push_word(
@@ -322,7 +437,11 @@ fn keyword(word: &str) -> Token {
         "def" => Token::Def,
         "class" => Token::Class,
         "if" => Token::If,
+        "elif" => Token::Elif,
         "else" => Token::Else,
+        "for" => Token::For,
+        "in" => Token::In,
+        "while" => Token::While,
         "return" => Token::Return,
         _ => Token::Name(word.to_string()),
     }
@@ -405,5 +524,89 @@ mod tests {
         let tokens = tokenize("print(1) # note\n").unwrap();
         assert_eq!(tokens[0], Token::Name("print".into()));
         assert_eq!(tokens.last(), Some(&Token::Eof));
+    }
+
+    #[test]
+    fn test_tokenize_reads_a_float_literal() {
+        assert_eq!(tokenize("3.14\n").unwrap()[0], Token::Float(3.14));
+    }
+
+    #[test]
+    fn test_tokenize_reads_an_exponent_float_literal() {
+        assert_eq!(tokenize("1e3\n").unwrap()[0], Token::Float(1000.0));
+        assert_eq!(tokenize("2.5e-1\n").unwrap()[0], Token::Float(0.25));
+    }
+
+    #[test]
+    fn test_tokenize_keeps_a_dot_after_an_int_when_no_digit_follows() {
+        let tokens = tokenize("1 .name\n").unwrap();
+        assert_eq!(tokens[0], Token::Int(1));
+        assert_eq!(tokens[1], Token::Dot);
+    }
+
+    #[test]
+    fn test_tokenize_reads_the_arithmetic_operators() {
+        let tokens = tokenize("a * b / c // d % e ** f\n").unwrap();
+        let kinds: Vec<Token> = tokens
+            .into_iter()
+            .filter(|token| {
+                matches!(
+                    token,
+                    Token::Star
+                        | Token::Slash
+                        | Token::SlashSlash
+                        | Token::Percent
+                        | Token::StarStar
+                )
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                Token::Star,
+                Token::Slash,
+                Token::SlashSlash,
+                Token::Percent,
+                Token::StarStar,
+            ]
+        );
+    }
+
+    #[test]
+    fn test_tokenize_reads_the_comparison_operators() {
+        let tokens = tokenize("a < b > c <= d >= e == f != g\n").unwrap();
+        let kinds: Vec<Token> = tokens
+            .into_iter()
+            .filter(|token| {
+                matches!(
+                    token,
+                    Token::Lt | Token::Gt | Token::Le | Token::Ge | Token::EqEq | Token::Ne
+                )
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                Token::Lt,
+                Token::Gt,
+                Token::Le,
+                Token::Ge,
+                Token::EqEq,
+                Token::Ne,
+            ]
+        );
+    }
+
+    #[test]
+    fn test_tokenize_rejects_a_bare_bang() {
+        assert!(tokenize("!x\n").is_err());
+    }
+
+    #[test]
+    fn test_tokenize_reads_loop_keywords() {
+        let tokens = tokenize("for x in xs:\n    while x:\n        x = x - 1\n").unwrap();
+        assert_eq!(tokens[0], Token::For);
+        assert_eq!(tokens[2], Token::In);
+        assert!(tokens.contains(&Token::While));
     }
 }

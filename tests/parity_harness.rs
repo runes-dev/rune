@@ -855,6 +855,106 @@ fn parity_long_rendered_element() {
 }
 
 #[test]
+fn parity_for_and_while_loops() {
+    let source = write_local_workload(
+        "loops",
+        concat!(
+            "total = 0\n",
+            "for value in [1, 2, 3]:\n",
+            "    total = total + value\n",
+            "print(total)\n",
+            "for index in range(3):\n",
+            "    print(index)\n",
+            "n = 3\n",
+            "while n:\n",
+            "    print(n)\n",
+            "    n = n - 1\n",
+        ),
+    );
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn parity_arithmetic_operators() {
+    let source = write_local_workload(
+        "arithmetic",
+        concat!(
+            "print(10 / 3)\n",
+            "print(10 // 3)\n",
+            "print(-7 // 2)\n",
+            "print(-7 % 3)\n",
+            "print(7 % -3)\n",
+            "print(2 ** 10)\n",
+            "print(2 ** -1)\n",
+            "print(2 ** 3 ** 2)\n",
+            "print(-2 ** 2)\n",
+            "print(1.5 + 2)\n",
+            "print(3.0 * 2)\n",
+            "print(5.0)\n",
+            "print(1e16)\n",
+        ),
+    );
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn parity_comparisons_and_booleans() {
+    let source = write_local_workload(
+        "comparisons",
+        concat!(
+            "print(1 < 2)\n",
+            "print(2 <= 2)\n",
+            "print(3 > 2)\n",
+            "print(3 >= 4)\n",
+            "print(1 == 1)\n",
+            "print(1 != 1)\n",
+            "print(\"a\" < \"b\")\n",
+            "print(1 == 1.0)\n",
+            "print(\"a\" == \"a\")\n",
+        ),
+    );
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn parity_builtins() {
+    let source = write_local_workload(
+        "builtins",
+        concat!(
+            "print(len(\"abc\"))\n",
+            "print(len([1, 2]))\n",
+            "print(len(range(5)))\n",
+            "print(str(12))\n",
+            "print(int(\"7\"))\n",
+            "print(float(2))\n",
+            "print(bool(0))\n",
+            "print(abs(-3))\n",
+            "print(min(3, 1, 2))\n",
+            "print(max([4, 9, 2]))\n",
+            "print(sum(range(4)))\n",
+            "print(sum([1, 2], 10))\n",
+            "print(range(3))\n",
+            "print(range(1, 7, 2))\n",
+        ),
+    );
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn parity_print_options() {
+    let source = write_local_workload(
+        "print-options",
+        "print(1, 2, 3, sep=\"-\")\nprint(\"a\", end=\"\")\nprint(\"b\")\nprint()\n",
+    );
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn parity_large_loop_rendering() {
     let items = (0..6000)
         .map(|number| number.to_string())

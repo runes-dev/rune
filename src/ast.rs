@@ -29,6 +29,7 @@ pub enum FStringPart {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Expr {
     Int(i64),
+    Float(f64),
     String(String),
     Name(String),
     List(Vec<Expr>),
@@ -63,7 +64,17 @@ pub enum Expr {
 pub enum BinaryOp {
     Add,
     Sub,
+    Mul,
+    Div,
+    FloorDiv,
+    Mod,
+    Pow,
     Lt,
+    Gt,
+    Le,
+    Ge,
+    Eq,
+    Ne,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -72,6 +83,15 @@ pub enum Stmt {
         condition: Expr,
         then_body: Vec<Stmt>,
         else_body: Vec<Stmt>,
+    },
+    For {
+        target: String,
+        iterable: Expr,
+        body: Vec<Stmt>,
+    },
+    While {
+        condition: Expr,
+        body: Vec<Stmt>,
     },
     Return(Expr),
     Assign {
@@ -126,6 +146,7 @@ pub fn needs_interpreter(items: &[Item]) -> bool {
         stack: Vec::new(),
         lists: std::collections::HashSet::new(),
         parameter_lists: std::collections::HashSet::new(),
+        strings: std::collections::HashSet::new(),
         classes: std::collections::HashMap::new(),
         instances: std::collections::HashMap::new(),
     };
@@ -149,6 +170,8 @@ struct Checker<'a> {
     lists: std::collections::HashSet<String>,
     /// List parameters of the function being checked.
     parameter_lists: std::collections::HashSet<String>,
+    /// Names assigned a string earlier in the same straight-line body.
+    strings: std::collections::HashSet<String>,
     /// Classes seen so far, and names bound to an instance of one.
     classes: std::collections::HashMap<String, Class>,
     instances: std::collections::HashMap<String, String>,
@@ -162,6 +185,12 @@ impl Checker<'_> {
                 added.push(parameter.clone());
             }
             self.parameter_lists.insert(parameter.clone());
+        }
+        let mut added_strings = Vec::new();
+        for parameter in &function.string_parameters {
+            if self.strings.insert(parameter.clone()) {
+                added_strings.push(parameter.clone());
+            }
         }
         let mut added_instances = Vec::new();
         for (parameter, class) in &function.instance_parameters {
@@ -181,6 +210,9 @@ impl Checker<'_> {
         for parameter in added {
             self.lists.remove(&parameter);
             self.parameter_lists.remove(&parameter);
+        }
+        for parameter in added_strings {
+            self.strings.remove(&parameter);
         }
         for parameter in added_instances {
             self.instances.remove(&parameter);
@@ -324,6 +356,57 @@ impl Checker<'_> {
                     || then_body.iter().any(|body| self.statement(body))
                     || else_body.iter().any(|body| self.statement(body))
             }
+            Stmt::For {
+                target,
+                iterable,
+                body,
+            } => {
+                let iterable_ok = match iterable {
+                    Expr::List(items) => {
+                        let mut ok = true;
+                        for item in items {
+                            if self.expression(item) {
+                                ok = false;
+                                break;
+                            }
+                        }
+                        ok
+                    }
+                    Expr::Name(name) => self.lists.contains(name),
+                    Expr::Call { name, args } => {
+                        let arguments_ok =
+                            !args.iter().any(|argument| self.expression(&argument.value));
+                        let list_return = match self.functions.get(name) {
+                            Some(function) => returns_list(function),
+                            None => false,
+                        };
+                        arguments_ok && list_return
+                    }
+                    _ => false,
+                };
+                if !iterable_ok {
+                    return true;
+                }
+                let targets: Vec<&str> = target
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .collect();
+                let mut scope_added = Vec::new();
+                for t in &targets {
+                    if self.lists.insert(t.to_string()) {
+                        scope_added.push(t.to_string());
+                    }
+                }
+                let needs = body.iter().any(|stmt| self.statement(stmt));
+                for t in scope_added {
+                    self.lists.remove(&t);
+                }
+                needs
+            }
+            Stmt::While { condition, body } => {
+                self.expression(condition) || body.iter().any(|stmt| self.statement(stmt))
+            }
             Stmt::Return(value) | Stmt::Expr(value) => self.expression(value),
             Stmt::Assign { name, value } => {
                 match value {
@@ -340,6 +423,11 @@ impl Checker<'_> {
                         self.instances.remove(name);
                     }
                 }
+                if matches!(value, Expr::String(_) | Expr::FString(_)) {
+                    self.strings.insert(name.clone());
+                } else {
+                    self.strings.remove(name);
+                }
                 self.expression(value)
             }
             Stmt::SetAttribute { object, value, .. } => {
@@ -354,7 +442,19 @@ impl Checker<'_> {
             Expr::Attribute { value, .. } => self.instance_class(value).is_none(),
             Expr::MethodCall { object, name, args } => self.method_call(object, name, args),
             Expr::List(items) => items.iter().any(|item| self.expression(item)),
-            Expr::Binary { left, right, .. } => self.expression(left) || self.expression(right),
+            // Division, floor division, modulo and power follow Python
+            // semantics the native codegen does not reproduce yet.
+            Expr::Binary { op, left, right } => {
+                matches!(
+                    op,
+                    BinaryOp::Div | BinaryOp::FloorDiv | BinaryOp::Mod | BinaryOp::Pow
+                ) || self.expression(left)
+                    || self.expression(right)
+                    || (matches!(
+                        op,
+                        BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Le | BinaryOp::Ge | BinaryOp::Add
+                    ) && (self.is_string(left) || self.is_string(right)))
+            }
             Expr::Call { name, args } => self.call(name, args),
             Expr::FString(parts) => parts.iter().any(|part| match part {
                 FStringPart::Text(_) => false,
@@ -369,7 +469,16 @@ impl Checker<'_> {
                     || self.expression(then_value)
                     || self.expression(else_value)
             }
-            Expr::Int(_) | Expr::String(_) | Expr::Name(_) => false,
+            Expr::Int(_) | Expr::Float(_) | Expr::String(_) | Expr::Name(_) => false,
+        }
+    }
+
+    /// Whether an expression is known to produce a string.
+    fn is_string(&self, expression: &Expr) -> bool {
+        match expression {
+            Expr::String(_) | Expr::FString(_) => true,
+            Expr::Name(name) => self.strings.contains(name),
+            _ => false,
         }
     }
 
