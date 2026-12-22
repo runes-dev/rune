@@ -606,11 +606,59 @@ fn node(name: String, attributes: Vec<Attribute>, children: Vec<Node>, position:
 /// The element parser keeps the source as written, so this is the only
 /// normalization `rune format` applies to a template.
 pub fn tidy(source: &str) -> String {
-    source
+    let trimmed = source
         .lines()
         .map(str::trim_end)
         .collect::<Vec<_>>()
-        .join("\n")
+        .join("\n");
+    squeeze_tag_ends(&trimmed)
+}
+
+/// Drops spaces before the `>` that closes a tag, never inside text.
+fn squeeze_tag_ends(source: &str) -> String {
+    let mut output = String::with_capacity(source.len());
+    let mut characters = source.chars().peekable();
+    let mut quote: Option<char> = None;
+    let mut braces = 0usize;
+    let mut in_tag = false;
+    while let Some(character) = characters.next() {
+        if let Some(open) = quote {
+            output.push(character);
+            if character == open {
+                quote = None;
+            }
+            continue;
+        }
+        match character {
+            '"' | '\'' if in_tag => {
+                quote = Some(character);
+                output.push(character);
+            }
+            '{' => {
+                braces += 1;
+                output.push(character);
+            }
+            '}' => {
+                braces = braces.saturating_sub(1);
+                output.push(character);
+            }
+            '<' if !in_tag
+                && matches!(characters.peek(), Some(next) if next.is_alphabetic() || *next == '>' || *next == '/') =>
+            {
+                in_tag = true;
+                output.push(character);
+            }
+            '>' if in_tag && braces == 0 => {
+                while output.ends_with(' ') {
+                    output.pop();
+                }
+                output.push('>');
+                in_tag = false;
+            }
+            other => output.push(other),
+        }
+    }
+    output
 }
 
 fn normalize_text(raw: &str) -> String {
@@ -799,6 +847,22 @@ mod tests {
     #[test]
     fn test_tidy_keeps_text_and_indentation() {
         assert_eq!(tidy("<p>\n  Hello\n</p>"), "<p>\n  Hello\n</p>");
+    }
+
+    #[test]
+    fn test_tidy_squeezes_spaces_before_a_tag_end() {
+        assert_eq!(tidy("<p >hi</p >"), "<p>hi</p>");
+        assert_eq!(tidy("<input value={x} >"), "<input value={x}>");
+    }
+
+    #[test]
+    fn test_tidy_keeps_a_greater_than_in_text() {
+        assert_eq!(tidy("<p>a > b and 1 < 2</p>"), "<p>a > b and 1 < 2</p>");
+    }
+
+    #[test]
+    fn test_tidy_keeps_a_greater_than_in_an_attribute_string() {
+        assert_eq!(tidy("<p class=\"a>b\" ></p>"), "<p class=\"a>b\"></p>");
     }
 
     #[test]
