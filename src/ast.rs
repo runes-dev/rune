@@ -118,6 +118,7 @@ pub fn needs_interpreter(items: &[Item]) -> bool {
         functions,
         stack: Vec::new(),
         lists: std::collections::HashSet::new(),
+        parameter_lists: std::collections::HashSet::new(),
     };
     for item in items {
         let needs = match item {
@@ -137,6 +138,8 @@ struct Checker<'a> {
     stack: Vec<String>,
     /// Names assigned a list literal earlier in the same straight-line body.
     lists: std::collections::HashSet<String>,
+    /// List parameters of the function being checked.
+    parameter_lists: std::collections::HashSet<String>,
 }
 
 impl Checker<'_> {
@@ -146,6 +149,7 @@ impl Checker<'_> {
             if self.lists.insert(parameter.clone()) {
                 added.push(parameter.clone());
             }
+            self.parameter_lists.insert(parameter.clone());
         }
         let needs = function
             .body
@@ -153,6 +157,7 @@ impl Checker<'_> {
             .any(|statement| self.statement(statement));
         for parameter in added {
             self.lists.remove(&parameter);
+            self.parameter_lists.remove(&parameter);
         }
         needs
     }
@@ -304,7 +309,10 @@ impl Checker<'_> {
                         }
                         ok
                     }
-                    Ok(Expr::Name(name)) if targets.len() == 1 => self.lists.contains(&name),
+                    Ok(Expr::Name(name)) => {
+                        self.lists.contains(&name)
+                            && (targets.len() == 1 || self.parameter_lists.contains(&name))
+                    }
                     _ => false,
                 };
                 !iterable_ok || self.template(body)

@@ -583,3 +583,22 @@ fn parity_component_children() {
     assert_eq!(native.status, 0);
     assert!(String::from_utf8_lossy(&native.stdout).contains("<div class=\"card\"><b>hi</b></div>"));
 }
+
+#[test]
+fn parity_element_unpacking_a_list_parameter() {
+    let source = write_local_workload(
+        "element-unpack-param",
+        "def render(pairs: list[list[int]]):\n    return <ul>{ for index, member in pairs: <li>{index}-{member}</li> }</ul>\n\n\nprint(render([[1, 2], [3, 4]]))\n",
+    );
+    let native = run_rune_native(&source);
+    let fallback = run_rune_fallback(&source);
+    assert_same(
+        "element unpack parameter/native-fallback",
+        &source,
+        &native,
+        &fallback,
+    );
+    remove_workload(&source);
+    assert_eq!(native.status, 0);
+    assert!(String::from_utf8_lossy(&native.stdout).contains("<ul><li>1-2</li><li>3-4</li></ul>"));
+}
