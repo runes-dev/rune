@@ -31,7 +31,7 @@ rune lock --check
 
 ```text
 version = 1
-compiler = "0.7.0"
+compiler = "0.8.0"
 python = "3.13.0"
 source = "pyproject.toml"
 sha256 = "6d3c..."
