@@ -62,7 +62,8 @@ fn format_template(formatter: &str, path: &Path, check: bool) -> Result<(), Stri
     let templates: Vec<String> = extracted
         .raw
         .iter()
-        .map(|raw| crate::template::tidy(raw))
+        .enumerate()
+        .map(|(index, raw)| crate::template::tidy_at(raw, marker_indent(&formatted, index)))
         .collect();
     let result = restore(&formatted, &templates)?;
     if check {
@@ -76,6 +77,16 @@ fn format_template(formatter: &str, path: &Path, check: bool) -> Result<(), Stri
             .map_err(|error| format!("rune format: {}: {error}", path.display()))?;
     }
     Ok(())
+}
+
+/// Indentation of the line that holds a marker in the formatted Python.
+fn marker_indent(formatted: &str, index: usize) -> usize {
+    let marker = crate::template::marker(index);
+    formatted
+        .lines()
+        .find(|line| line.contains(&marker))
+        .map(|line| line.len() - line.trim_start_matches(' ').len())
+        .unwrap_or(0)
 }
 
 fn format_source(formatter: &str, source: &str) -> Result<String, String> {
@@ -143,6 +154,13 @@ mod tests {
             arguments(&["main.py".to_string(), "tests".to_string()], false),
             vec!["format", "main.py", "tests"]
         );
+    }
+
+    #[test]
+    fn test_marker_indent_reads_the_line_indent() {
+        let formatted = "def f():\n    return __rune_element_0__(0)\n";
+        assert_eq!(marker_indent(formatted, 0), 4);
+        assert_eq!(marker_indent("x = 1\n", 0), 0);
     }
 
     #[test]

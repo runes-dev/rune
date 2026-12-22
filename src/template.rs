@@ -606,13 +606,43 @@ fn node(name: String, attributes: Vec<Attribute>, children: Vec<Node>, position:
 /// The element parser keeps the source as written, so this is the only
 /// normalization `rune format` applies to a template.
 pub fn tidy(source: &str) -> String {
+    tidy_at(source, 0)
+}
+
+/// Tidies a template and aligns its least indented line on `base` spaces.
+pub fn tidy_at(source: &str, base: usize) -> String {
     let trimmed = source
         .lines()
         .map(str::trim_end)
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
         .join("\n");
-    normalize_tags(&trimmed)
+    reindent(&normalize_tags(&trimmed), base)
+}
+
+fn reindent(source: &str, base: usize) -> String {
+    let mut lines = source.lines();
+    let Some(first) = lines.next() else {
+        return String::new();
+    };
+    let rest: Vec<&str> = lines.collect();
+    let minimum = rest
+        .iter()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| line.len() - line.trim_start_matches(' ').len())
+        .min();
+    let Some(minimum) = minimum else {
+        return first.to_string();
+    };
+    let mut output = String::from(first);
+    for line in rest {
+        output.push('\n');
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        let shifted = indent.saturating_sub(minimum) + base;
+        output.push_str(&" ".repeat(shifted));
+        output.push_str(line.trim_start_matches(' '));
+    }
+    output
 }
 
 /// Normalizes spacing inside tags, never inside text or expressions.
@@ -870,12 +900,28 @@ mod tests {
 
     #[test]
     fn test_tidy_trims_trailing_whitespace() {
-        assert_eq!(tidy("<p>hi</p>  \n  <b>x</b>\t"), "<p>hi</p>\n  <b>x</b>");
+        assert_eq!(tidy("<p>hi</p>  \n  <b>x</b>\t"), "<p>hi</p>\n<b>x</b>");
     }
 
     #[test]
-    fn test_tidy_keeps_text_and_indentation() {
+    fn test_tidy_keeps_an_aligned_template() {
         assert_eq!(tidy("<p>\n  Hello\n</p>"), "<p>\n  Hello\n</p>");
+    }
+
+    #[test]
+    fn test_tidy_at_aligns_on_a_base_indent() {
+        assert_eq!(
+            tidy_at("<p>\n            <b>x</b>\n        </p>", 4),
+            "<p>\n        <b>x</b>\n    </p>"
+        );
+    }
+
+    #[test]
+    fn test_tidy_at_keeps_relative_indentation() {
+        assert_eq!(
+            tidy_at("<header>\n      <p>hi</p>\n  </header>", 0),
+            "<header>\n    <p>hi</p>\n</header>"
+        );
     }
 
     #[test]
