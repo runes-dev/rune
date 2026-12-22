@@ -771,12 +771,22 @@ fn fallback(path: &PathBuf, source: &str, arguments: &[String]) -> Result<ExitCo
     let theme = crate::tui::Theme::DARK;
     for line in lines {
         if color {
-            println!("{}", crate::tui::highlight(&line, &theme));
+            print_line(&crate::tui::highlight(&line, &theme));
         } else {
-            println!("{line}");
+            print_line(&line);
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Prints one program line. CPython writes CRLF in text mode on Windows
+/// and Rust writes LF, so add the CR explicitly there.
+fn print_line(line: &str) {
+    if cfg!(windows) {
+        print!("{line}\r\n");
+    } else {
+        println!("{line}");
+    }
 }
 
 fn compiled(options: &RunOptions, source: &str) -> Result<ExitCode, String> {
