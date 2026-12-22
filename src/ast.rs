@@ -218,6 +218,43 @@ impl Checker<'_> {
         false
     }
 
+    /// The class of an expression that yields an instance, if it does.
+    fn instance_class(&self, expression: &Expr) -> Option<String> {
+        match expression {
+            Expr::Name(name) => self.instances.get(name).cloned(),
+            Expr::Attribute { value, name } => {
+                let class = self.classes.get(&self.instance_class(value)?)?;
+                let init = class
+                    .methods
+                    .iter()
+                    .find(|method| method.name == "__init__")?;
+                for statement in &init.body {
+                    let Stmt::SetAttribute {
+                        object,
+                        name: field,
+                        value,
+                    } = statement
+                    else {
+                        continue;
+                    };
+                    if object != "self" || field != name {
+                        continue;
+                    }
+                    if let Expr::Name(parameter) = value {
+                        let class = init
+                            .instance_parameters
+                            .iter()
+                            .find(|(name, _)| name == parameter)
+                            .map(|(_, class)| class.clone());
+                        return class.filter(|class| self.classes.contains_key(class));
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
     /// A method call is native when the object is an instance of a class
     /// whose method body is native.
     fn method_call(&mut self, object: &Expr, name: &str, args: &[Argument]) -> bool {
@@ -300,10 +337,7 @@ impl Checker<'_> {
     fn expression(&mut self, expression: &Expr) -> bool {
         match expression {
             Expr::Element(nodes) => self.template(nodes),
-            Expr::Attribute { value, .. } => match value.as_ref() {
-                Expr::Name(base) => !self.instances.contains_key(base),
-                _ => true,
-            },
+            Expr::Attribute { value, .. } => self.instance_class(value).is_none(),
             Expr::MethodCall { object, name, args } => self.method_call(object, name, args),
             Expr::List(items) => items.iter().any(|item| self.expression(item)),
             Expr::Binary { left, right, .. } => self.expression(left) || self.expression(right),

@@ -754,3 +754,34 @@ fn parity_element_method_call() {
     assert_eq!(native.status, 0);
     assert!(String::from_utf8_lossy(&native.stdout).contains("<p><b>Ada</b></p>"));
 }
+
+#[test]
+fn parity_element_chained_attribute() {
+    let source = write_local_workload(
+        "element-chained-attribute",
+        concat!(
+            "class City:\n",
+            "    def __init__(self, name: str):\n",
+            "        self.name = name\n\n\n",
+            "class Address:\n",
+            "    def __init__(self, city: City):\n",
+            "        self.city = city\n\n\n",
+            "class User:\n",
+            "    def __init__(self, address: Address):\n",
+            "        self.address = address\n\n\n",
+            "user = User(Address(City(\"Paris\")))\n",
+            "print(<p>{user.address.city.name}</p>)\n",
+        ),
+    );
+    let native = run_rune_native(&source);
+    let fallback = run_rune_fallback(&source);
+    assert_same(
+        "element chained attribute/native-fallback",
+        &source,
+        &native,
+        &fallback,
+    );
+    remove_workload(&source);
+    assert_eq!(native.status, 0);
+    assert!(String::from_utf8_lossy(&native.stdout).contains("<p>Paris</p>"));
+}

@@ -51,6 +51,7 @@ struct ClassInfo {
 struct FieldInfo {
     name: String,
     is_string: bool,
+    instance: Option<String>,
 }
 
 type Env = HashMap<String, CgValue>;
@@ -875,7 +876,18 @@ impl Generator {
         ));
         let loaded = self.temp("loaded");
         lines.push(format!("%{loaded} = load i64, ptr %{slot}"));
-        if info.fields[index].is_string {
+        if let Some(class) = info.fields[index]
+            .instance
+            .clone()
+            .filter(|class| self.classes.contains_key(class))
+        {
+            let pointer = self.temp("ptr");
+            lines.push(format!("%{pointer} = inttoptr i64 %{loaded} to ptr"));
+            CgValue::Instance {
+                class,
+                pointer: format!("%{pointer}"),
+            }
+        } else if info.fields[index].is_string {
             let pointer = self.temp("ptr");
             lines.push(format!("%{pointer} = inttoptr i64 %{loaded} to ptr"));
             CgValue::StrPtr(format!("%{pointer}"))
@@ -1296,9 +1308,18 @@ fn class_info(class: &Class) -> ClassInfo {
         }
         let is_string =
             matches!(value, Expr::Name(parameter) if init.string_parameters.contains(parameter));
+        let instance = match value {
+            Expr::Name(parameter) => init
+                .instance_parameters
+                .iter()
+                .find(|(name, _)| name == parameter)
+                .map(|(_, class)| class.clone()),
+            _ => None,
+        };
         fields.push(FieldInfo {
             name: name.clone(),
             is_string,
+            instance,
         });
     }
     ClassInfo { fields }
