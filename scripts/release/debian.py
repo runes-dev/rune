@@ -15,11 +15,12 @@ RUNTIME_DIR = "usr/lib/rune/runtime"
 
 @dataclass(frozen=True)
 class Entry:
-    """One member of the data archive: a regular file or a symlink."""
+    """One member of the data archive: a directory, a regular file or a symlink."""
 
     mode: int
     data: bytes = b""
     link: str = ""
+    directory: bool = False
 
 
 def control(version: str, architecture: str = "amd64") -> str:
@@ -36,12 +37,24 @@ def control(version: str, architecture: str = "amd64") -> str:
 
 
 def tar_entries(files: dict[str, Entry]) -> bytes:
+    entries = parent_directories(files)
+    entries.update(files)
     buffer = io.BytesIO()
     with gzip.GzipFile(fileobj=buffer, mode="wb", mtime=0) as compressed:
         with tarfile.open(fileobj=compressed, mode="w") as archive:
-            for name in sorted(files):
-                add_member(archive, name, files[name])
+            for name in sorted(entries):
+                add_member(archive, name, entries[name])
     return buffer.getvalue()
+
+
+def parent_directories(files: dict[str, Entry]) -> dict[str, Entry]:
+    directories: dict[str, Entry] = {}
+    for name in files:
+        for parent in pathlib.PurePosixPath(name).parents:
+            if str(parent) in (".", "/"):
+                continue
+            directories[f"./{parent}"] = Entry(0o755, directory=True)
+    return directories
 
 
 def add_member(archive: tarfile.TarFile, name: str, entry: Entry) -> None:
@@ -52,6 +65,10 @@ def add_member(archive: tarfile.TarFile, name: str, entry: Entry) -> None:
     info.gid = 0
     info.uname = ""
     info.gname = ""
+    if entry.directory:
+        info.type = tarfile.DIRTYPE
+        archive.addfile(info)
+        return
     if entry.link:
         info.type = tarfile.SYMTYPE
         info.linkname = entry.link

@@ -72,6 +72,16 @@ class DebianTest(unittest.TestCase):
         package = debian.package("0.1.0", self.binaries, self.runtime())
         self.assertIn(f"./{RUNTIME}/bin/python3.14", self.members(package))
 
+    def test_package_data_contains_parent_directories(self) -> None:
+        members = self.members(self.package())
+        self.assertTrue(members["./usr"].isdir())
+        self.assertTrue(members["./usr/bin"].isdir())
+
+    def test_package_data_contains_runtime_directories(self) -> None:
+        members = self.members(debian.package("0.1.0", self.binaries, self.runtime()))
+        self.assertTrue(members[f"./{RUNTIME}"].isdir())
+        self.assertTrue(members[f"./{RUNTIME}/bin"].isdir())
+
     def test_package_marks_the_runtime_interpreter_executable(self) -> None:
         package = debian.package("0.1.0", self.binaries, self.runtime())
         self.assertEqual(self.members(package)[f"./{RUNTIME}/bin/python3.14"].mode, 0o755)
