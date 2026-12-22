@@ -687,6 +687,16 @@ impl Parser {
 
     fn expression(&mut self) -> Result<Expr, String> {
         let value = self.or_expr()?;
+        if self.peek() == &Token::ColonEq {
+            self.advance();
+            let Expr::Name(target) = value else {
+                return Err("cannot use assignment expression here".to_string());
+            };
+            return Ok(Expr::Named {
+                target,
+                value: Box::new(self.expression()?),
+            });
+        }
         if self.peek() == &Token::If {
             self.advance();
             let condition = self.or_expr()?;
@@ -842,6 +852,26 @@ impl Parser {
                         lexer::FStringPart::Text(text) => ast::FStringPart::Text(text),
                         lexer::FStringPart::Expression(source) => {
                             let (expression, conversion, spec) = split_format_spec(&source);
+                            // `f"{x=}"` keeps the source text and formats with
+                            // repr unless a spec selects str formatting.
+                            let trimmed = expression.trim_end();
+                            let debug = trimmed.ends_with('=')
+                                && !trimmed.ends_with("==")
+                                && !trimmed.ends_with("!=")
+                                && !trimmed.ends_with("<=")
+                                && !trimmed.ends_with(">=");
+                            if debug {
+                                converted.push(ast::FStringPart::Text(expression.clone()));
+                                let source = trimmed.trim_end_matches('=').trim();
+                                let conversion =
+                                    conversion.or(if spec.is_none() { Some('r') } else { None });
+                                converted.push(ast::FStringPart::Value {
+                                    expression: parse_expression(source)?,
+                                    conversion,
+                                    spec,
+                                });
+                                continue;
+                            }
                             ast::FStringPart::Value {
                                 expression: parse_expression(&expression)?,
                                 conversion,
@@ -1665,6 +1695,57 @@ mod tests {
             panic!("expected a dict comprehension");
         };
         assert_eq!(clauses[0].target, "k");
+    }
+
+    #[test]
+    fn test_parse_splits_a_debug_fstring_field() {
+        let items = parse("x = 5\nprint(f\"{x=}\")\n").unwrap();
+        let Item::Stmt(Stmt::Expr(Expr::Call { args, .. })) = &items[1] else {
+            panic!("expected a call");
+        };
+        let Expr::FString(parts) = &args[0].value else {
+            panic!("expected an f-string");
+        };
+        assert_eq!(parts[0], ast::FStringPart::Text("x=".to_string()));
+        assert!(matches!(
+            &parts[1],
+            ast::FStringPart::Value {
+                conversion: Some('r'),
+                spec: None,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn test_parse_reads_a_walrus() {
+        assert_eq!(
+            parse_expression("(n := 10)").unwrap(),
+            Expr::Named {
+                target: "n".to_string(),
+                value: Box::new(ast::int(10)),
+            }
+        );
+    }
+
+    #[test]
+    fn test_parse_reads_a_walrus_in_a_condition() {
+        let items = parse("if (n := 3) > 1:\n    print(n)\n").unwrap();
+        let Item::Stmt(Stmt::If { condition, .. }) = &items[0] else {
+            panic!("expected an if");
+        };
+        assert!(matches!(
+            condition,
+            Expr::Binary {
+                op: BinaryOp::Gt,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn test_parse_rejects_a_walrus_of_a_non_name() {
+        assert!(parse_expression("(1 + 1 := 3)").is_err());
     }
 
     #[test]
