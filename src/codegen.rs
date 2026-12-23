@@ -6,6 +6,22 @@ pub fn emit_ir(items: &[Item]) -> String {
     generator.module(items)
 }
 
+static PANIC_HOOK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Emits IR, or `None` when the codegen cannot lower the source. The native
+/// path is an optimization: a source it cannot compile runs in the
+/// interpreter, so a routing gap must decline instead of crashing.
+pub fn try_emit_ir(items: &[Item]) -> Option<String> {
+    let _guard = PANIC_HOOK_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| emit_ir(items)));
+    std::panic::set_hook(hook);
+    result.ok()
+}
+
 #[derive(Clone, Debug)]
 enum CgValue {
     Int(String),
@@ -197,6 +213,7 @@ impl Generator {
             format!("define i64 @{name}({}) {{", parameters.join(", ")),
             "entry:".to_string(),
             "%retval = alloca i64".to_string(),
+            "store i64 0, ptr %retval".to_string(),
         ];
         let mut env = Env::new();
         for parameter in &function.parameters {
@@ -1750,6 +1767,20 @@ mod tests {
     fn test_emit_ir_uses_a_wide_integer_format() {
         let items = parser::parse("print(1)\n").unwrap();
         assert!(emit_ir(&items).contains("c\"%lld\\0A\\00\""));
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_source_the_codegen_cannot_lower() {
+        let items = parser::parse("print(1, 2)\n").unwrap();
+        assert_eq!(try_emit_ir(&items), None);
+    }
+
+    #[test]
+    fn test_try_emit_ir_returns_ir_for_the_native_subset() {
+        let items = parser::parse(include_str!("../examples/fib.py")).unwrap();
+        assert!(try_emit_ir(&items)
+            .unwrap()
+            .contains("define i64 @rune_fib"));
     }
 
     #[test]

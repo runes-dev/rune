@@ -736,10 +736,13 @@ fn run_file(options: &RunOptions) -> Result<ExitCode, String> {
             }
         }
         return match parser::parse(&source) {
-            Ok(items) => {
-                println!("{}", crate::codegen::emit_ir(&items));
-                Ok(ExitCode::SUCCESS)
-            }
+            Ok(items) => match crate::codegen::try_emit_ir(&items) {
+                Some(ir) => {
+                    println!("{ir}");
+                    Ok(ExitCode::SUCCESS)
+                }
+                None => Err("rune: this source runs in the interpreter".to_string()),
+            },
             Err(_) => run_with_cpython(&options.path, &options.program_arguments),
         };
     }
