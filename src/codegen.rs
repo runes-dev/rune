@@ -444,6 +444,7 @@ impl Generator {
         match expr {
             Expr::Int(value) => CgValue::Int(value.to_string()),
             Expr::Float(_) => panic!("floats are not compiled"),
+            Expr::Neg(_) => panic!("unary negation is not compiled"),
             Expr::String(value) => CgValue::Str(self.string_global(value)),
             Expr::Name(name) => match env.get(name).cloned() {
                 Some(value) => value,

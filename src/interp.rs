@@ -1432,6 +1432,15 @@ impl Interpreter {
         match expr {
             Expr::Int(value) => Ok(Value::Int(*value)),
             Expr::Float(value) => Ok(Value::Float(*value)),
+            Expr::Neg(inner) => match self.eval(inner, local)? {
+                Value::Int(value) => Ok(Value::Int(value.wrapping_neg())),
+                Value::Bool(value) => Ok(Value::Int(-i64::from(value))),
+                Value::Float(value) => Ok(Value::Float(-value)),
+                other => Err(format!(
+                    "bad operand type for unary -: '{}'",
+                    other.type_name()
+                )),
+            },
             Expr::String(value) => Ok(Value::Str(value.clone())),
             Expr::Tuple(items) => {
                 let mut values = Vec::with_capacity(items.len());
@@ -2659,13 +2668,19 @@ impl Interpreter {
             },
             "round" => match positional {
                 [value] => match value {
-                    Value::Int(value) => Value::Int(*value),
-                    other => Value::Int(other.as_float()?.round_ties_even() as i64),
+                    Value::Float(number) => {
+                        Value::Int(crate::rounding::round_float(*number, 0) as i64)
+                    }
+                    other => Value::Int(crate::rounding::round_int(other.as_int()?, 0)),
                 },
                 [value, digits] => {
                     let digits = digits.as_int()?;
-                    let factor = 10f64.powi(digits as i32);
-                    Value::Float((value.as_float()? * factor).round_ties_even() / factor)
+                    match value {
+                        Value::Float(number) => {
+                            Value::Float(crate::rounding::round_float(*number, digits))
+                        }
+                        other => Value::Int(crate::rounding::round_int(other.as_int()?, digits)),
+                    }
                 }
                 _ => return Err("round() takes 1 or 2 arguments".to_string()),
             },
@@ -5447,6 +5462,30 @@ mod tests {
         assert_eq!(
             lines("x = 0\ndef increment():\n    global x\n    x = x + 1\nincrement()\nincrement()\nprint(x)\n"),
             vec!["2"]
+        );
+    }
+
+    #[test]
+    fn test_run_negates_a_negative_zero_float() {
+        assert_eq!(
+            lines("print(-0.0)\nprint(-0.0 ** 2)\nprint(round(-0.0, 2))\n"),
+            vec!["-0.0", "-0.0", "-0.0"]
+        );
+    }
+
+    #[test]
+    fn test_run_rounds_floats_on_exact_binary_values() {
+        assert_eq!(
+            lines("print(round(2.675, 2))\nprint(round(2.685, 2))\nprint(round(-2.675, 2))\nprint(round(1.005, 2))\nprint(round(-0.1, 0))\n"),
+            vec!["2.67", "2.69", "-2.67", "1.0", "-0.0"]
+        );
+    }
+
+    #[test]
+    fn test_run_rounds_integers_to_tens() {
+        assert_eq!(
+            lines("print(round(1234, -2))\nprint(round(1250, -2))\nprint(round(1350, -2))\nprint(round(1234, 2))\n"),
+            vec!["1200", "1200", "1400", "1234"]
         );
     }
 

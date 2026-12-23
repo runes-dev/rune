@@ -815,7 +815,7 @@ impl Parser {
         if self.peek() == &Token::Minus {
             self.advance();
             let value = self.unary()?;
-            return Ok(ast::binary(BinaryOp::Sub, ast::int(0), value));
+            return Ok(Expr::Neg(Box::new(value)));
         }
         self.power()
     }
@@ -1523,11 +1523,11 @@ mod tests {
     fn test_parse_unary_minus_binds_looser_than_power() {
         assert_eq!(
             parse_expression("-2 ** 2").unwrap(),
-            ast::binary(
-                BinaryOp::Sub,
-                ast::int(0),
-                ast::binary(BinaryOp::Pow, ast::int(2), ast::int(2))
-            )
+            Expr::Neg(Box::new(ast::binary(
+                BinaryOp::Pow,
+                ast::int(2),
+                ast::int(2)
+            )))
         );
     }
 

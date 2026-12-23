@@ -36,6 +36,8 @@ pub enum FStringPart {
 pub enum Expr {
     Int(i64),
     Float(f64),
+    /// Unary minus, kept distinct from `0 - value` to preserve `-0.0`.
+    Neg(Box<Expr>),
     String(String),
     Name(String),
     List(Vec<Expr>),
@@ -689,7 +691,10 @@ impl Checker<'_> {
                     || self.expression(then_value)
                     || self.expression(else_value)
             }
-            Expr::Int(_) | Expr::Float(_) | Expr::String(_) | Expr::Name(_) => false,
+            // Float literals and unary minus are routed to the interpreter:
+            // the native codegen only lowers integers and subtraction.
+            Expr::Float(_) | Expr::Neg(_) => true,
+            Expr::Int(_) | Expr::String(_) | Expr::Name(_) => false,
         }
     }
 
@@ -1072,6 +1077,13 @@ mod tests {
             body: vec![statement],
         };
         assert!(!needs_interpreter(&[Item::Function(function)]));
+    }
+
+    #[test]
+    fn test_needs_interpreter_detects_a_float_literal() {
+        assert!(needs_interpreter(&[Item::Stmt(Stmt::Return(Expr::Float(
+            2.5
+        )))]));
     }
 
     #[test]
