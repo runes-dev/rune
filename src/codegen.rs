@@ -50,6 +50,8 @@ struct Generator {
     pointer_returns: HashMap<String, PointerReturn>,
     classes: HashMap<String, ClassInfo>,
     methods: HashMap<(String, String), String>,
+    /// Whether the current function emitted an overflow branch.
+    overflow_used: bool,
 }
 
 #[derive(Clone, Default)]
@@ -161,6 +163,7 @@ impl Generator {
             "declare ptr @strcat(ptr, ptr)".to_string(),
             "declare i64 @strlen(ptr)".to_string(),
             "declare ptr @realloc(ptr, i64)".to_string(),
+            "declare void @exit(i32)".to_string(),
         ];
         let mut output = self.str_globals.clone();
         output.extend(lines);
@@ -217,6 +220,7 @@ impl Generator {
             env.insert(parameter.clone(), value);
         }
         let exit = self.block("exit");
+        self.overflow_used = false;
         let terminated = self.statements(&mut lines, &function.body, &mut env, &exit);
         self.close_function(&mut lines, terminated, &exit);
         lines
@@ -230,9 +234,25 @@ impl Generator {
             "store i64 0, ptr %retval".to_string(),
         ];
         let exit = self.block("exit");
+        self.overflow_used = false;
         let terminated = self.statements(&mut lines, body, &mut Env::new(), &exit);
         self.close_function(&mut lines, terminated, &exit);
         lines
+    }
+
+    /// Appends the shared overflow block of the current function. Integer
+    /// arithmetic overflows i64, while CPython integers are unbounded, so
+    /// the compiled path stops with a documented error instead of a wrong
+    /// wrapped result.
+    fn overflow_block(&mut self, lines: &mut Vec<String>) {
+        if !self.overflow_used {
+            return;
+        }
+        let message = self.string_global("OverflowError: integer overflow\n");
+        lines.push("overflow:".to_string());
+        lines.push(format!("call i32 (ptr, ...) @printf(ptr @{message})"));
+        lines.push("call void @exit(i32 1)".to_string());
+        lines.push("unreachable".to_string());
     }
 
     fn close_function(&mut self, lines: &mut Vec<String>, terminated: bool, exit: &str) {
@@ -243,6 +263,7 @@ impl Generator {
         let value = self.temp("result");
         lines.push(format!("%{value} = load i64, ptr %retval"));
         lines.push(format!("ret i64 %{value}"));
+        self.overflow_block(lines);
         lines.push("}".to_string());
     }
 
@@ -1155,6 +1176,33 @@ impl Generator {
         }
     }
 
+    /// Emits an overflow-checked i64 operation and returns its value. The
+    /// overflow branch jumps to the function's shared `overflow` block.
+    fn checked_int(
+        &mut self,
+        lines: &mut Vec<String>,
+        kind: &str,
+        left: &str,
+        right: &str,
+        temp: &str,
+    ) {
+        lines.push(format!(
+            "%{temp}.pair = call {{ i64, i1 }} @llvm.s{kind}.with.overflow.i64(i64 {left}, i64 {right})"
+        ));
+        lines.push(format!(
+            "%{temp} = extractvalue {{ i64, i1 }} %{temp}.pair, 0"
+        ));
+        lines.push(format!(
+            "%{temp}.overflow = extractvalue {{ i64, i1 }} %{temp}.pair, 1"
+        ));
+        let ok = self.block("op.ok");
+        lines.push(format!(
+            "br i1 %{temp}.overflow, label %overflow, label %{ok}"
+        ));
+        lines.push(format!("{ok}:"));
+        self.overflow_used = true;
+    }
+
     fn string_global(&mut self, value: &str) -> String {
         let name = format!("rune_str_{}", self.next);
         self.next += 1;
@@ -1210,9 +1258,9 @@ impl Generator {
         let right = self.expression(lines, right, env).as_int();
         let temp = self.temp("op");
         match op {
-            BinaryOp::Add => lines.push(format!("%{temp} = add i64 {left}, {right}")),
-            BinaryOp::Sub => lines.push(format!("%{temp} = sub i64 {left}, {right}")),
-            BinaryOp::Mul => lines.push(format!("%{temp} = mul i64 {left}, {right}")),
+            BinaryOp::Add => self.checked_int(lines, "add", &left, &right, &temp),
+            BinaryOp::Sub => self.checked_int(lines, "sub", &left, &right, &temp),
+            BinaryOp::Mul => self.checked_int(lines, "mul", &left, &right, &temp),
             BinaryOp::Div => lines.push(format!("%{temp} = sdiv i64 {left}, {right}")),
             BinaryOp::Mod => lines.push(format!("%{temp} = srem i64 {left}, {right}")),
             BinaryOp::Lt => {
@@ -1709,5 +1757,33 @@ mod tests {
         let source = "def f(n):\n    if n:\n        return 1\n    return 0\n";
         let items = parser::parse(source).unwrap();
         assert!(emit_ir(&items).contains("icmp ne i64"));
+    }
+
+    #[test]
+    fn test_emit_ir_checks_integer_overflow() {
+        for (source, intrinsic) in [
+            (
+                "def f(n):\n    return n + 1\n",
+                "@llvm.sadd.with.overflow.i64",
+            ),
+            (
+                "def f(n):\n    return n - 1\n",
+                "@llvm.ssub.with.overflow.i64",
+            ),
+            (
+                "def f(n):\n    return n * 2\n",
+                "@llvm.smul.with.overflow.i64",
+            ),
+        ] {
+            let ir = emit_ir(&parser::parse(source).unwrap());
+            assert!(ir.contains(intrinsic), "{source}: {ir}");
+            assert!(ir.contains("overflow:"), "{source}: {ir}");
+        }
+    }
+
+    #[test]
+    fn test_emit_ir_omits_the_overflow_block_without_arithmetic() {
+        let ir = emit_ir(&parser::parse("def f(n):\n    return n < 1\n").unwrap());
+        assert!(!ir.contains("overflow:"), "{ir}");
     }
 }
