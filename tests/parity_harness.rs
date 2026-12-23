@@ -1089,3 +1089,27 @@ fn parity_large_loop_rendering() {
     assert_eq!(native.status, 0);
     assert!(native.stdout.len() > 65536);
 }
+
+#[test]
+fn parity_integer_overflow() {
+    let dir = std::env::temp_dir().join(format!("rune-parity-overflow-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("overflow.py");
+    std::fs::write(
+        &source,
+        "def bump(n):\n    return n + 1\n\n\nprint(bump(9223372036854775807))\n",
+    )
+    .unwrap();
+    let native = run_rune_native(&source);
+    assert_eq!(native.status, 1, "native overflow must exit 1");
+    assert!(
+        String::from_utf8_lossy(&native.stdout).contains("OverflowError: integer overflow"),
+        "native stdout: {}",
+        String::from_utf8_lossy(&native.stdout)
+    );
+    let fallback = run_rune_fallback(&source);
+    let cpython = run_cpython(&source);
+    assert_same("fallback/cpython", &source, &fallback, &cpython);
+    let _ = std::fs::remove_dir_all(&dir);
+}
