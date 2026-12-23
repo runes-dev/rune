@@ -1434,7 +1434,7 @@ impl Interpreter {
             Expr::Int(value) => Ok(Value::Int(*value)),
             Expr::Float(value) => Ok(Value::Float(*value)),
             Expr::Neg(inner) => match self.eval(inner, local)? {
-                Value::Int(value) => Ok(Value::Int(value.wrapping_neg())),
+                Value::Int(value) => checked_int(value.checked_neg()),
                 Value::Bool(value) => Ok(Value::Int(-i64::from(value))),
                 Value::Float(value) => Ok(Value::Float(-value)),
                 other => Err(format!(
@@ -2312,7 +2312,7 @@ impl Interpreter {
                 [] => Value::Int(0),
                 [Value::Bool(value)] => Value::Int(i64::from(*value)),
                 [Value::Int(value)] => Value::Int(*value),
-                [Value::Float(value)] => Value::Int(*value as i64),
+                [Value::Float(value)] => Value::Int(math_to_int(*value)?),
                 [Value::Str(text)] => Value::Int(
                     text.trim()
                         .parse()
@@ -2344,7 +2344,7 @@ impl Interpreter {
                     return Err("abs() takes exactly one argument".to_string());
                 };
                 match value {
-                    Value::Int(value) => Value::Int(value.abs()),
+                    Value::Int(value) => checked_int(value.checked_abs())?,
                     Value::Float(value) => Value::Float(value.abs()),
                     other => {
                         return Err(format!("bad operand type for abs(): {}", other.type_name()))
@@ -2670,7 +2670,7 @@ impl Interpreter {
             "round" => match positional {
                 [value] => match value {
                     Value::Float(number) => {
-                        Value::Int(crate::rounding::round_float(*number, 0) as i64)
+                        Value::Int(math_to_int(crate::rounding::round_float(*number, 0))?)
                     }
                     other => Value::Int(crate::rounding::round_int(other.as_int()?, 0)),
                 },
@@ -2932,7 +2932,7 @@ fn percent_one(flags: &str, kind: char, value: &Value) -> Result<String, String>
             let number = match value {
                 Value::Int(number) => *number,
                 Value::Bool(flag) => i64::from(*flag),
-                Value::Float(number) => *number as i64,
+                Value::Float(number) => math_to_int(*number)?,
                 other => {
                     return Err(format!(
                         "TypeError: %{kind} format: a number is required, not {}",
@@ -3104,6 +3104,30 @@ fn values_compare(left: &Value, right: &Value) -> Option<std::cmp::Ordering> {
     }
 }
 
+fn overflow_error() -> String {
+    "OverflowError: integer overflow".to_string()
+}
+
+fn checked_int(result: Option<i64>) -> Result<Value, String> {
+    result.map(Value::Int).ok_or_else(overflow_error)
+}
+
+/// Integer power. A result outside i64 is an overflow error, which the CLI
+/// routes to CPython, so the observable result stays CPython's.
+fn int_pow(base: i64, exponent: i64) -> Result<Value, String> {
+    if exponent < 0 {
+        return Ok(Value::Float((base as f64).powf(exponent as f64)));
+    }
+    if base == 0 || base == 1 {
+        return Ok(Value::Int(base));
+    }
+    if base == -1 {
+        return Ok(Value::Int(if exponent % 2 == 0 { 1 } else { -1 }));
+    }
+    let exponent = u32::try_from(exponent).map_err(|_| overflow_error())?;
+    checked_int(base.checked_pow(exponent))
+}
+
 /// One binary operation with Python semantics.
 fn binary_values(op: BinaryOp, left: &Value, right: &Value) -> Result<Value, String> {
     if matches!(op, BinaryOp::In | BinaryOp::NotIn) {
@@ -3114,9 +3138,9 @@ fn binary_values(op: BinaryOp, left: &Value, right: &Value) -> Result<Value, Str
     };
     let (left, right) = (left_int, right_int);
     match op {
-        BinaryOp::Add => Ok(Value::Int(left + right)),
-        BinaryOp::Sub => Ok(Value::Int(left - right)),
-        BinaryOp::Mul => Ok(Value::Int(left * right)),
+        BinaryOp::Add => checked_int(left.checked_add(right)),
+        BinaryOp::Sub => checked_int(left.checked_sub(right)),
+        BinaryOp::Mul => checked_int(left.checked_mul(right)),
         BinaryOp::Div => {
             if right == 0 {
                 return Err("ZeroDivisionError: division by zero".to_string());
@@ -3127,6 +3151,9 @@ fn binary_values(op: BinaryOp, left: &Value, right: &Value) -> Result<Value, Str
             if right == 0 {
                 return Err("ZeroDivisionError: division by zero".to_string());
             }
+            if left == i64::MIN && right == -1 {
+                return Err(overflow_error());
+            }
             let quotient = left / right;
             let rounds_down = left % right != 0 && (left < 0) != (right < 0);
             Ok(Value::Int(quotient - i64::from(rounds_down)))
@@ -3135,19 +3162,16 @@ fn binary_values(op: BinaryOp, left: &Value, right: &Value) -> Result<Value, Str
             if right == 0 {
                 return Err("ZeroDivisionError: division by zero".to_string());
             }
+            if left == i64::MIN && right == -1 {
+                return Ok(Value::Int(0));
+            }
             let mut result = left % right;
             if result != 0 && (result < 0) != (right < 0) {
                 result += right;
             }
             Ok(Value::Int(result))
         }
-        BinaryOp::Pow => {
-            if right >= 0 {
-                Ok(Value::Int(left.wrapping_pow(right as u32)))
-            } else {
-                Ok(Value::Float((left as f64).powf(right as f64)))
-            }
-        }
+        BinaryOp::Pow => int_pow(left, right),
         BinaryOp::Lt => Ok(Value::Bool(left < right)),
         BinaryOp::Gt => Ok(Value::Bool(left > right)),
         BinaryOp::Le => Ok(Value::Bool(left <= right)),
@@ -3503,8 +3527,11 @@ fn math_to_int(value: f64) -> Result<i64, String> {
     if value.is_nan() {
         return Err("ValueError: cannot convert float NaN to integer".to_string());
     }
-    if value.is_infinite() {
-        return Err("OverflowError: cannot convert float infinity to integer".to_string());
+    if value.is_infinite()
+        || value >= 9_223_372_036_854_775_808.0
+        || value < -9_223_372_036_854_775_808.0
+    {
+        return Err("OverflowError: cannot convert float to integer".to_string());
     }
     Ok(value as i64)
 }
@@ -5497,6 +5524,38 @@ mod tests {
         assert_eq!(
             lines("print(9007199254740993 == 9007199254740992.0)\nprint(2 ** 53 + 1 == 2.0 ** 53)\nprint(2 ** 53 + 1 > 2.0 ** 53)\nprint(9007199254740993 < 9007199254740992.0)\nprint(1 == 1.0)\nprint(1 < 1.5)\nprint(2.5 == 2)\nprint(float('inf') > 10 ** 18)\nprint(float('nan') == 1)\nprint(0 == -0.0)\nprint(0 == 0.0)\nprint(0 < -0.0)\nprint(-1 < 0.0)\nprint(-9007199254740993 == -9007199254740992.0)\nprint(-9007199254740993 < -9007199254740992.0)\nprint(True == 1.0)\nprint(False == 0.0)\nprint(1.0 == True)\nprint(True < 1.5)\nprint(True == 2.0)\nprint(False < 0.5)\n"),
             vec!["False", "False", "True", "False", "True", "True", "False", "True", "False", "True", "True", "False", "True", "False", "True", "True", "True", "True", "True", "False", "True"]
+        );
+    }
+
+    #[test]
+    fn test_run_reports_integer_overflow() {
+        for source in [
+            "print(9223372036854775807 + 1)\n",
+            "print(-9223372036854775807 - 2)\n",
+            "print(9223372036854775807 * 2)\n",
+            "print(2 ** 64)\n",
+            "print(abs(-9223372036854775807 - 1))\n",
+            "print(int(1e30))\n",
+        ] {
+            let items = parser::parse(source).unwrap();
+            let mut interpreter = Interpreter::default();
+            let error = interpreter.run(&items).unwrap_err();
+            assert!(error.starts_with("OverflowError"), "{source}: {error}");
+        }
+    }
+
+    #[test]
+    fn test_run_keeps_in_range_integer_arithmetic() {
+        assert_eq!(
+            lines("print(2 ** 62)\nprint(-2 ** 3)\nprint(0 ** 100)\nprint((-1) ** 3)\nprint(7 // -2)\nprint(-9223372036854775807 % -1)\n"),
+            vec![
+                "4611686018427387904",
+                "-8",
+                "0",
+                "-1",
+                "-4",
+                "0"
+            ]
         );
     }
 
