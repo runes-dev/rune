@@ -65,18 +65,22 @@ pub fn cmp_int_float(integer: i64, float: f64) -> Option<Ordering> {
             _ => integer.cmp(&0),
         });
     }
-    let (digits, scale) = exact_decimal(float.abs());
-    let mut limbs = u64_limbs(integer.unsigned_abs());
-    for _ in 0..scale {
-        multiply_small(&mut limbs, 10);
-    }
-    let magnitude = compare_digits(&limbs_to_decimal(&limbs), &digits);
+    let magnitude = cmp_magnitudes(integer.unsigned_abs(), float.abs());
     Some(match (integer < 0, float.is_sign_negative()) {
         (false, false) => magnitude,
         (false, true) => Ordering::Greater,
         (true, false) => Ordering::Less,
         (true, true) => magnitude.reverse(),
     })
+}
+
+fn cmp_magnitudes(integer: u64, float: f64) -> Ordering {
+    let (digits, scale) = exact_decimal(float);
+    let mut limbs = u64_limbs(integer);
+    for _ in 0..scale {
+        multiply_small(&mut limbs, 10);
+    }
+    compare_digits(&limbs_to_decimal(&limbs), &digits)
 }
 
 fn compare_digits(left: &str, right: &str) -> Ordering {
