@@ -1,5 +1,6 @@
 use crate::ast::{BinaryOp, Class, Expr, Function, Item, Stmt};
 use crate::element::{Attribute, AttributeValue, Node, Renderer, TextRenderer};
+use crate::rounding::cmp_int_float;
 use std::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -3054,7 +3055,15 @@ fn values_equal(left: &Value, right: &Value) -> bool {
         (Value::Bool(a), Value::Bool(b)) => a == b,
         (Value::Int(a), Value::Int(b)) => a == b,
         (Value::Float(a), Value::Float(b)) => a == b,
-        (Value::Int(a), Value::Float(b)) | (Value::Float(b), Value::Int(a)) => *a as f64 == *b,
+        (Value::Int(a), Value::Float(b)) | (Value::Float(b), Value::Int(a)) => {
+            cmp_int_float(*a, *b) == Some(std::cmp::Ordering::Equal)
+        }
+        (Value::Bool(a), Value::Float(b)) => {
+            cmp_int_float(i64::from(*a), *b) == Some(std::cmp::Ordering::Equal)
+        }
+        (Value::Float(a), Value::Bool(b)) => {
+            cmp_int_float(i64::from(*b), *a) == Some(std::cmp::Ordering::Equal)
+        }
         (Value::Str(a), Value::Str(b)) => a == b,
         (Value::List(a), Value::List(b)) | (Value::Tuple(a), Value::Tuple(b)) => {
             a.len() == b.len() && a.iter().zip(b).all(|(x, y)| values_equal(x, y))
@@ -3082,8 +3091,10 @@ fn values_equal(left: &Value, right: &Value) -> bool {
 fn values_compare(left: &Value, right: &Value) -> Option<std::cmp::Ordering> {
     match (left, right) {
         (Value::Int(a), Value::Int(b)) => Some(a.cmp(b)),
-        (Value::Int(a), Value::Float(b)) => (*a as f64).partial_cmp(b),
-        (Value::Float(a), Value::Int(b)) => a.partial_cmp(&(*b as f64)),
+        (Value::Int(a), Value::Float(b)) => cmp_int_float(*a, *b),
+        (Value::Float(a), Value::Int(b)) => cmp_int_float(*b, *a).map(|o| o.reverse()),
+        (Value::Bool(a), Value::Float(b)) => cmp_int_float(i64::from(*a), *b),
+        (Value::Float(a), Value::Bool(b)) => cmp_int_float(i64::from(*b), *a).map(|o| o.reverse()),
         (Value::Float(a), Value::Float(b)) => a.partial_cmp(b),
         (Value::Str(a), Value::Str(b)) => Some(a.cmp(b)),
         _ => match (left.int_value(), right.int_value()) {
@@ -5478,6 +5489,14 @@ mod tests {
         assert_eq!(
             lines("print(round(2.675, 2))\nprint(round(2.685, 2))\nprint(round(-2.675, 2))\nprint(round(1.005, 2))\nprint(round(-0.1, 0))\n"),
             vec!["2.67", "2.69", "-2.67", "1.0", "-0.0"]
+        );
+    }
+
+    #[test]
+    fn test_run_compares_large_ints_with_floats_exactly() {
+        assert_eq!(
+            lines("print(9007199254740993 == 9007199254740992.0)\nprint(2 ** 53 + 1 == 2.0 ** 53)\nprint(2 ** 53 + 1 > 2.0 ** 53)\nprint(9007199254740993 < 9007199254740992.0)\nprint(1 == 1.0)\nprint(1 < 1.5)\nprint(2.5 == 2)\nprint(float('inf') > 10 ** 18)\nprint(float('nan') == 1)\nprint(0 == -0.0)\nprint(0 == 0.0)\nprint(0 < -0.0)\nprint(-1 < 0.0)\nprint(-9007199254740993 == -9007199254740992.0)\nprint(-9007199254740993 < -9007199254740992.0)\nprint(True == 1.0)\nprint(False == 0.0)\nprint(1.0 == True)\nprint(True < 1.5)\nprint(True == 2.0)\nprint(False < 0.5)\n"),
+            vec!["False", "False", "True", "False", "True", "True", "False", "True", "False", "True", "True", "False", "True", "False", "True", "True", "True", "True", "True", "False", "True"]
         );
     }
 

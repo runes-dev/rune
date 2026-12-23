@@ -1,4 +1,6 @@
-//! Decimal rounding with CPython semantics.
+//! Decimal rounding and exact numeric comparison with CPython semantics.
+
+use std::cmp::Ordering;
 
 const LIMB_BASE: u64 = 1_000_000_000;
 
@@ -43,6 +45,44 @@ pub fn round_int(value: i64, ndigits: i64) -> i64 {
     }
 }
 
+/// Compares an integer with a float exactly, as CPython does for large ints
+/// where converting the integer to f64 would lose precision.
+pub fn cmp_int_float(integer: i64, float: f64) -> Option<Ordering> {
+    if float.is_nan() {
+        return None;
+    }
+    if float.is_infinite() {
+        return Some(if float > 0.0 {
+            Ordering::Less
+        } else {
+            Ordering::Greater
+        });
+    }
+    if integer == 0 || float == 0.0 {
+        return Some(match (integer.cmp(&0), float.partial_cmp(&0.0)) {
+            (_, Some(Ordering::Equal)) => integer.cmp(&0),
+            (Ordering::Equal, Some(ordering)) => ordering.reverse(),
+            _ => integer.cmp(&0),
+        });
+    }
+    let (digits, scale) = exact_decimal(float.abs());
+    let mut limbs = u64_limbs(integer.unsigned_abs());
+    for _ in 0..scale {
+        multiply_small(&mut limbs, 10);
+    }
+    let magnitude = compare_digits(&limbs_to_decimal(&limbs), &digits);
+    Some(match (integer < 0, float.is_sign_negative()) {
+        (false, false) => magnitude,
+        (false, true) => Ordering::Greater,
+        (true, false) => Ordering::Less,
+        (true, true) => magnitude.reverse(),
+    })
+}
+
+fn compare_digits(left: &str, right: &str) -> Ordering {
+    left.len().cmp(&right.len()).then_with(|| left.cmp(right))
+}
+
 /// The exact decimal digits of a non-negative float and its decimal scale.
 /// Every binary float is `digits / 10^scale` because 1/2^k = 5^k / 10^k.
 fn exact_decimal(value: f64) -> (String, usize) {
@@ -54,12 +94,7 @@ fn exact_decimal(value: f64) -> (String, usize) {
     } else {
         (fraction | (1u64 << 52), biased - 1075)
     };
-    let mut limbs = Vec::new();
-    let mut rest = mantissa;
-    while rest > 0 {
-        limbs.push((rest % LIMB_BASE) as u32);
-        rest /= LIMB_BASE;
-    }
+    let mut limbs = u64_limbs(mantissa);
     if exponent >= 0 {
         for _ in 0..exponent {
             multiply_small(&mut limbs, 2);
@@ -72,6 +107,18 @@ fn exact_decimal(value: f64) -> (String, usize) {
         }
         (limbs_to_decimal(&limbs), scale)
     }
+}
+
+fn u64_limbs(mut value: u64) -> Vec<u32> {
+    if value == 0 {
+        return vec![0];
+    }
+    let mut limbs = Vec::new();
+    while value > 0 {
+        limbs.push((value % LIMB_BASE) as u32);
+        value /= LIMB_BASE;
+    }
+    limbs
 }
 
 fn multiply_small(limbs: &mut Vec<u32>, factor: u32) {
