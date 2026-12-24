@@ -791,6 +791,20 @@ fn print_line(line: &str) {
 
 fn compiled(options: &RunOptions, source: &str) -> Result<ExitCode, String> {
     let runtime_version = crate::runtime::cache_version();
+    #[cfg(target_os = "linux")]
+    {
+        let file = match cache::build_in_memory(
+            source,
+            &cache::user_cache_dir(),
+            options.no_cache,
+            &runtime_version,
+        ) {
+            Ok(file) => file,
+            Err(_) => return run_with_cpython(&options.path, &options.program_arguments),
+        };
+        return crate::memfd::exec_file(file, &options.program_arguments);
+    }
+    #[cfg(not(target_os = "linux"))]
     let build = match cache::build(
         source,
         &cache::user_cache_dir(),
@@ -800,12 +814,6 @@ fn compiled(options: &RunOptions, source: &str) -> Result<ExitCode, String> {
         Ok(build) => build,
         Err(_) => return run_with_cpython(&options.path, &options.program_arguments),
     };
-    #[cfg(target_os = "linux")]
-    {
-        let bytes = std::fs::read(&build.binary)
-            .map_err(|error| format!("cannot read {}: {error}", build.binary.display()))?;
-        return crate::memfd::exec(&bytes, &options.program_arguments);
-    }
     #[cfg(not(target_os = "linux"))]
     let mut command = {
         let mut command = ProcessCommand::new(&build.binary);

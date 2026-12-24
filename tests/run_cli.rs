@@ -940,6 +940,45 @@ fn test_run_executes_native_program_from_memory() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn test_run_caches_only_ir_and_executes_from_memory() {
+    let _guard = execution_lock().lock().unwrap();
+    let directory = project("ir-cache");
+    let cache = directory.join("cache");
+    std::fs::write(directory.join("main.py"), "print(6 * 7)\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rune"))
+        .arg("main.py")
+        .current_dir(&directory)
+        .env("XDG_CACHE_HOME", &cache)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "42");
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(cache.join("rune")).unwrap() {
+        for cached in std::fs::read_dir(entry.unwrap().path()).unwrap() {
+            files.push(cached.unwrap().path());
+        }
+    }
+    assert!(
+        files
+            .iter()
+            .any(|path| path.file_name().unwrap() == "program.ll"),
+        "expected cached IR, found: {files:?}"
+    );
+    assert!(
+        !files
+            .iter()
+            .any(|path| path.file_name().unwrap() == "program"),
+        "expected no executable in the cache, found: {files:?}"
+    );
+}
+
 #[test]
 fn test_run_elements_in_the_interpreter() {
     let _guard = execution_lock().lock().unwrap();

@@ -83,6 +83,76 @@ fn staging_directory(directory: &Path) -> PathBuf {
     directory.join(format!("build-{}-{id}", std::process::id()))
 }
 
+/// Compile `source` into an anonymous memfd, caching only LLVM IR on disk.
+#[cfg(target_os = "linux")]
+pub fn build_in_memory(
+    source: &str,
+    cache_dir: &Path,
+    no_cache: bool,
+    runtime_version: &str,
+) -> Result<std::fs::File, String> {
+    let directory = cache_dir.join(key(source, runtime_version, &compiler_id()));
+    let ir_path = directory.join("program.ll");
+    let ir = if !no_cache && ir_path.is_file() {
+        std::fs::read_to_string(&ir_path)
+            .map_err(|error| format!("cannot read {}: {error}", ir_path.display()))?
+    } else {
+        let items = crate::parser::parse(source)?;
+        let ir = codegen::emit_ir(&items);
+        if !no_cache {
+            std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+            std::fs::write(&ir_path, &ir)
+                .map_err(|error| format!("cannot write {}: {error}", ir_path.display()))?;
+        }
+        ir
+    };
+    let file = crate::memfd::create()?;
+    compile_ir_into(&ir, &crate::memfd::output_path(&file))?;
+    Ok(file)
+}
+
+#[cfg(target_os = "linux")]
+fn compile_ir_into(ir: &str, output: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let mut child = Command::new("clang")
+        .arg("-O2")
+        .arg("-Wno-override-module")
+        .arg("-x")
+        .arg("ir")
+        .arg("-o")
+        .arg(output)
+        .arg("-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("cannot run clang: {error}"))?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or("cannot pass the LLVM IR to clang".to_string())?;
+    let result = stdin
+        .write_all(ir.as_bytes())
+        .and_then(|()| stdin.flush())
+        .and_then(|()| {
+            drop(stdin);
+            child.wait_with_output()
+        })
+        .map_err(|error| format!("cannot compile the LLVM IR: {error}"))?;
+    if !result.status.success() {
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        let detail = stderr
+            .lines()
+            .find(|line| line.contains("error:"))
+            .unwrap_or("clang failed to compile the generated IR")
+            .trim();
+        return Err(format!("native build failed: {detail}"));
+    }
+    Ok(())
+}
+
 fn compile_into(directory: &Path, ir: &str) -> Result<PathBuf, String> {
     let ir_path = directory.join("program.ll");
     let binary = directory.join(program_name());
