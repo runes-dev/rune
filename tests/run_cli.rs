@@ -893,6 +893,41 @@ fn test_run_propagates_cpython_exit_code() {
 }
 
 #[test]
+fn test_default_rune_loads_cpython_ffi_in_process() {
+    let _guard = execution_lock().lock().unwrap();
+    let directory = project("default-ffi");
+    let source = concat!(
+        "import ctypes\n",
+        "import os\n",
+        "import zlib\n",
+        "\n",
+        "def main():\n",
+        "    api = ctypes.CDLL(None)\n",
+        "    print(\"getpid\", api.getpid() == os.getpid())\n",
+        "    print(\"zlib\", zlib.decompress(zlib.compress(b\"ffi\")))\n",
+        "    print(\"in_process\", os.getppid() == ",
+    );
+    let parent = std::process::id();
+    let program = format!("{source}{parent})\n");
+    std::fs::write(directory.join("main.py"), program).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rune"))
+        .arg("main.py")
+        .current_dir(&directory)
+        .env_remove("RUNE_PYTHON")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "getpid True\nzlib b'ffi'\nin_process True\n"
+    );
+}
+
+#[test]
 fn test_run_elements_in_the_interpreter() {
     let _guard = execution_lock().lock().unwrap();
     let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
