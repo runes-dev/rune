@@ -800,9 +800,19 @@ fn compiled(options: &RunOptions, source: &str) -> Result<ExitCode, String> {
         Ok(build) => build,
         Err(_) => return run_with_cpython(&options.path, &options.program_arguments),
     };
-    let mut command = ProcessCommand::new(&build.binary);
-    command.args(&options.program_arguments);
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
+    {
+        let bytes = std::fs::read(&build.binary)
+            .map_err(|error| format!("cannot read {}: {error}", build.binary.display()))?;
+        return crate::memfd::exec(&bytes, &options.program_arguments);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let mut command = {
+        let mut command = ProcessCommand::new(&build.binary);
+        command.args(&options.program_arguments);
+        command
+    };
+    #[cfg(all(unix, not(target_os = "linux")))]
     {
         use std::os::unix::process::CommandExt;
         let error = command.exec();

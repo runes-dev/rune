@@ -13,6 +13,8 @@ pub mod interp;
 pub mod lexer;
 pub mod lock_command;
 pub mod manifest;
+#[cfg(target_os = "linux")]
+pub mod memfd;
 pub mod new_command;
 pub mod package_command;
 pub mod parser;
