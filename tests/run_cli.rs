@@ -922,7 +922,7 @@ fn test_default_rune_loads_cpython_ffi_in_process() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
         "ctypes True\nzlib b'ffi'\nin_process True\n"
     );
 }
