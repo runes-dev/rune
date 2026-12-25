@@ -100,6 +100,28 @@ fn format_float(value: f64) -> String {
 }
 
 /// The length of a range, as Python computes it.
+/// Whether two ranges denote the same sequence, as CPython compares them.
+/// Two ranges with the same length, first element and last element hold the
+/// same elements, because the step follows from the length and the bounds.
+fn ranges_equal(a: (i64, i64, i64), b: (i64, i64, i64)) -> bool {
+    let length = range_length(a.0, a.1, a.2);
+    if length != range_length(b.0, b.1, b.2) {
+        return false;
+    }
+    if length == 0 {
+        return true;
+    }
+    if a.0 != b.0 {
+        return false;
+    }
+    if length == 1 {
+        return true;
+    }
+    let last =
+        |(start, _, step): (i64, i64, i64)| start as i128 + (length as i128 - 1) * step as i128;
+    last(a) == last(b)
+}
+
 fn range_length(start: i64, stop: i64, step: i64) -> usize {
     if step > 0 {
         if stop > start {
@@ -3065,6 +3087,18 @@ fn values_equal(left: &Value, right: &Value) -> bool {
             cmp_int_float(i64::from(*b), *a) == Some(std::cmp::Ordering::Equal)
         }
         (Value::Str(a), Value::Str(b)) => a == b,
+        (
+            Value::Range {
+                start: a_start,
+                stop: a_stop,
+                step: a_step,
+            },
+            Value::Range {
+                start: b_start,
+                stop: b_stop,
+                step: b_step,
+            },
+        ) => ranges_equal((*a_start, *a_stop, *a_step), (*b_start, *b_stop, *b_step)),
         (Value::List(a), Value::List(b)) | (Value::Tuple(a), Value::Tuple(b)) => {
             a.len() == b.len() && a.iter().zip(b).all(|(x, y)| values_equal(x, y))
         }
@@ -5556,6 +5590,14 @@ mod tests {
                 "-4",
                 "0"
             ]
+        );
+    }
+
+    #[test]
+    fn test_run_compares_ranges_as_sequences() {
+        assert_eq!(
+            lines("print(range(3) == range(3))\nprint(range(0, 3, 2) == range(0, 4, 2))\nprint(range(0) == range(2, 1, 3))\nprint(range(3) == range(4))\nprint(range(0, 2, 2) == range(0, 1, 1))\nprint(range(3) != range(3))\n"),
+            vec!["True", "True", "True", "False", "True", "False"]
         );
     }
 
