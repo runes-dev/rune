@@ -1090,6 +1090,75 @@ fn parity_large_loop_rendering() {
     assert!(native.stdout.len() > 65536);
 }
 
+fn run_emitted_ir(source: &Path) -> Option<String> {
+    let ir = rune_bin().arg("--emit-ir").arg(source).output().ok()?;
+    if !ir.status.success() {
+        return None;
+    }
+    let dir = std::env::temp_dir().join(format!(
+        "rune-ir-run-{}-{}",
+        source.file_stem().unwrap_or_default().to_string_lossy(),
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).ok()?;
+    let ir_path = dir.join("program.ll");
+    let binary = dir.join("program");
+    std::fs::write(&ir_path, &ir.stdout).ok()?;
+    let clang = Command::new("clang")
+        .arg("-O2")
+        .arg("-Wno-override-module")
+        .arg("-o")
+        .arg(&binary)
+        .arg(&ir_path)
+        .output()
+        .ok()?;
+    if !clang.status.success() {
+        return None;
+    }
+    let output = Command::new(&binary).output().ok()?;
+    let _ = std::fs::remove_dir_all(&dir);
+    if !output.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn assert_native_output_matches_cpython(name: &str, content: &str) {
+    let source = write_local_workload(name, content);
+    let cpython = run_cpython(&source);
+    assert_eq!(cpython.status, 0);
+    let expected = String::from_utf8_lossy(&cpython.stdout).into_owned();
+    let native = run_emitted_ir(&source);
+    assert_eq!(native.as_deref(), Some(expected.as_str()));
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn test_native_while_accumulator_matches_cpython() {
+    assert_native_output_matches_cpython(
+        "while-accumulator",
+        "total = 0\ni = 0\nwhile i < 10:\n    total = total + i\n    i = i + 1\nprint(total)\n",
+    );
+}
+
+#[test]
+fn test_native_for_accumulator_matches_cpython() {
+    assert_native_output_matches_cpython(
+        "for-accumulator",
+        "total = 0\nfor item in [1, 2, 3]:\n    total = total + item\nprint(total)\n",
+    );
+}
+
+#[test]
+fn test_native_conditional_assignment_matches_cpython() {
+    assert_native_output_matches_cpython(
+        "conditional-assignment",
+        "flag = False\nif 2 > 1:\n    flag = True\n    total = 7\nelse:\n    total = 9\nprint(flag)\nprint(total)\n",
+    );
+}
+
 #[test]
 fn parity_integer_overflow() {
     let dir = std::env::temp_dir().join(format!("rune-parity-overflow-{}", std::process::id()));
