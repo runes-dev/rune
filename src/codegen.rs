@@ -66,8 +66,20 @@ struct Generator {
     pointer_returns: HashMap<String, PointerReturn>,
     classes: HashMap<String, ClassInfo>,
     methods: HashMap<(String, String), String>,
+    /// Stack slots for mutable integer and boolean locals, keyed by source name.
+    slots: HashMap<String, IntSlot>,
+    /// Entry-block allocas collected while emitting a function.
+    allocas: Vec<String>,
+    /// Nesting depth of branches and loops, where SSA values cannot be reused.
+    branch_depth: usize,
     /// Whether the current function emitted an overflow branch.
     overflow_used: bool,
+}
+
+#[derive(Clone)]
+struct IntSlot {
+    ptr: String,
+    is_bool: bool,
 }
 
 #[derive(Clone, Default)]
@@ -216,31 +228,34 @@ impl Generator {
             "store i64 0, ptr %retval".to_string(),
         ];
         let mut env = Env::new();
+        self.slots.clear();
+        self.allocas.clear();
         for parameter in &function.parameters {
             let value = format!("%{}", sanitize(parameter));
             let instance = function
                 .instance_parameters
                 .iter()
                 .find(|(name, class)| name == parameter && self.classes.contains_key(class));
-            let value = if function.string_parameters.contains(parameter) {
-                CgValue::StrPtr(value)
+            if function.string_parameters.contains(parameter) {
+                env.insert(parameter.clone(), CgValue::StrPtr(value));
             } else if function.list_parameters.contains(parameter) {
-                CgValue::ListPtr(value)
+                env.insert(parameter.clone(), CgValue::ListPtr(value));
             } else if let Some((_, class)) = instance {
-                CgValue::Instance {
-                    class: class.clone(),
-                    pointer: value,
-                }
+                env.insert(
+                    parameter.clone(),
+                    CgValue::Instance {
+                        class: class.clone(),
+                        pointer: value,
+                    },
+                );
             } else {
-                CgValue::Int(value)
-            };
-            env.insert(parameter.clone(), value);
+                self.store_int(parameter, &mut lines, &value, false);
+            }
         }
         let exit = self.block("exit");
         self.overflow_used = false;
         let terminated = self.statements(&mut lines, &function.body, &mut env, &exit);
-        self.close_function(&mut lines, terminated, &exit);
-        lines
+        self.finish_function(lines, terminated, &exit)
     }
 
     fn main(&mut self, body: &[Stmt]) -> Vec<String> {
@@ -251,9 +266,47 @@ impl Generator {
             "store i64 0, ptr %retval".to_string(),
         ];
         let exit = self.block("exit");
+        self.slots.clear();
+        self.allocas.clear();
         self.overflow_used = false;
         let terminated = self.statements(&mut lines, body, &mut Env::new(), &exit);
-        self.close_function(&mut lines, terminated, &exit);
+        self.finish_function(lines, terminated, &exit)
+    }
+
+    /// Returns the entry-block stack slot of an integer or boolean local.
+    fn int_slot(&mut self, name: &str, is_bool: bool) -> String {
+        if let Some(slot) = self.slots.get(name) {
+            if slot.is_bool != is_bool {
+                panic!("variable changes between int and bool in codegen");
+            }
+            return slot.ptr.clone();
+        }
+        let ptr = self.temp("var");
+        self.allocas.push(format!("%{ptr} = alloca i64"));
+        self.slots.insert(
+            name.to_string(),
+            IntSlot {
+                ptr: ptr.clone(),
+                is_bool,
+            },
+        );
+        ptr
+    }
+
+    fn store_int(&mut self, name: &str, lines: &mut Vec<String>, value: &str, is_bool: bool) {
+        let ptr = self.int_slot(name, is_bool);
+        lines.push(format!("store i64 {value}, ptr %{ptr}"));
+    }
+
+    fn finish_function(
+        &mut self,
+        mut lines: Vec<String>,
+        terminated: bool,
+        exit: &str,
+    ) -> Vec<String> {
+        let allocas = std::mem::take(&mut self.allocas);
+        lines.splice(2..2, allocas);
+        self.close_function(&mut lines, terminated, exit);
         lines
     }
 
@@ -305,7 +358,17 @@ impl Generator {
                 }
                 Stmt::Assign { name, value } => {
                     let value = self.expression(lines, value, env);
-                    env.insert(name.clone(), value);
+                    if matches!(value, CgValue::Int(_) | CgValue::Bool(_)) {
+                        let is_bool = matches!(value, CgValue::Bool(_));
+                        self.store_int(name, lines, &value.as_int(), is_bool);
+                        env.remove(name);
+                    } else {
+                        if self.branch_depth > 0 {
+                            panic!("non-integer assignment in a branch is not compiled");
+                        }
+                        self.slots.remove(name);
+                        env.insert(name.clone(), value);
+                    }
                 }
                 Stmt::SetAttribute { .. } => panic!("attributes are not compiled"),
                 Stmt::Pass => {}
@@ -338,8 +401,10 @@ impl Generator {
                     lines.push(format!(
                         "br i1 %{test}, label %{then_label}, label %{else_label}"
                     ));
+                    self.branch_depth += 1;
                     self.branch(lines, then_body, env, &then_label, &merge_label, exit);
                     self.branch(lines, else_body, env, &else_label, &merge_label, exit);
+                    self.branch_depth -= 1;
                     lines.push(format!("{merge_label}:"));
                 }
                 Stmt::For {
@@ -419,9 +484,12 @@ impl Generator {
         let elem_val = self.temp("elem_val");
         lines.push(format!("%{elem_val} = load i64, ptr %{elem_ptr}"));
 
-        env.insert(target.to_string(), CgValue::Int(format!("%{elem_val}")));
+        self.store_int(target, lines, &format!("%{elem_val}"), false);
+        env.remove(target);
 
+        self.branch_depth += 1;
         let terminated = self.statements(lines, body, env, exit);
+        self.branch_depth -= 1;
         if !terminated {
             let next_idx = self.temp("next_idx");
             lines.push(format!("%{next_idx} = add i64 %{current_idx}, 1"));
@@ -455,7 +523,9 @@ impl Generator {
         ));
 
         lines.push(format!("{body_label}:"));
+        self.branch_depth += 1;
         let terminated = self.statements(lines, body, env, exit);
+        self.branch_depth -= 1;
         if !terminated {
             lines.push(format!("br label %{check_label}"));
         }
@@ -484,12 +554,23 @@ impl Generator {
             Expr::Float(_) => panic!("floats are not compiled"),
             Expr::Neg(_) => panic!("unary negation is not compiled"),
             Expr::String(value) => CgValue::Str(self.string_global(value)),
-            Expr::Name(name) => match env.get(name).cloned() {
-                Some(value) => value,
-                None => match name.as_str() {
-                    "True" => CgValue::Bool("1".to_string()),
-                    "False" => CgValue::Bool("0".to_string()),
-                    _ => panic!("unknown name in codegen: {name}"),
+            Expr::Name(name) => match self.slots.get(name).cloned() {
+                Some(slot) => {
+                    let value = self.temp("load");
+                    lines.push(format!("%{value} = load i64, ptr %{}", slot.ptr));
+                    if slot.is_bool {
+                        CgValue::Bool(format!("%{value}"))
+                    } else {
+                        CgValue::Int(format!("%{value}"))
+                    }
+                }
+                None => match env.get(name).cloned() {
+                    Some(value) => value,
+                    None => match name.as_str() {
+                        "True" => CgValue::Bool("1".to_string()),
+                        "False" => CgValue::Bool("0".to_string()),
+                        _ => panic!("unknown name in codegen: {name}"),
+                    },
                 },
             },
             Expr::List(items) => self.list(lines, items, env),
@@ -928,9 +1009,9 @@ impl Generator {
         let when_false = self.string_pointer(lines, "False");
         let chosen = self.temp("booltext");
         lines.push(format!(
-            "%{chosen} = select i1 %{test}, ptr {when_true}, ptr {when_false}"
+            "%{chosen} = select i1 %{test}, ptr %{when_true}, ptr %{when_false}"
         ));
-        chosen
+        format!("%{chosen}")
     }
 
     /// The pointer to a literal string global.
@@ -1418,6 +1499,9 @@ impl Generator {
             lines.push(format!("%{result} = load i64, ptr %{total}"));
             return CgValue::Int(format!("%{result}"));
         }
+        if !self.classes.contains_key(name) && !self.signatures.contains_key(name) {
+            panic!("call to an unknown function is not compiled");
+        }
         let values = self.ordered_arguments(name, evaluated);
         let arguments = self.call_arguments(lines, name, values);
         if self.classes.contains_key(name) {
@@ -1816,5 +1900,24 @@ mod tests {
     fn test_emit_ir_omits_the_overflow_block_without_arithmetic() {
         let ir = emit_ir(&parser::parse("def f(n):\n    return n < 1\n").unwrap());
         assert!(!ir.contains("overflow:"), "{ir}");
+    }
+
+    #[test]
+    fn test_emit_ir_allocates_mutable_locals_in_the_entry_block() {
+        let source =
+            "total = 0\ni = 0\nwhile i < 3:\n    total = total + i\n    i = i + 1\nprint(total)\n";
+        let ir = emit_ir(&parser::parse(source).unwrap());
+        let entry = ir.find("entry:").unwrap_or_default();
+        let first_branch = ir.find("br label %while_check").unwrap_or_default();
+        let header = &ir[entry..first_branch];
+        assert!(header.contains("alloca i64"), "{ir}");
+        assert!(ir.contains("load i64, ptr %var"), "{ir}");
+        assert!(ir.contains("store i64 %"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_unknown_function_calls() {
+        let items = parser::parse("len([1, 2])\n").unwrap();
+        assert_eq!(try_emit_ir(&items), None);
     }
 }

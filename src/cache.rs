@@ -241,12 +241,23 @@ mod tests {
     }
 
     #[test]
-    fn test_build_reports_a_native_build_error() {
-        let dir = temporary_dir("native-error");
+    fn test_build_declines_unknown_function_calls() {
+        let dir = temporary_dir("unknown-call");
         let Err(error) = build("pint(1)\n", &dir, false, "3.12.7") else {
+            panic!("expected a decline");
+        };
+        assert!(error.contains("runs in the interpreter"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_compile_into_reports_clang_errors() {
+        let dir = temporary_dir("clang-error");
+        std::fs::create_dir_all(&dir).unwrap();
+        let Err(error) = compile_into(&dir, "not valid llvm ir\n") else {
             panic!("expected a native build error");
         };
-        assert!(error.starts_with("native build failed"));
+        assert!(error.starts_with("native build failed"), "{error}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
