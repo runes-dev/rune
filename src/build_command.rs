@@ -34,8 +34,12 @@ pub fn run(source: &Path) -> Result<(), String> {
         Ok(build) => {
             std::fs::copy(&build.binary, &output)
                 .map_err(|error| format!("rune build: {error}"))?;
+            eprintln!("rune: native binary: no CPython extension support yet (issue #155)");
         }
-        Err(_) => build_cpython_launcher(source, &output)?,
+        Err(_) => {
+            build_cpython_launcher(source, &output)?;
+            eprintln!("rune: CPython launcher: CPython C API and ctypes available");
+        }
     }
     println!("{}", output.display());
     Ok(())

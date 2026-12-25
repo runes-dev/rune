@@ -496,6 +496,9 @@ impl Checker<'_> {
         else {
             return true;
         };
+        if !returns_a_value(&method) {
+            return true;
+        }
         if args.iter().any(|argument| self.expression(&argument.value)) {
             return true;
         }
@@ -717,6 +720,11 @@ impl Checker<'_> {
             return args.iter().any(|argument| self.expression(&argument.value));
         }
         let function = self.functions.get(name).cloned();
+        if let Some(function) = &function {
+            if !returns_a_value(function) {
+                return true;
+            }
+        }
         args.iter().enumerate().any(|(index, argument)| {
             if self.expression(&argument.value) {
                 return true;
@@ -942,6 +950,14 @@ impl Checker<'_> {
 }
 
 /// Whether a function returns a heap list.
+/// Whether every path through a function ends in a return. The native path
+/// has no None value, so a call to a function that can fall through must run
+/// in the interpreter, which returns None. Requiring the last statement to be
+/// a return is conservative: an if/else that both return is declined too.
+fn returns_a_value(function: &Function) -> bool {
+    matches!(function.body.last(), Some(Stmt::Return(_)))
+}
+
 fn returns_list(function: &Function) -> bool {
     fn scan(body: &[Stmt], found: &mut bool) {
         for statement in body {
@@ -1074,7 +1090,7 @@ mod tests {
             string_parameters: Vec::new(),
             list_parameters: Vec::new(),
             instance_parameters: Vec::new(),
-            body: vec![statement],
+            body: vec![statement, Stmt::Return(int(0))],
         };
         assert!(!needs_interpreter(&[Item::Function(function)]));
     }
@@ -1084,6 +1100,15 @@ mod tests {
         assert!(needs_interpreter(&[Item::Stmt(Stmt::Return(Expr::Float(
             2.5
         )))]));
+    }
+
+    #[test]
+    fn test_needs_interpreter_detects_a_call_to_a_falling_through_function() {
+        let source = "def f():\n    pass\n\n\nprint(f())\n";
+        let items = crate::parser::parse(source).unwrap();
+        assert!(needs_interpreter(&items));
+        let fib = crate::parser::parse(include_str!("../examples/fib.py")).unwrap();
+        assert!(!needs_interpreter(&fib));
     }
 
     #[test]
