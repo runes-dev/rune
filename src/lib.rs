@@ -8,6 +8,7 @@ pub mod cli;
 pub mod codegen;
 pub mod element;
 pub mod format_command;
+pub mod hardware;
 pub mod init_command;
 pub mod interp;
 pub mod lexer;

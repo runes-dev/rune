@@ -55,7 +55,9 @@ pub fn build(
     no_cache: bool,
     runtime_version: &str,
 ) -> Result<Build, String> {
-    let directory = cache_dir.join(key(source, runtime_version, &compiler_id()));
+    let flags = crate::hardware::Profile::detect().clang_flags();
+    let directory = cache_dir.join(key(source, runtime_version, &compiler_id(), &flags));
+
     let binary = directory.join(program_name());
     if !no_cache && binary.is_file() {
         return Ok(Build {
@@ -71,7 +73,7 @@ pub fn build(
         .ok_or_else(|| "rune: this source runs in the interpreter".to_string())?;
     let staging = staging_directory(&directory);
     std::fs::create_dir_all(&staging).map_err(|error| error.to_string())?;
-    let result = compile_into(&staging, &ir).and_then(|staged| publish(&staged, &binary));
+    let result = compile_into(&staging, &ir, &flags).and_then(|staged| publish(&staged, &binary));
     let _ = std::fs::remove_dir_all(&staging);
     result.map(|()| Build {
         binary,
@@ -84,12 +86,12 @@ fn staging_directory(directory: &Path) -> PathBuf {
     directory.join(format!("build-{}-{id}", std::process::id()))
 }
 
-fn compile_into(directory: &Path, ir: &str) -> Result<PathBuf, String> {
+fn compile_into(directory: &Path, ir: &str, flags: &[String]) -> Result<PathBuf, String> {
     let ir_path = directory.join("program.ll");
     let binary = directory.join(program_name());
     std::fs::write(&ir_path, ir).map_err(|error| error.to_string())?;
     let output = Command::new("clang")
-        .arg("-O2")
+        .args(flags)
         .arg("-Wno-override-module")
         .arg("-o")
         .arg(&binary)
@@ -141,11 +143,12 @@ fn compiler_id() -> String {
     }
 }
 
-fn key(source: &str, runtime_version: &str, compiler: &str) -> String {
+fn key(source: &str, runtime_version: &str, compiler: &str, flags: &[String]) -> String {
     let mut hasher = DefaultHasher::new();
     VERSION.hash(&mut hasher);
     runtime_version.hash(&mut hasher);
     compiler.hash(&mut hasher);
+    flags.join(" ").hash(&mut hasher);
     source.hash(&mut hasher);
     format!("{:016x}", hasher.finish())
 }
@@ -163,8 +166,8 @@ mod tests {
     #[test]
     fn test_key_changes_with_the_compiler_build() {
         assert_ne!(
-            key("print(1)\n", "3.12.7", "compiler-a"),
-            key("print(1)\n", "3.12.7", "compiler-b")
+            key("print(1)\n", "3.12.7", "compiler-a", &["-O2".to_string()]),
+            key("print(1)\n", "3.12.7", "compiler-b", &["-O2".to_string()])
         );
     }
 
@@ -210,24 +213,24 @@ mod tests {
     #[test]
     fn test_key_is_stable_for_the_same_source() {
         assert_eq!(
-            key("print(1)\n", "3.12.7", "compiler-a"),
-            key("print(1)\n", "3.12.7", "compiler-a")
+            key("print(1)\n", "3.12.7", "compiler-a", &["-O2".to_string()]),
+            key("print(1)\n", "3.12.7", "compiler-a", &["-O2".to_string()])
         );
     }
 
     #[test]
     fn test_key_changes_with_the_source() {
         assert_ne!(
-            key("print(1)\n", "3.12.7", "compiler-a"),
-            key("print(2)\n", "3.12.7", "compiler-a")
+            key("print(1)\n", "3.12.7", "compiler-a", &["-O2".to_string()]),
+            key("print(2)\n", "3.12.7", "compiler-a", &["-O2".to_string()])
         );
     }
 
     #[test]
     fn test_key_changes_with_the_runtime_version() {
         assert_ne!(
-            key("print(1)\n", "3.12.7", "compiler-a"),
-            key("print(1)\n", "3.13.0", "compiler-a")
+            key("print(1)\n", "3.12.7", "compiler-a", &["-O2".to_string()]),
+            key("print(1)\n", "3.13.0", "compiler-a", &["-O2".to_string()])
         );
     }
 
@@ -292,5 +295,18 @@ mod tests {
         let dir = temporary_dir("invalid");
         assert!(build("def f(\n", &dir, false, "3.12.7").is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_key_changes_with_the_hardware_tuning() {
+        assert_ne!(
+            key("print(1)\n", "3.12.7", "compiler-a", &["-O2".to_string()]),
+            key(
+                "print(1)\n",
+                "3.12.7",
+                "compiler-a",
+                &["-O3".to_string(), "-march=native".to_string()]
+            )
+        );
     }
 }
