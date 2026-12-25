@@ -894,6 +894,8 @@ fn test_run_propagates_cpython_exit_code() {
 
 #[cfg(feature = "python-bridge")]
 #[test]
+#[cfg(feature = "python-bridge")]
+#[test]
 fn test_default_rune_loads_cpython_ffi_in_process() {
     let _guard = execution_lock().lock().unwrap();
     let directory = project("default-ffi");
@@ -925,6 +927,34 @@ fn test_default_rune_loads_cpython_ffi_in_process() {
         String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
         "ctypes True\nzlib b'ffi'\nin_process True\n"
     );
+}
+
+#[cfg(feature = "python-bridge")]
+#[test]
+fn test_run_bridge_honors_pythonpath() {
+    let _guard = execution_lock().lock().unwrap();
+    let directory = project("bridge-pythonpath");
+    let extra = directory.join("extra");
+    std::fs::create_dir_all(&extra).unwrap();
+    std::fs::write(extra.join("rune_pythonpath_probe.py"), "VALUE = 42\n").unwrap();
+    std::fs::write(
+        directory.join("main.py"),
+        "import rune_pythonpath_probe\nprint(rune_pythonpath_probe.VALUE)\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rune"))
+        .arg("--cpython")
+        .arg("main.py")
+        .current_dir(&directory)
+        .env("PYTHONPATH", &extra)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "42");
 }
 
 #[test]
