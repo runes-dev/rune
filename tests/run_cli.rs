@@ -927,6 +927,93 @@ fn test_default_rune_loads_cpython_ffi_in_process() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn test_run_executes_native_program_from_memory() {
+    use std::thread;
+    use std::time::Duration;
+
+    let _guard = execution_lock().lock().unwrap();
+    let directory = project("in-memory-exec");
+    std::fs::write(
+        directory.join("main.py"),
+        concat!(
+            "def fib(n: int) -> int:\n",
+            "    if n < 2:\n",
+            "        return n\n",
+            "    return fib(n - 1) + fib(n - 2)\n",
+            "\n",
+            "print(fib(40))\n",
+        ),
+    )
+    .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rune"))
+        .arg("main.py")
+        .current_dir(&directory)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let mut observed = Vec::new();
+    while child.try_wait().unwrap().is_none() {
+        if let Ok(target) = std::fs::read_link(format!("/proc/{pid}/exe")) {
+            observed.push(target.to_string_lossy().into_owned());
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "102334155");
+    observed.dedup();
+    assert!(
+        observed.iter().any(|path| path.starts_with("/memfd:")),
+        "expected /proc/{pid}/exe to name a memfd, observed: {observed:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_run_caches_only_ir_and_executes_from_memory() {
+    let _guard = execution_lock().lock().unwrap();
+    let directory = project("ir-cache");
+    let cache = directory.join("cache");
+    std::fs::write(directory.join("main.py"), "print(6 * 7)\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rune"))
+        .arg("main.py")
+        .current_dir(&directory)
+        .env("XDG_CACHE_HOME", &cache)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "42");
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(cache.join("rune")).unwrap() {
+        for cached in std::fs::read_dir(entry.unwrap().path()).unwrap() {
+            files.push(cached.unwrap().path());
+        }
+    }
+    assert!(
+        files
+            .iter()
+            .any(|path| path.file_name().unwrap() == "program.ll"),
+        "expected cached IR, found: {files:?}"
+    );
+    assert!(
+        !files
+            .iter()
+            .any(|path| path.file_name().unwrap() == "program"),
+        "expected no executable in the cache, found: {files:?}"
+    );
+}
+
 #[test]
 fn test_run_elements_in_the_interpreter() {
     let _guard = execution_lock().lock().unwrap();
