@@ -153,6 +153,19 @@ fn test_build_reports_missing_ffi_for_the_native_binary() {
 }
 
 #[test]
+fn test_build_reports_detected_hardware_profile() {
+    let directory = project("hardware-report");
+    std::fs::write(directory.join("main.py"), "print(42)\n").unwrap();
+    let output = run(&directory, &["build", "main.py"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(
+        stderr(&output).contains("hardware: cpus="),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
 fn test_build_cpython_launcher_runs_def_main_once() {
     let directory = project("launcher-def-main");
     std::fs::write(
