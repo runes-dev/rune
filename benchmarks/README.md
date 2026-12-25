@@ -86,6 +86,32 @@ On this machine, a cache hit for `fib(35)` completes in 0.06 s wall time and CPy
 
 [Yidika](https://github.com/yidika-lab/yidika) publishes `fib(35)` at 0.034 s with LLVM ahead of time compilation on a Ryzen 5 4500U, against 0.036 s for `rustc -O`. Those figures come from the Yidika project and are quoted as attribution, not reproduced here. rune reports its own numbers with its own command and workload.
 
+## Re-run after hardware profiling and stack-slot codegen (2026-12-25)
+
+Machine: AMD Ryzen 5 4500U with Radeon Graphics, 6 logical CPUs, 6784 MB RAM, Linux x86_64, clang 21.1.8, CPython 3.14.10. Every timed command was pinned with `taskset -c 0`; `/usr/bin/time` has 10 ms resolution.
+
+Commands:
+
+```bash
+python3 scripts/verify.py
+python3 scripts/compat.py
+python3 scripts/compat.py --fallback
+./benchmarks/run.sh
+./target/debug/rune --emit-ir examples/fib.py > fib.ll
+clang -O2 -Wno-override-module -o fib-o2 fib.ll
+clang -O3 -march=native -Wno-override-module -o fib-native fib.ll
+```
+
+| Workload | Before (-O2, median of 3) | Hardware-selected (-O3 -march=native, median of 3) | CPython 3.14.10 | Parity |
+| --- | --- | --- | --- | --- |
+| fib(35) | 0.05 s | 0.05 s | 1.32 s | ok |
+| fib.py fallback | 22.83 s | n/a | 1.41 s | ok |
+| plain.py | 0.00 s | n/a | 0.01 s | ok |
+| http-loopback.py | 0.08 s | n/a | 0.05 s | ok |
+| stream-scan.py | 0.74 s | n/a | 0.63 s | ok |
+
+Detected profile from `rune build examples/fib.py`: `hardware: cpus=6 ram_mb=6784 simd=avx2 flags=-O3 -march=native`. The fib(35) difference between `-O2` and the hardware-selected flags is below timer resolution, so no speed improvement is claimed. Compatibility gate: 13/13 selected CPython `Lib/test` modules match on both default and `--fallback` after the bridge PYTHONPATH fix.
+
 ## What is not measured yet
 
 - function level incremental rebuild, tracked in issue #17
