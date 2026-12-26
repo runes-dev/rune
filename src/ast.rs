@@ -749,6 +749,13 @@ impl Checker<'_> {
             }
             Expr::Named { target: _, value } => self.expression(value),
             Expr::Lambda { .. } => false,
+            Expr::GenExpr { element, clauses } => {
+                self.expression(element)
+                    || clauses.iter().any(|c| {
+                        self.expression(&c.iterable)
+                            || c.condition.iter().any(|cond| self.expression(cond))
+                    })
+            }
             // The native codegen does not lower these yet.
             Expr::Slice { start, stop, step } => {
                 step.is_some()

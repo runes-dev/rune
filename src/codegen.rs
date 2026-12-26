@@ -764,11 +764,25 @@ impl Generator {
                     pointer: lambda_name.clone(),
                 }
             }
-            Expr::Slice { .. }
-            | Expr::Named { .. }
-            | Expr::Set(_)
-            | Expr::GenExpr { .. }
-            | Expr::Lambda { .. } => panic!("this expression is not compiled"),
+            Expr::GenExpr { element, clauses } => {
+                if clauses.len() != 1 {
+                    panic!("gen expr with multiple clauses is not compiled");
+                }
+                let clause = &clauses[0];
+                // Generator expression is materialized eagerly into a list.
+                self.list_comp(
+                    lines,
+                    element,
+                    &clause.target,
+                    &clause.iterable,
+                    &clause.condition,
+                    false,
+                    env,
+                )
+            }
+            Expr::Slice { .. } | Expr::Named { .. } | Expr::Set(_) => {
+                panic!("this expression is not compiled")
+            }
         }
     }
 
@@ -3329,5 +3343,14 @@ mod tests {
         let source = "x = int(3.5)\n";
         let items = parser::parse(source).unwrap();
         assert_eq!(try_emit_ir(&items), None);
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_gen_expr() {
+        // Generator expression is materialized eagerly into a list for the MVP.
+        let source = "items = [1, 2, 3]\ng = (x * 2 for x in items)\nprint(g[0])\nprint(g[2])\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("gen expr should be native-compilable");
+        assert!(ir.contains("define i64 @main"), "{ir}");
     }
 }
