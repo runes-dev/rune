@@ -1170,6 +1170,17 @@ fn native_compiles_list_subscript_and_assignment() {
 }
 
 #[test]
+fn native_compiles_set_attribute() {
+    let source = write_local_workload(
+        "set-attribute",
+        "class Counter:\n    def __init__(self, start):\n        self.start = start\n\nc = Counter(5)\nc.start = 9\nprint(c.start)\nc.start = c.start + 1\nprint(c.start)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_assign_targets_and_aug_assign_target() {
     let source = write_local_workload(
         "assign-targets",

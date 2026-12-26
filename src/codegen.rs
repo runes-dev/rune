@@ -372,7 +372,14 @@ impl Generator {
                     let result = self.arith(lines, *op, &left, &right, &temp);
                     self.set_slot(lines, object, index, result, env);
                 }
-                Stmt::SetAttribute { .. } => panic!("attributes are not compiled"),
+                Stmt::SetAttribute {
+                    object,
+                    name,
+                    value,
+                } => {
+                    let value = self.expression(lines, value, env);
+                    self.set_attribute(lines, object, name, value, env);
+                }
                 Stmt::Pass => {}
                 Stmt::Break => {
                     let target = self.loop_stack.last().map(|(_, b)| b.clone());
@@ -1343,6 +1350,39 @@ impl Generator {
         }
     }
 
+    /// Stores an integer value into an instance field. String and instance
+    /// fields decline to the interpreter through `try_emit_ir`.
+    fn set_attribute(
+        &mut self,
+        lines: &mut Vec<String>,
+        object: &str,
+        name: &str,
+        value: CgValue,
+        env: &Env,
+    ) {
+        let CgValue::Instance { class, pointer } = env
+            .get(object)
+            .cloned()
+            .unwrap_or_else(|| panic!("unknown instance in codegen: {object}"))
+        else {
+            panic!("attribute assignment needs an instance");
+        };
+        let info = self.classes.get(&class).cloned().unwrap_or_default();
+        let Some(index) = info.fields.iter().position(|field| field.name == name) else {
+            panic!("unknown field: {name}");
+        };
+        if info.fields[index].is_string || info.fields[index].instance.is_some() {
+            panic!("only integer fields are compiled");
+        }
+        let value = value.as_int();
+        let slot = self.temp("field");
+        lines.push(format!(
+            "%{slot} = getelementptr inbounds i8, ptr {pointer}, i64 {}",
+            index * 8
+        ));
+        lines.push(format!("store i64 {value}, ptr %{slot}"));
+    }
+
     /// Emits an overflow-checked i64 operation and returns its value. The
     /// overflow branch jumps to the function's shared `overflow` block.
     fn checked_int(
@@ -2210,6 +2250,21 @@ mod tests {
     #[test]
     fn test_try_emit_ir_declines_tuple_unpacking() {
         let items = parser::parse("a, b = [1, 2]\n").unwrap();
+        assert_eq!(try_emit_ir(&items), None);
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_set_attribute() {
+        let source = "class Counter:\n    def __init__(self, start):\n        self.start = start\n\nc = Counter(5)\nc.start = 9\nprint(c.start)\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("set attribute should be native-compilable");
+        assert!(ir.contains("define ptr @rune_Counter"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_set_attribute_on_string_field() {
+        let source = "class Box:\n    def __init__(self, label):\n        self.label = label\n\nb = Box(\"x\")\nb.label = \"y\"\n";
+        let items = parser::parse(source).unwrap();
         assert_eq!(try_emit_ir(&items), None);
     }
 }
