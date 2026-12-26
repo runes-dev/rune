@@ -711,6 +711,7 @@ impl Checker<'_> {
             Expr::Attribute { value, .. } => self.instance_class(value).is_none(),
             Expr::MethodCall { object, name, args } => self.method_call(object, name, args),
             Expr::List(items) => items.iter().any(|item| self.expression(item)),
+            Expr::Tuple(items) => items.iter().any(|item| self.expression(item)),
             // Division, floor division, modulo and power follow Python
             // semantics the native codegen does not reproduce yet.
             Expr::Binary { op, left, right } => {

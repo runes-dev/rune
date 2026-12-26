@@ -632,6 +632,7 @@ impl Generator {
             Expr::Or { left, right } => self.short_circuit(lines, false, left, right, env),
             Expr::Not(value) => self.not_expr(lines, value, env),
             Expr::Subscript { value, index } => self.subscript(lines, value, index, env),
+            Expr::Tuple(items) => self.list(lines, items, env),
             Expr::Named { target, value } => {
                 let value = self.expression(lines, value, env);
                 env.insert(target.clone(), value.clone());
@@ -2508,5 +2509,13 @@ mod tests {
         let source = "items = [1, 2, 3]\nprint(items[1:4:2])\n";
         let items = parser::parse(source).unwrap();
         assert_eq!(try_emit_ir(&items), None);
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_tuple() {
+        let source = "t = (1, 2, 3)\nprint(t[0])\nprint(t[-1])\nprint(t[1])\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("tuple should be native-compilable");
+        assert!(ir.contains("define i64 @main"), "{ir}");
     }
 }
