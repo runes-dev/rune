@@ -1146,3 +1146,14 @@ fn native_compiles_and_or_not() {
     assert_parity(&source);
     remove_workload(&source);
 }
+
+#[test]
+fn native_compiles_unary_negation() {
+    let source = write_local_workload(
+        "unary-negation",
+        "print(-5)\nprint(-(2 + 3))\nx = 7\nprint(-x)\nprint(-(-4))\nprint(-True)\nprint(-False)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}

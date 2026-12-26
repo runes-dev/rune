@@ -720,9 +720,10 @@ impl Checker<'_> {
                     || self.expression(then_value)
                     || self.expression(else_value)
             }
-            // Float literals and unary minus are routed to the interpreter:
-            // the native codegen only lowers integers and subtraction.
-            Expr::Float(_) | Expr::Neg(_) => true,
+            // Float literals are routed to the interpreter: the native
+            // codegen only lowers integer arithmetic.
+            Expr::Float(_) => true,
+            Expr::Neg(value) => self.expression(value),
             Expr::Int(_) | Expr::String(_) | Expr::Name(_) => false,
         }
     }

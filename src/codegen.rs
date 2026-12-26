@@ -545,7 +545,7 @@ impl Generator {
         match expr {
             Expr::Int(value) => CgValue::Int(value.to_string()),
             Expr::Float(_) => panic!("floats are not compiled"),
-            Expr::Neg(_) => panic!("unary negation is not compiled"),
+            Expr::Neg(value) => self.neg(lines, value, env),
             Expr::String(value) => CgValue::Str(self.string_global(value)),
             Expr::Name(name) => match env.get(name).cloned() {
                 Some(value) => value,
@@ -589,6 +589,14 @@ impl Generator {
             | Expr::DictComp { .. }
             | Expr::Lambda { .. } => panic!("this expression is not compiled"),
         }
+    }
+
+    /// Python's unary minus on ints and bools, with overflow checking.
+    fn neg(&mut self, lines: &mut Vec<String>, value: &Expr, env: &Env) -> CgValue {
+        let value = self.expression(lines, value, env).as_int();
+        let temp = self.temp("neg");
+        self.checked_int(lines, "sub", "0", &value, &temp);
+        CgValue::Int(format!("%{temp}"))
     }
 
     /// Python `not`: always yields a bool, for any truth-testable value.
@@ -1992,6 +2000,19 @@ mod tests {
     #[test]
     fn test_try_emit_ir_declines_mixed_short_circuit_operands() {
         let items = parser::parse("print(False and 5)\n").unwrap();
+        assert_eq!(try_emit_ir(&items), None);
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_unary_negation() {
+        let items = parser::parse("x = 7\nprint(-5)\nprint(-x)\n").unwrap();
+        let ir = try_emit_ir(&items).expect("unary negation should be native-compilable");
+        assert!(ir.contains("@llvm.ssub.with.overflow.i64(i64 0,"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_negation_of_string() {
+        let items = parser::parse("print(-\"a\")\n").unwrap();
         assert_eq!(try_emit_ir(&items), None);
     }
 }
