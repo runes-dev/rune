@@ -410,6 +410,27 @@ fn set_first_path(sys: &Bound<'_, PyModule>, directory: &Path) -> PyResult<()> {
     } else {
         path.set_item(0, directory.to_string_lossy().as_ref())?;
     }
+    apply_pythonpath(&path)?;
+    Ok(())
+}
+
+fn apply_pythonpath(path: &Bound<'_, PyList>) -> PyResult<()> {
+    let Some(value) = std::env::var_os("PYTHONPATH") else {
+        return Ok(());
+    };
+    if value.is_empty() {
+        return Ok(());
+    }
+    let mut insert_at = 1usize.min(path.len());
+    for entry in std::env::split_paths(&value) {
+        let text = if entry.as_os_str().is_empty() {
+            ".".to_string()
+        } else {
+            entry.to_string_lossy().into_owned()
+        };
+        path.insert(insert_at, text)?;
+        insert_at += 1;
+    }
     Ok(())
 }
 
