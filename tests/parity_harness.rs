@@ -1244,6 +1244,17 @@ fn native_compiles_list_comp() {
 }
 
 #[test]
+fn native_compiles_set_and_in() {
+    let source = write_local_workload(
+        "set-and-in",
+        "s = {1, 2, 3}\nprint(2 in s)\nprint(5 in s)\nprint(1 in s)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_global() {
     let source = write_local_workload("global-name", "global x\nx = 1\nx = 2\nprint(x)\n");
     assert_native_compiles(&source);

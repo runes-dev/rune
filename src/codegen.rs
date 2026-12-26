@@ -639,6 +639,13 @@ impl Generator {
             Expr::Not(value) => self.not_expr(lines, value, env),
             Expr::Subscript { value, index } => self.subscript(lines, value, index, env),
             Expr::Tuple(items) => self.list(lines, items, env),
+            Expr::Set(items) => {
+                let mut value = self.list(lines, items, env);
+                if let CgValue::IntList { element, .. } = &mut value {
+                    *element = Some("set".to_string());
+                }
+                value
+            }
             Expr::Dict(entries) => self.dict(lines, entries, env),
             Expr::ListComp { element, clauses } => {
                 if clauses.len() != 1 {
@@ -1757,6 +1764,66 @@ impl Generator {
         CgValue::ListPtr(format!("%{ptr}"))
     }
 
+    /// Checks `key in set` via linear search. Returns 1 (true) or 0 (false).
+    fn set_contains(
+        &mut self,
+        lines: &mut Vec<String>,
+        container: &Expr,
+        key: &Expr,
+        env: &mut Env,
+    ) -> CgValue {
+        let CgValue::IntList { ptr, len, .. } = self.expression(lines, container, env) else {
+            panic!("set membership needs a set in codegen");
+        };
+        let key_val = self.expression(lines, key, env).as_int();
+
+        let result_reg = self.temp("set_result");
+        lines.push(format!("%{result_reg} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{result_reg}")); // default: not found
+
+        let count = self.temp("set_count");
+        lines.push(format!("%{count} = load i64, ptr %{ptr}"));
+        let i_reg = self.temp("set_i");
+        lines.push(format!("%{i_reg} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{i_reg}"));
+        let check = self.block("set_check");
+        let body = self.block("set_body");
+        let done = self.block("set_done");
+        let found = self.block("set_found");
+        let next = self.block("set_next");
+        lines.push(format!("br label %{check}"));
+        lines.push(format!("{check}:"));
+        let i = self.temp("set_i_load");
+        lines.push(format!("%{i} = load i64, ptr %{i_reg}"));
+        let cond = self.temp("set_cond");
+        lines.push(format!("%{cond} = icmp slt i64 %{i}, %{len}"));
+        lines.push(format!("br i1 %{cond}, label %{body}, label %{done}"));
+        lines.push(format!("{body}:"));
+        let elem_idx = self.temp("set_elem_idx");
+        lines.push(format!("%{elem_idx} = add i64 %{i}, 1"));
+        let elem_gep = self.temp("set_elem_gep");
+        lines.push(format!(
+            "%{elem_gep} = getelementptr inbounds i64, ptr %{ptr}, i64 %{elem_idx}"
+        ));
+        let stored = self.temp("set_stored");
+        lines.push(format!("%{stored} = load i64, ptr %{elem_gep}"));
+        let eq = self.temp("set_eq");
+        lines.push(format!("%{eq} = icmp eq i64 %{stored}, %{key_val}"));
+        lines.push(format!("br i1 %{eq}, label %{found}, label %{next}"));
+        lines.push(format!("{found}:"));
+        lines.push(format!("store i64 1, ptr %{result_reg}"));
+        lines.push(format!("br label %{done}"));
+        lines.push(format!("{next}:"));
+        let next_i = self.temp("set_next_i");
+        lines.push(format!("%{next_i} = add i64 %{i}, 1"));
+        lines.push(format!("store i64 %{next_i}, ptr %{i_reg}"));
+        lines.push(format!("br label %{check}"));
+        lines.push(format!("{done}:"));
+        let loaded = self.temp("set_loaded");
+        lines.push(format!("%{loaded} = load i64, ptr %{result_reg}"));
+        CgValue::Bool(format!("%{loaded}"))
+    }
+
     /// Emits bounds-checked indexing into an integer list and returns the
     /// element slot pointer. Negative indices follow Python semantics.
     fn list_slot(
@@ -1838,6 +1905,15 @@ impl Generator {
         let container_value = self.expression(lines, container, env);
         if let CgValue::Dict { .. } = container_value {
             return self.dict_get(lines, container, index, env);
+        }
+        if let CgValue::IntList {
+            element: Some(set_tag),
+            ..
+        } = &container_value
+        {
+            if set_tag == "set" {
+                return self.set_contains(lines, container, index, env);
+            }
         }
         let (slot, bools) = self.list_slot(lines, container, index, env);
         let loaded = self.temp("loaded");
@@ -2020,40 +2096,60 @@ impl Generator {
         right: &Expr,
         env: &mut Env,
     ) -> CgValue {
-        let left = self.expression(lines, left, env).as_int();
-        let right = self.expression(lines, right, env).as_int();
+        match op {
+            BinaryOp::In => {
+                let contains = self.set_contains(lines, right, left, env);
+                let contains_i = self.as_i64(lines, contains);
+                let test = self.temp("in_test");
+                lines.push(format!("%{test} = icmp ne i64 %{contains_i}, 0"));
+                return self.bool_value(lines, &test);
+            }
+            BinaryOp::NotIn => {
+                let contains = self.set_contains(lines, right, left, env);
+                let contains_i = self.as_i64(lines, contains);
+                let test = self.temp("notin_test");
+                lines.push(format!("%{test} = icmp eq i64 %{contains_i}, 0"));
+                return self.bool_value(lines, &test);
+            }
+            _ => {}
+        }
+        let left_val = self.expression(lines, left, env);
+        let right_val = self.expression(lines, right, env);
+        let left_i = left_val.as_int();
+        let right_i = right_val.as_int();
         let temp = self.temp("op");
         match op {
+            BinaryOp::In | BinaryOp::NotIn => unreachable!("handled above"),
             BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod => {
-                return self.arith(lines, op, &left, &right, &temp);
+                return self.arith(lines, op, &left_i, &right_i, &temp);
             }
             BinaryOp::Lt => {
-                lines.push(format!("%{temp} = icmp slt i64 {left}, {right}"));
+                lines.push(format!("%{temp} = icmp slt i64 {left_i}, {right_i}"));
                 return self.bool_value(lines, &temp);
             }
             BinaryOp::Gt => {
-                lines.push(format!("%{temp} = icmp sgt i64 {left}, {right}"));
+                lines.push(format!("%{temp} = icmp sgt i64 {left_i}, {right_i}"));
                 return self.bool_value(lines, &temp);
             }
             BinaryOp::Le => {
-                lines.push(format!("%{temp} = icmp sle i64 {left}, {right}"));
+                lines.push(format!("%{temp} = icmp sle i64 {left_i}, {right_i}"));
                 return self.bool_value(lines, &temp);
             }
             BinaryOp::Ge => {
-                lines.push(format!("%{temp} = icmp sge i64 {left}, {right}"));
+                lines.push(format!("%{temp} = icmp sge i64 {left_i}, {right_i}"));
                 return self.bool_value(lines, &temp);
             }
             BinaryOp::Eq => {
-                lines.push(format!("%{temp} = icmp eq i64 {left}, {right}"));
+                lines.push(format!("%{temp} = icmp eq i64 {left_i}, {right_i}"));
                 return self.bool_value(lines, &temp);
             }
             BinaryOp::Ne => {
-                lines.push(format!("%{temp} = icmp ne i64 {left}, {right}"));
+                lines.push(format!("%{temp} = icmp ne i64 {left_i}, {right_i}"));
                 return self.bool_value(lines, &temp);
             }
-            BinaryOp::FloorDiv | BinaryOp::In | BinaryOp::NotIn => {
+            BinaryOp::FloorDiv => {
                 // Routed to the interpreter by `needs_interpreter`.
-                panic!("this operator is not compiled");
+                panic!("floor division is not compiled");
             }
             BinaryOp::Pow => {
                 // Routed to the interpreter by `needs_interpreter`.
@@ -2801,5 +2897,20 @@ mod tests {
         let items = parser::parse(source).unwrap();
         let ir = try_emit_ir(&items).expect("list comp with if should be native-compilable");
         assert!(ir.contains("define i64 @main"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_set_and_in() {
+        let source = "s = {1, 2, 3}\nprint(2 in s)\nprint(5 in s)\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("set and in should be native-compilable");
+        assert!(ir.contains("define i64 @main"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_set_float_element() {
+        let source = "s = {1.5}\n";
+        let items = parser::parse(source).unwrap();
+        assert_eq!(try_emit_ir(&items), None);
     }
 }

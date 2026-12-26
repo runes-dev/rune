@@ -712,6 +712,7 @@ impl Checker<'_> {
             Expr::MethodCall { object, name, args } => self.method_call(object, name, args),
             Expr::List(items) => items.iter().any(|item| self.expression(item)),
             Expr::Tuple(items) => items.iter().any(|item| self.expression(item)),
+            Expr::Set(items) => items.iter().any(|item| self.expression(item)),
             // Division, floor division, modulo and power follow Python
             // semantics the native codegen does not reproduce yet.
             Expr::Binary { op, left, right } => {
@@ -722,8 +723,17 @@ impl Checker<'_> {
                     || self.expression(right)
                     || (matches!(
                         op,
-                        BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Le | BinaryOp::Ge | BinaryOp::Add
+                        BinaryOp::Lt
+                            | BinaryOp::Gt
+                            | BinaryOp::Le
+                            | BinaryOp::Ge
+                            | BinaryOp::Add
+                            | BinaryOp::In
+                            | BinaryOp::NotIn
                     ) && (self.is_string(left) || self.is_string(right)))
+                    || (matches!(op, BinaryOp::In | BinaryOp::NotIn)
+                        && !self.expression(left)
+                        && !self.expression(right))
             }
             Expr::And { left, right } | Expr::Or { left, right } => {
                 self.expression(left) || self.expression(right)
