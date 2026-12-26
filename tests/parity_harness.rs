@@ -1288,6 +1288,17 @@ fn native_compiles_lambda() {
 }
 
 #[test]
+fn native_compiles_float() {
+    let source = write_local_workload(
+        "float",
+        "x = 3.5\ny = 2.0\nprint(x + y)\nprint(x * y)\nprint(x > y)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_global() {
     let source = write_local_workload("global-name", "global x\nx = 1\nx = 2\nprint(x)\n");
     assert_native_compiles(&source);

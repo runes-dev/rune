@@ -48,6 +48,8 @@ enum CgValue {
         name: String,
         pointer: String,
     },
+    /// An IEEE-754 double-precision float value held in an LLVM double register.
+    Float(String),
     ListPtr(String),
     Instance {
         class: String,
@@ -194,6 +196,7 @@ impl Generator {
         let main_lines = self.main(&body);
         let lines = vec![
             "@rune_fmt = private constant [6 x i8] c\"%lld\\0A\\00\"".to_string(),
+            "@rune_fmt_f = private constant [3 x i8] c\"%f\\00\"".to_string(),
             "@rune_str_fmt = private constant [4 x i8] c\"%s\\0A\\00\"".to_string(),
             "declare i32 @printf(ptr, ...)".to_string(),
             "declare i32 @snprintf(ptr, i64, ptr, ...)".to_string(),
@@ -616,7 +619,7 @@ impl Generator {
     fn expression(&mut self, lines: &mut Vec<String>, expr: &Expr, env: &mut Env) -> CgValue {
         match expr {
             Expr::Int(value) => CgValue::Int(value.to_string()),
-            Expr::Float(_) => panic!("floats are not compiled"),
+            Expr::Float(value) => CgValue::Float(value.to_string()),
             Expr::Neg(value) => self.neg(lines, value, env),
             Expr::String(value) => CgValue::Str(self.string_global(value)),
             Expr::Name(name) => match env.get(name).cloned() {
@@ -908,6 +911,7 @@ impl Generator {
                         | CgValue::ListPtr(_)
                         | CgValue::Dict { .. }
                         | CgValue::Fn { .. }
+                        | CgValue::Float(_)
                         | CgValue::Instance { .. } => {
                             panic!("f-string of this value not supported in codegen")
                         }
@@ -1286,6 +1290,11 @@ impl Generator {
                 lines.push(format!("%{test} = icmp ne i64 1, 0"));
                 test
             }
+            CgValue::Float(value) => {
+                let test = self.temp("test");
+                lines.push(format!("%{test} = fcmp one double %{value}, 0.0"));
+                test
+            }
             CgValue::ListPtr(pointer) => {
                 let length = self.temp("len");
                 lines.push(format!("%{length} = load i64, ptr {pointer}"));
@@ -1344,6 +1353,7 @@ impl Generator {
             | CgValue::ListPtr(_)
             | CgValue::Dict { .. }
             | CgValue::Fn { .. }
+            | CgValue::Float(_)
             | CgValue::Instance { .. } => {
                 panic!("this value cannot be rendered")
             }
@@ -2351,37 +2361,141 @@ impl Generator {
         }
         let left_val = self.expression(lines, left, env);
         let right_val = self.expression(lines, right, env);
-        let left_i = left_val.as_int();
-        let right_i = right_val.as_int();
+        let is_float =
+            matches!(left_val, CgValue::Float(_)) || matches!(right_val, CgValue::Float(_));
         let temp = self.temp("op");
         match op {
             BinaryOp::In | BinaryOp::NotIn => unreachable!("handled above"),
-            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod => {
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => {
+                if is_float {
+                    let left_f = match left_val {
+                        CgValue::Float(v) => v,
+                        CgValue::Int(v) | CgValue::Bool(v) => {
+                            let tmp = self.temp("float_conv");
+                            lines.push(format!("%{} = sitofp i64 {} to double", tmp, v));
+                            tmp
+                        }
+                        _ => panic!("float operation with non-numeric operand"),
+                    };
+                    let right_f = match right_val {
+                        CgValue::Float(v) => v,
+                        CgValue::Int(v) | CgValue::Bool(v) => {
+                            let tmp = self.temp("float_conv");
+                            lines.push(format!("%{} = sitofp i64 {} to double", tmp, v));
+                            tmp
+                        }
+                        _ => panic!("float operation with non-numeric operand"),
+                    };
+                    let result = match op {
+                        BinaryOp::Add => {
+                            let r = self.temp("fadd");
+                            lines.push(format!("%{} = fadd double {}, {}", r, left_f, right_f));
+                            r
+                        }
+                        BinaryOp::Sub => {
+                            let r = self.temp("fsub");
+                            lines.push(format!("%{} = fsub double {}, {}", r, left_f, right_f));
+                            r
+                        }
+                        BinaryOp::Mul => {
+                            let r = self.temp("fmul");
+                            lines.push(format!("%{} = fmul double {}, {}", r, left_f, right_f));
+                            r
+                        }
+                        BinaryOp::Div => {
+                            let r = self.temp("fdiv");
+                            lines.push(format!("%{} = fdiv double {}, {}", r, left_f, right_f));
+                            r
+                        }
+                        _ => unreachable!(),
+                    };
+                    return CgValue::Float(result);
+                }
+                let left_i = left_val.as_int();
+                let right_i = right_val.as_int();
                 return self.arith(lines, op, &left_i, &right_i, &temp);
             }
-            BinaryOp::Lt => {
-                lines.push(format!("%{temp} = icmp slt i64 {left_i}, {right_i}"));
-                return self.bool_value(lines, &temp);
+            BinaryOp::Mod => {
+                let left_i = left_val.as_int();
+                let right_i = right_val.as_int();
+                return self.arith(lines, op, &left_i, &right_i, &temp);
             }
-            BinaryOp::Gt => {
-                lines.push(format!("%{temp} = icmp sgt i64 {left_i}, {right_i}"));
-                return self.bool_value(lines, &temp);
-            }
-            BinaryOp::Le => {
-                lines.push(format!("%{temp} = icmp sle i64 {left_i}, {right_i}"));
-                return self.bool_value(lines, &temp);
-            }
-            BinaryOp::Ge => {
-                lines.push(format!("%{temp} = icmp sge i64 {left_i}, {right_i}"));
-                return self.bool_value(lines, &temp);
-            }
-            BinaryOp::Eq => {
-                lines.push(format!("%{temp} = icmp eq i64 {left_i}, {right_i}"));
-                return self.bool_value(lines, &temp);
-            }
-            BinaryOp::Ne => {
-                lines.push(format!("%{temp} = icmp ne i64 {left_i}, {right_i}"));
-                return self.bool_value(lines, &temp);
+            BinaryOp::Lt
+            | BinaryOp::Gt
+            | BinaryOp::Le
+            | BinaryOp::Ge
+            | BinaryOp::Eq
+            | BinaryOp::Ne => {
+                if is_float {
+                    let left_f = match left_val {
+                        CgValue::Float(v) => v,
+                        CgValue::Int(v) | CgValue::Bool(v) => {
+                            let tmp = self.temp("float_conv");
+                            lines.push(format!("%{} = sitofp i64 {} to double", tmp, v));
+                            tmp
+                        }
+                        _ => panic!("float comparison with non-numeric operand"),
+                    };
+                    let right_f = match right_val {
+                        CgValue::Float(v) => v,
+                        CgValue::Int(v) | CgValue::Bool(v) => {
+                            let tmp = self.temp("float_conv");
+                            lines.push(format!("%{} = sitofp i64 {} to double", tmp, v));
+                            tmp
+                        }
+                        _ => panic!("float comparison with non-numeric operand"),
+                    };
+                    let (opcode, result) = match op {
+                        BinaryOp::Lt => ("olt", self.temp("fcmp_lt")),
+                        BinaryOp::Gt => ("ogt", self.temp("fcmp_gt")),
+                        BinaryOp::Le => ("ole", self.temp("fcmp_le")),
+                        BinaryOp::Ge => ("oge", self.temp("fcmp_ge")),
+                        BinaryOp::Eq => ("oeq", self.temp("fcmp_eq")),
+                        BinaryOp::Ne => ("one", self.temp("fcmp_ne")),
+                        _ => unreachable!(),
+                    };
+                    lines.push(format!(
+                        "%{} = fcmp {} double {}, {}",
+                        result, opcode, left_f, right_f
+                    ));
+                    return self.bool_value(lines, &result);
+                }
+                let left_i = left_val.as_int();
+                let right_i = right_val.as_int();
+                let result = match op {
+                    BinaryOp::Lt => {
+                        let r = self.temp("icmp_lt");
+                        lines.push(format!("%{} = icmp slt i64 {}, {}", r, left_i, right_i));
+                        r
+                    }
+                    BinaryOp::Gt => {
+                        let r = self.temp("icmp_gt");
+                        lines.push(format!("%{} = icmp sgt i64 {}, {}", r, left_i, right_i));
+                        r
+                    }
+                    BinaryOp::Le => {
+                        let r = self.temp("icmp_le");
+                        lines.push(format!("%{} = icmp sle i64 {}, {}", r, left_i, right_i));
+                        r
+                    }
+                    BinaryOp::Ge => {
+                        let r = self.temp("icmp_ge");
+                        lines.push(format!("%{} = icmp sge i64 {}, {}", r, left_i, right_i));
+                        r
+                    }
+                    BinaryOp::Eq => {
+                        let r = self.temp("icmp_eq");
+                        lines.push(format!("%{} = icmp eq i64 {}, {}", r, left_i, right_i));
+                        r
+                    }
+                    BinaryOp::Ne => {
+                        let r = self.temp("icmp_ne");
+                        lines.push(format!("%{} = icmp ne i64 {}, {}", r, left_i, right_i));
+                        r
+                    }
+                    _ => unreachable!(),
+                };
+                return self.bool_value(lines, &result);
             }
             BinaryOp::FloorDiv => {
                 // Routed to the interpreter by `needs_interpreter`.
@@ -2444,6 +2558,25 @@ impl Generator {
                     let temp = self.temp("call");
                     lines.push(format!(
                         "%{temp} = call i32 (ptr, ...) @printf(ptr @rune_str_fmt, ptr {pointer})"
+                    ));
+                }
+                CgValue::Float(value) => {
+                    let buf = self.temp("float_buf");
+                    lines.push(format!("%{} = alloca i64, i64 16", buf));
+                    let fmt = self.temp("float_fmt");
+                    lines.push(format!(
+                        "%{} = getelementptr inbounds [4 x i8], ptr @rune_fmt_f, i64 0, i64 0",
+                        fmt
+                    ));
+                    let temp = self.temp("float_call");
+                    lines.push(format!(
+                        "%{} = call i32 (i8*, i64, i8*, ...) @snprintf(i8* %{}, i64 128, i8* %{}, double {})",
+                        temp, buf, fmt, value
+                    ));
+                    let ptr = self.temp("float_ptr");
+                    lines.push(format!(
+                        "%{} = call i32 (ptr, ...) @printf(ptr @rune_str_fmt, ptr %{}",
+                        ptr, buf
                     ));
                 }
                 CgValue::IntList { .. }
@@ -2584,8 +2717,8 @@ impl Generator {
             CgValue::StrPtr(pointer) => pointer,
             CgValue::IntList { ptr, .. } => format!("%{ptr}"),
             CgValue::ListPtr(pointer) => pointer,
-            CgValue::Dict { .. } | CgValue::Fn { .. } => {
-                panic!("dict or function cannot be converted to pointer")
+            CgValue::Dict { .. } | CgValue::Fn { .. } | CgValue::Float(_) => {
+                panic!("dict, function or float cannot be converted to pointer")
             }
             CgValue::Int(value) | CgValue::Bool(value) => {
                 let pointer = self.temp("ptr");
@@ -2619,8 +2752,8 @@ impl Generator {
                 lines.push(format!("%{integer} = ptrtoint ptr %{ptr} to i64"));
                 format!("%{integer}")
             }
-            CgValue::Dict { .. } | CgValue::Fn { .. } => {
-                panic!("dict or function cannot be converted to i64")
+            CgValue::Dict { .. } | CgValue::Fn { .. } | CgValue::Float(_) => {
+                panic!("dict, function or float cannot be converted to i64")
             }
             CgValue::ListPtr(pointer) => {
                 let integer = self.temp("int");
@@ -3180,5 +3313,21 @@ mod tests {
         let items = parser::parse(source).unwrap();
         let ir = try_emit_ir(&items).expect("lambda should be native-compilable");
         assert!(ir.contains("define i64 @main"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_float() {
+        let source = "x = 3.5\ny = 2.0\nprint(x + y)\nprint(x * y)\nprint(x > y)\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("float should be native-compilable");
+        assert!(ir.contains("define i64 @main"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_float_to_int_conversion() {
+        // Implicit float->int conversion is not compiled yet.
+        let source = "x = int(3.5)\n";
+        let items = parser::parse(source).unwrap();
+        assert_eq!(try_emit_ir(&items), None);
     }
 }

@@ -809,7 +809,7 @@ impl Checker<'_> {
             }
             // Float literals are routed to the interpreter: the native
             // codegen only lowers integer arithmetic.
-            Expr::Float(_) => true,
+            Expr::Float(_) => false,
             Expr::Neg(value) => self.expression(value),
             Expr::Int(_) | Expr::String(_) | Expr::Name(_) => false,
         }
@@ -1216,9 +1216,9 @@ mod tests {
 
     #[test]
     fn test_needs_interpreter_detects_a_float_literal() {
-        assert!(needs_interpreter(&[Item::Stmt(Stmt::Return(Expr::Float(
-            2.5
-        )))]));
+        assert!(!needs_interpreter(&[Item::Stmt(Stmt::Return(
+            Expr::Float(2.5)
+        ))]));
     }
 
     #[test]
