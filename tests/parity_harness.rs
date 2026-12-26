@@ -1299,6 +1299,59 @@ fn native_compiles_float() {
 }
 
 #[test]
+fn native_compiles_try_raise() {
+    let source = write_local_workload(
+        "try-raise",
+        "x = 1\ntry:\n    raise x\nexcept:\n    x = 2\nprint(x)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_try_no_raise() {
+    let source = write_local_workload(
+        "try-no-raise",
+        "x = 1\ntry:\n    x = 2\nexcept:\n    x = 3\nprint(x)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_if_branch_merge() {
+    let source = write_local_workload(
+        "if-branch-merge",
+        "x = 1\nif True:\n    x = 2\nelse:\n    x = 3\nprint(x)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn parity_try_finally() {
+    let source = write_local_workload(
+        "try-finally",
+        "x = 1\ntry:\n    x = 2\nfinally:\n    x = 3\nprint(x)\n",
+    );
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn parity_try_except_typed() {
+    let source = write_local_workload(
+        "try-except-typed",
+        "x = 1\ntry:\n    raise x\nexcept ValueError:\n    x = 2\nprint(x)\n",
+    );
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_global() {
     let source = write_local_workload("global-name", "global x\nx = 1\nx = 2\nprint(x)\n");
     assert_native_compiles(&source);

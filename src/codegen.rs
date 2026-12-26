@@ -22,7 +22,7 @@ pub fn try_emit_ir(items: &[Item]) -> Option<String> {
     result.ok()
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 enum CgValue {
     Int(String),
     /// An i64 that holds 0 or 1 and prints as `False` or `True`.
@@ -71,6 +71,98 @@ impl CgValue {
             _ => panic!("expected int value in codegen"),
         }
     }
+
+    fn llvm_type(&self) -> &'static str {
+        match self {
+            CgValue::Int(_) | CgValue::Bool(_) => "i64",
+            CgValue::Float(_) => "double",
+            CgValue::Str(_)
+            | CgValue::StrPtr(_)
+            | CgValue::IntList { .. }
+            | CgValue::Dict { .. }
+            | CgValue::Fn { .. }
+            | CgValue::ListPtr(_)
+            | CgValue::Instance { .. } => "ptr",
+        }
+    }
+
+    /// Renders the value as an LLVM operand of `llvm_type()`.
+    fn operand(&self) -> String {
+        match self {
+            CgValue::Str(global) => format!("@{global}"),
+            CgValue::Int(value)
+            | CgValue::Bool(value)
+            | CgValue::Float(value)
+            | CgValue::StrPtr(value)
+            | CgValue::ListPtr(value) => value.clone(),
+            CgValue::IntList { ptr, .. } | CgValue::Dict { ptr, .. } => format!("%{ptr}"),
+            CgValue::Fn { pointer, .. } | CgValue::Instance { pointer, .. } => pointer.clone(),
+        }
+    }
+
+    /// Replaces the underlying register of a merged value.
+    fn with_register(&self, register: String) -> CgValue {
+        let value = format!("%{register}");
+        match self {
+            CgValue::Int(_) => CgValue::Int(value),
+            CgValue::Bool(_) => CgValue::Bool(value),
+            CgValue::Float(_) => CgValue::Float(value),
+            CgValue::Str(_) | CgValue::StrPtr(_) => CgValue::StrPtr(value),
+            CgValue::IntList {
+                len,
+                element,
+                bools,
+                ..
+            } => CgValue::IntList {
+                ptr: register,
+                len: *len,
+                element: element.clone(),
+                bools: *bools,
+            },
+            CgValue::Dict { len, .. } => CgValue::Dict {
+                ptr: register,
+                len: *len,
+            },
+            CgValue::Fn { name, .. } => CgValue::Fn {
+                name: name.clone(),
+                pointer: value,
+            },
+            CgValue::ListPtr(_) => CgValue::ListPtr(value),
+            CgValue::Instance { class, .. } => CgValue::Instance {
+                class: class.clone(),
+                pointer: value,
+            },
+        }
+    }
+
+    /// Two values can be merged by a phi only when their runtime layout and
+    /// compile-time metadata agree.
+    fn phi_compatible(&self, other: &CgValue) -> bool {
+        match (self, other) {
+            (
+                CgValue::IntList {
+                    len: left_len,
+                    element: left_element,
+                    bools: left_bools,
+                    ..
+                },
+                CgValue::IntList {
+                    len: right_len,
+                    element: right_element,
+                    bools: right_bools,
+                    ..
+                },
+            ) => {
+                left_len == right_len && left_element == right_element && left_bools == right_bools
+            }
+            (CgValue::Dict { len: left, .. }, CgValue::Dict { len: right, .. }) => left == right,
+            (CgValue::Fn { name: left, .. }, CgValue::Fn { name: right, .. }) => left == right,
+            (CgValue::Instance { class: left, .. }, CgValue::Instance { class: right, .. }) => {
+                left == right
+            }
+            _ => std::mem::discriminant(self) == std::mem::discriminant(other),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -88,6 +180,8 @@ struct Generator {
     loop_stack: Vec<(String, String)>,
     /// Compiled lambda functions waiting to be emitted at module level.
     lambdas: Vec<(String, Vec<String>)>,
+    /// Stack of active exception handler labels (for simplified `raise`).
+    handler_stack: Vec<String>,
 }
 
 #[derive(Clone, Default)]
@@ -445,12 +539,71 @@ impl Generator {
                     lines.push("unreachable".to_string());
                     lines.push(format!("{ok}:"));
                 }
-                Stmt::Try { .. }
-                | Stmt::With { .. }
+                Stmt::Try {
+                    body,
+                    handlers,
+                    else_body: _,
+                    finally_body: _,
+                } => {
+                    // Simplified try/except: only a single catch-all handler,
+                    // no else/finally. Exceptions raised by called functions
+                    // are not caught (no LLVM landingpads), only explicit
+                    // raise statements inside the try body are.
+                    let Some(handler) = handlers.first() else {
+                        panic!("try without handler is not compiled");
+                    };
+                    let try_label = self.block("try_body");
+                    let handler_label = self.block("try_handler");
+                    let after_handler = self.block("try_after");
+                    self.handler_stack.push(handler_label.clone());
+                    // Jump to the try body.
+                    lines.push(format!("br label %{}", try_label));
+                    lines.push(format!("{}:", try_label));
+                    let mut body_env = env.clone();
+                    let body_terminated =
+                        self.statements(lines, body, &mut body_env, &after_handler);
+                    let body_pred = self.close_branch(lines, &after_handler, body_terminated);
+                    self.handler_stack.pop();
+                    // Handler body (reached only via `raise`).
+                    lines.push(format!("{}:", handler_label));
+                    let mut handler_env = body_env.clone();
+                    let handler_terminated =
+                        self.statements(lines, &handler.body, &mut handler_env, &after_handler);
+                    let handler_pred = self.close_branch(lines, &after_handler, handler_terminated);
+                    lines.push(format!("{}:", after_handler));
+                    match (body_pred, handler_pred) {
+                        (Some(body), Some(handler)) => {
+                            *env = self.merge_envs(lines, &body_env, &body, &handler_env, &handler);
+                        }
+                        (Some(_), None) => *env = body_env,
+                        (None, Some(_)) => *env = handler_env,
+                        (None, None) => {}
+                    }
+                }
+                Stmt::Raise(Some(expr)) => {
+                    let value = self.expression(lines, expr, env);
+                    let value_i = self.as_i64(lines, value);
+                    let exc_val = self.temp("exc_val");
+                    lines.push(format!("%{} = alloca i64", exc_val));
+                    lines.push(format!("store i64 {}, ptr %{}", value_i, exc_val));
+                    match self.handler_stack.last() {
+                        Some(handler_label) => {
+                            lines.push(format!("br label %{}", handler_label));
+                        }
+                        None => {
+                            let message = self.string_global("Unhandled exception\n");
+                            lines.push(format!("call i32 (ptr, ...) @printf(ptr @{message})"));
+                            lines.push("call void @exit(i32 1)".to_string());
+                            lines.push("unreachable".to_string());
+                        }
+                    }
+                    return true;
+                }
+                Stmt::Raise(None) => panic!("re-raise is not compiled"),
+                Stmt::With { .. }
                 | Stmt::FunctionDef(_)
                 | Stmt::Import { .. }
-                | Stmt::FromImport { .. }
-                | Stmt::Raise(_) => panic!("this statement is not compiled"),
+                | Stmt::FromImport { .. } => panic!("this statement is not compiled"),
                 Stmt::If {
                     condition,
                     then_body,
@@ -464,9 +617,19 @@ impl Generator {
                     lines.push(format!(
                         "br i1 %{test}, label %{then_label}, label %{else_label}"
                     ));
-                    self.branch(lines, then_body, env, &then_label, &merge_label, exit);
-                    self.branch(lines, else_body, env, &else_label, &merge_label, exit);
+                    let (then_env, then_pred) =
+                        self.branch(lines, then_body, env, &then_label, &merge_label, exit);
+                    let (else_env, else_pred) =
+                        self.branch(lines, else_body, env, &else_label, &merge_label, exit);
                     lines.push(format!("{merge_label}:"));
+                    match (then_pred, else_pred) {
+                        (Some(then), Some(else_)) => {
+                            *env = self.merge_envs(lines, &then_env, &then, &else_env, &else_);
+                        }
+                        (Some(_), None) => *env = then_env,
+                        (None, Some(_)) => *env = else_env,
+                        (None, None) => {}
+                    }
                 }
                 Stmt::For {
                     target,
@@ -601,19 +764,75 @@ impl Generator {
         lines.push(format!("{done_label}:"));
     }
 
+    /// Closes a branch with an explicit end block, returning its label as the
+    /// predecessor for phi nodes at the merge point (or None if terminated).
+    fn close_branch(
+        &mut self,
+        lines: &mut Vec<String>,
+        merge: &str,
+        terminated: bool,
+    ) -> Option<String> {
+        if terminated {
+            return None;
+        }
+        let end = self.block("branch_end");
+        lines.push(format!("br label %{end}"));
+        lines.push(format!("{end}:"));
+        lines.push(format!("br label %{merge}"));
+        Some(end)
+    }
+
+    /// Builds phi nodes for values that differ across two control-flow paths.
+    fn merge_envs(
+        &mut self,
+        lines: &mut Vec<String>,
+        left: &Env,
+        left_pred: &str,
+        right: &Env,
+        right_pred: &str,
+    ) -> Env {
+        let mut merged = Env::new();
+        let mut names: Vec<&String> = left.keys().collect();
+        names.sort();
+        for name in names {
+            let left_value = &left[name];
+            let Some(right_value) = right.get(name) else {
+                continue;
+            };
+            if left_value == right_value {
+                merged.insert(name.clone(), left_value.clone());
+                continue;
+            }
+            assert!(
+                left_value.phi_compatible(right_value),
+                "merging incompatible values for {name} is not compiled"
+            );
+            let ty = left_value.llvm_type();
+            let register = self.temp("merge");
+            lines.push(format!(
+                "%{register} = phi {ty} [ {}, %{left_pred} ], [ {}, %{right_pred} ]",
+                left_value.operand(),
+                right_value.operand()
+            ));
+            merged.insert(name.clone(), left_value.with_register(register));
+        }
+        merged
+    }
+
     fn branch(
         &mut self,
         lines: &mut Vec<String>,
         body: &[Stmt],
-        env: &mut Env,
+        env: &Env,
         label: &str,
         merge: &str,
         exit: &str,
-    ) {
+    ) -> (Env, Option<String>) {
         lines.push(format!("{label}:"));
-        if !self.statements(lines, body, env, exit) {
-            lines.push(format!("br label %{merge}"));
-        }
+        let mut path_env = env.clone();
+        let terminated = self.statements(lines, body, &mut path_env, exit);
+        let pred = self.close_branch(lines, merge, terminated);
+        (path_env, pred)
     }
 
     fn expression(&mut self, lines: &mut Vec<String>, expr: &Expr, env: &mut Env) -> CgValue {
@@ -3351,6 +3570,22 @@ mod tests {
         let source = "items = [1, 2, 3]\ng = (x * 2 for x in items)\nprint(g[0])\nprint(g[2])\n";
         let items = parser::parse(source).unwrap();
         let ir = try_emit_ir(&items).expect("gen expr should be native-compilable");
+        assert!(ir.contains("define i64 @main"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_try_raise() {
+        let source = "x = 1\ntry:\n    raise x\nexcept:\n    x = 2\nprint(x)\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("try/raise should be native-compilable");
+        assert!(ir.contains("define i64 @main"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_try_no_raise() {
+        let source = "x = 1\ntry:\n    x = 2\nexcept:\n    x = 3\nprint(x)\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("try/except should be native-compilable");
         assert!(ir.contains("define i64 @main"), "{ir}");
     }
 }

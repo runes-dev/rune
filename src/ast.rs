@@ -651,12 +651,33 @@ impl Checker<'_> {
             Stmt::Assert { condition, message } => {
                 self.expression(condition) || message.iter().any(|m| self.expression(m))
             }
-            Stmt::Try { .. }
-            | Stmt::With { .. }
+            Stmt::Try {
+                body,
+                handlers,
+                else_body,
+                finally_body,
+            } => {
+                // Only a single bare `except:` is compiled; typed handlers,
+                // bindings, else and finally still need the interpreter.
+                let [handler] = handlers.as_slice() else {
+                    return true;
+                };
+                if handler.exception.is_some()
+                    || handler.name.is_some()
+                    || !else_body.is_empty()
+                    || !finally_body.is_empty()
+                {
+                    return true;
+                }
+                body.iter().any(|s| self.statement(s))
+                    || handler.body.iter().any(|s| self.statement(s))
+            }
+            Stmt::Raise(Some(expr)) => self.expression(expr),
+            Stmt::Raise(None) => true,
+            Stmt::With { .. }
             | Stmt::FunctionDef(_)
             | Stmt::Import { .. }
-            | Stmt::FromImport { .. }
-            | Stmt::Raise(_) => true,
+            | Stmt::FromImport { .. } => true,
             Stmt::AugAssign { name, op, value } => {
                 if self.expression(value) {
                     return true;
@@ -749,7 +770,7 @@ impl Checker<'_> {
             }
             Expr::Named { target: _, value } => self.expression(value),
             Expr::Lambda { .. } => false,
-            Expr::GenExpr { element, clauses } => {
+            Expr::GenExpr { element, clauses } | Expr::ListComp { element, clauses } => {
                 self.expression(element)
                     || clauses.iter().any(|c| {
                         self.expression(&c.iterable)
@@ -762,13 +783,6 @@ impl Checker<'_> {
                     || start.iter().any(|s| self.expression(s))
                     || stop.iter().any(|s| self.expression(s))
             }
-            Expr::Tuple(_)
-            | Expr::Named { .. }
-            | Expr::Set(_)
-            | Expr::SetComp { .. }
-            | Expr::GenExpr { .. }
-            | Expr::ListComp { .. }
-            | Expr::DictComp { .. } => true,
             Expr::Dict(entries) => entries
                 .iter()
                 .any(|(k, v)| self.expression(k) || self.expression(v)),
@@ -791,11 +805,6 @@ impl Checker<'_> {
                             || c.condition.iter().any(|cond| self.expression(cond))
                     })
             }
-            Expr::Set(_)
-            | Expr::SetComp { .. }
-            | Expr::GenExpr { .. }
-            | Expr::ListComp { .. }
-            | Expr::DictComp { .. } => true,
             Expr::Call { name, args } => self.call(name, args),
             Expr::FString(parts) => parts.iter().any(|part| match part {
                 FStringPart::Text(_) => false,
