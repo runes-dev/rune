@@ -658,6 +658,22 @@ impl Generator {
                     &clause.target,
                     &clause.iterable,
                     &clause.condition,
+                    false,
+                    env,
+                )
+            }
+            Expr::SetComp { element, clauses } => {
+                if clauses.len() != 1 {
+                    panic!("set comp with multiple clauses is not compiled");
+                }
+                let clause = &clauses[0];
+                self.list_comp(
+                    lines,
+                    element,
+                    &clause.target,
+                    &clause.iterable,
+                    &clause.condition,
+                    true,
                     env,
                 )
             }
@@ -669,7 +685,6 @@ impl Generator {
             Expr::Slice { .. }
             | Expr::Named { .. }
             | Expr::Set(_)
-            | Expr::SetComp { .. }
             | Expr::GenExpr { .. }
             | Expr::DictComp { .. }
             | Expr::Lambda { .. } => panic!("this expression is not compiled"),
@@ -1664,6 +1679,7 @@ impl Generator {
         target: &str,
         iterable: &Expr,
         condition: &Option<Expr>,
+        is_set: bool,
         env: &mut Env,
     ) -> CgValue {
         let source = self.expression(lines, iterable, env);
@@ -1761,7 +1777,16 @@ impl Generator {
         lines.push(format!("%{final_count} = load i64, ptr %{count_reg}"));
         lines.push(format!("store i64 %{final_count}, ptr %{header_gep}"));
 
-        CgValue::ListPtr(format!("%{ptr}"))
+        if is_set {
+            CgValue::IntList {
+                ptr: format!("%{ptr}"),
+                len: 0, // placeholder; real count is in the header
+                element: Some("set".to_string()),
+                bools: false,
+            }
+        } else {
+            CgValue::ListPtr(format!("%{ptr}"))
+        }
     }
 
     /// Checks `key in set` via linear search. Returns 1 (true) or 0 (false).
@@ -2912,5 +2937,13 @@ mod tests {
         let source = "s = {1.5}\n";
         let items = parser::parse(source).unwrap();
         assert_eq!(try_emit_ir(&items), None);
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_set_comp() {
+        let source = "items = [1, 2, 3, 4, 5]\nsquares = {x * x for x in items}\nprint(4 in squares)\nprint(25 in squares)\nprint(10 in squares)\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("set comp should be native-compilable");
+        assert!(ir.contains("define i64 @main"), "{ir}");
     }
 }
