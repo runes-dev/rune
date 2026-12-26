@@ -1170,6 +1170,28 @@ fn native_compiles_list_subscript_and_assignment() {
 }
 
 #[test]
+fn native_compiles_assert() {
+    let source = write_local_workload("assert-ok", "x = 5\nassert x == 5\nprint(x)\n");
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_assert_reports_error() {
+    let source = write_local_workload("assert-fail", "assert False\nprint(\"unreachable\")\n");
+    let ir = rune_bin()
+        .arg(&source)
+        .arg("--emit-ir")
+        .output()
+        .expect("run rune --emit-ir");
+    assert_eq!(ir.status.code().unwrap_or(-1), 0);
+    let native = run_rune_native(&source);
+    assert_eq!(native.status, 1);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_global() {
     let source = write_local_workload("global-name", "global x\nx = 1\nx = 2\nprint(x)\n");
     assert_native_compiles(&source);

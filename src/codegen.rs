@@ -408,8 +408,23 @@ impl Generator {
                     // Scope declarations only: no codegen needed, the flat env
                     // already treats every name as module-level.
                 }
+                Stmt::Assert { condition, message } => {
+                    if message.is_some() {
+                        panic!("assert with a message is not compiled");
+                    }
+                    let value = self.expression(lines, condition, env);
+                    let test = self.truth_test(lines, value);
+                    let ok = self.block("assert_ok");
+                    let fail = self.block("assert_fail");
+                    lines.push(format!("br i1 %{test}, label %{ok}, label %{fail}"));
+                    lines.push(format!("{fail}:"));
+                    let message = self.string_global("AssertionError\n");
+                    lines.push(format!("call i32 (ptr, ...) @printf(ptr @{message})"));
+                    lines.push("call void @exit(i32 1)".to_string());
+                    lines.push("unreachable".to_string());
+                    lines.push(format!("{ok}:"));
+                }
                 Stmt::Try { .. }
-                | Stmt::Assert { .. }
                 | Stmt::With { .. }
                 | Stmt::FunctionDef(_)
                 | Stmt::Import { .. }
@@ -2294,5 +2309,20 @@ mod tests {
         let items = parser::parse(source).unwrap();
         let ir = try_emit_ir(&items).expect("global scope declaration should be native-compilable");
         assert!(ir.contains("define i64 @main"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_assert() {
+        let source = "x = 5\nassert x == 5\nprint(x)\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("assert should be native-compilable");
+        assert!(ir.contains("assert_fail"), "{ir}");
+        assert!(ir.contains("unreachable"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_assert_non_string_message() {
+        let items = parser::parse("assert False, x\n").unwrap();
+        assert_eq!(try_emit_ir(&items), None);
     }
 }

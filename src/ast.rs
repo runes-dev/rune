@@ -648,8 +648,10 @@ impl Checker<'_> {
             }
             Stmt::Del(_) => false,
             Stmt::Global(_) | Stmt::Nonlocal(_) => false,
+            Stmt::Assert { condition, message } => {
+                self.expression(condition) || message.iter().any(|m| self.expression(m))
+            }
             Stmt::Try { .. }
-            | Stmt::Assert { .. }
             | Stmt::With { .. }
             | Stmt::FunctionDef(_)
             | Stmt::Import { .. }
