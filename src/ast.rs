@@ -598,7 +598,6 @@ impl Checker<'_> {
             // assignment stay in the interpreter.
             Stmt::Break
             | Stmt::Continue
-            | Stmt::AugAssign { .. }
             | Stmt::AugAssignTarget { .. }
             | Stmt::AssignTargets { .. }
             | Stmt::SetSubscript { .. }
@@ -612,6 +611,24 @@ impl Checker<'_> {
             | Stmt::Import { .. }
             | Stmt::FromImport { .. }
             | Stmt::Raise(_) => true,
+            Stmt::AugAssign { name, op, value } => {
+                if self.expression(value) {
+                    return true;
+                }
+                // treat as assignment to same name; keep name type as int-like
+                // only support simple int ops
+                match op {
+                    BinaryOp::Add
+                    | BinaryOp::Sub
+                    | BinaryOp::Mul
+                    | BinaryOp::Div
+                    | BinaryOp::Mod => {}
+                    _ => return true,
+                }
+                // name must exist in env as a known value; allow
+                let _ = name;
+                false
+            }
             Stmt::Pass => false,
             Stmt::Return(value) | Stmt::Expr(value) => self.expression(value),
             Stmt::Assign { name, value } => {

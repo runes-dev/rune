@@ -307,6 +307,40 @@ impl Generator {
                     let value = self.expression(lines, value, env);
                     env.insert(name.clone(), value);
                 }
+                Stmt::AugAssign { name, op, value } => {
+                    let left = env
+                        .get(name)
+                        .cloned()
+                        .unwrap_or_else(|| panic!("unknown name in codegen: {name}"));
+                    let right = self.expression(lines, value, env);
+                    let left_i = self.as_i64(lines, left);
+                    let right_i = self.as_i64(lines, right);
+                    let temp = self.temp("aug");
+                    let result = match op {
+                        BinaryOp::Add => {
+                            self.checked_int(lines, "add", &left_i, &right_i, &temp);
+                            CgValue::Int(format!("%{temp}"))
+                        }
+                        BinaryOp::Sub => {
+                            self.checked_int(lines, "sub", &left_i, &right_i, &temp);
+                            CgValue::Int(format!("%{temp}"))
+                        }
+                        BinaryOp::Mul => {
+                            self.checked_int(lines, "mul", &left_i, &right_i, &temp);
+                            CgValue::Int(format!("%{temp}"))
+                        }
+                        BinaryOp::Div => {
+                            lines.push(format!("%{temp} = sdiv i64 {left_i}, {right_i}"));
+                            CgValue::Int(format!("%{temp}"))
+                        }
+                        BinaryOp::Mod => {
+                            lines.push(format!("%{temp} = srem i64 {left_i}, {right_i}"));
+                            CgValue::Int(format!("%{temp}"))
+                        }
+                        _ => panic!("this operator is not compiled"),
+                    };
+                    env.insert(name.clone(), result);
+                }
                 Stmt::SetAttribute { .. } => panic!("attributes are not compiled"),
                 Stmt::Pass => {}
                 Stmt::Break
@@ -1816,5 +1850,23 @@ mod tests {
     fn test_emit_ir_omits_the_overflow_block_without_arithmetic() {
         let ir = emit_ir(&parser::parse("def f(n):\n    return n < 1\n").unwrap());
         assert!(!ir.contains("overflow:"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_accepts_while_loop() {
+        let source =
+            "i = 0\ntotal = 0\nwhile i < 3:\n    total = total + i\n    i = i + 1\nprint(total)\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("while loop should be native-compilable");
+        assert!(ir.contains("while_check"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_accepts_aug_assign() {
+        let source = "n = 1\nn += 2\nn *= 3\nprint(n)\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("aug assign should be native-compilable");
+        assert!(ir.contains("@llvm.sadd.with.overflow.i64"), "{ir}");
+        assert!(ir.contains("@llvm.smul.with.overflow.i64"), "{ir}");
     }
 }
