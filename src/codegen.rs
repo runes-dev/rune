@@ -316,13 +316,8 @@ impl Generator {
                     index,
                     value,
                 } => {
-                    let target = Expr::Name(object.clone());
-                    let (slot, _) = self.list_slot(lines, &target, index, env);
-                    let value = self.expression(lines, value, env).as_int();
-                    lines.push(format!("store i64 {value}, ptr {slot}"));
-                    if let Some(CgValue::IntList { bools, .. }) = env.get_mut(object) {
-                        *bools = false;
-                    }
+                    let value = self.expression(lines, value, env);
+                    self.set_slot(lines, object, index, value, env);
                 }
                 Stmt::AugAssign { name, op, value } => {
                     let left = env
@@ -333,30 +328,49 @@ impl Generator {
                     let left_i = self.as_i64(lines, left);
                     let right_i = self.as_i64(lines, right);
                     let temp = self.temp("aug");
-                    let result = match op {
-                        BinaryOp::Add => {
-                            self.checked_int(lines, "add", &left_i, &right_i, &temp);
-                            CgValue::Int(format!("%{temp}"))
-                        }
-                        BinaryOp::Sub => {
-                            self.checked_int(lines, "sub", &left_i, &right_i, &temp);
-                            CgValue::Int(format!("%{temp}"))
-                        }
-                        BinaryOp::Mul => {
-                            self.checked_int(lines, "mul", &left_i, &right_i, &temp);
-                            CgValue::Int(format!("%{temp}"))
-                        }
-                        BinaryOp::Div => {
-                            lines.push(format!("%{temp} = sdiv i64 {left_i}, {right_i}"));
-                            CgValue::Int(format!("%{temp}"))
-                        }
-                        BinaryOp::Mod => {
-                            lines.push(format!("%{temp} = srem i64 {left_i}, {right_i}"));
-                            CgValue::Int(format!("%{temp}"))
-                        }
-                        _ => panic!("this operator is not compiled"),
-                    };
+                    let result = self.arith(lines, *op, &left_i, &right_i, &temp);
                     env.insert(name.clone(), result);
+                }
+                Stmt::AssignTargets { targets, value } => {
+                    let value = self.expression(lines, value, env);
+                    for target in targets {
+                        match target {
+                            Expr::Name(name) => {
+                                env.insert(name.clone(), value.clone());
+                            }
+                            Expr::Subscript {
+                                value: object,
+                                index,
+                            } => {
+                                let Expr::Name(object) = &**object else {
+                                    panic!("subscript target needs a name in codegen");
+                                };
+                                self.set_slot(lines, object, index, value.clone(), env);
+                            }
+                            _ => panic!("this assignment target is not compiled"),
+                        }
+                    }
+                }
+                Stmt::AugAssignTarget { target, op, value } => {
+                    let Expr::Subscript {
+                        value: object,
+                        index,
+                    } = target
+                    else {
+                        panic!("this augmented target is not compiled");
+                    };
+                    let Expr::Name(object) = &**object else {
+                        panic!("augmented subscript target needs a name in codegen");
+                    };
+                    let read = Expr::Subscript {
+                        value: Box::new(Expr::Name(object.clone())),
+                        index: index.clone(),
+                    };
+                    let left = self.expression(lines, &read, env).as_int();
+                    let right = self.expression(lines, value, env).as_int();
+                    let temp = self.temp("augtarget");
+                    let result = self.arith(lines, *op, &left, &right, &temp);
+                    self.set_slot(lines, object, index, result, env);
                 }
                 Stmt::SetAttribute { .. } => panic!("attributes are not compiled"),
                 Stmt::Pass => {}
@@ -378,9 +392,7 @@ impl Generator {
                     }
                     return true;
                 }
-                Stmt::AugAssignTarget { .. }
-                | Stmt::AssignTargets { .. }
-                | Stmt::Try { .. }
+                Stmt::Try { .. }
                 | Stmt::Assert { .. }
                 | Stmt::Del(_)
                 | Stmt::With { .. }
@@ -1358,6 +1370,28 @@ impl Generator {
         self.overflow_used = true;
     }
 
+    /// Emits an integer arithmetic operation on already-materialized i64
+    /// values and returns its value. Shared by binary expressions and the
+    /// augmented assignment forms so the operation set stays in one place.
+    fn arith(
+        &mut self,
+        lines: &mut Vec<String>,
+        op: BinaryOp,
+        left: &str,
+        right: &str,
+        temp: &str,
+    ) -> CgValue {
+        match op {
+            BinaryOp::Add => self.checked_int(lines, "add", left, right, temp),
+            BinaryOp::Sub => self.checked_int(lines, "sub", left, right, temp),
+            BinaryOp::Mul => self.checked_int(lines, "mul", left, right, temp),
+            BinaryOp::Div => lines.push(format!("%{temp} = sdiv i64 {left}, {right}")),
+            BinaryOp::Mod => lines.push(format!("%{temp} = srem i64 {left}, {right}")),
+            _ => panic!("this operator is not compiled"),
+        }
+        CgValue::Int(format!("%{temp}"))
+    }
+
     fn string_global(&mut self, value: &str) -> String {
         let name = format!("rune_str_{}", self.next);
         self.next += 1;
@@ -1492,6 +1526,25 @@ impl Generator {
         }
     }
 
+    /// Stores an integer value into `object[index]` after bounds checking,
+    /// shared by item assignment and the augmented assignment targets.
+    fn set_slot(
+        &mut self,
+        lines: &mut Vec<String>,
+        object: &str,
+        index: &Expr,
+        value: CgValue,
+        env: &mut Env,
+    ) {
+        let target = Expr::Name(object.to_string());
+        let (slot, _) = self.list_slot(lines, &target, index, env);
+        let value = value.as_int();
+        lines.push(format!("store i64 {value}, ptr {slot}"));
+        if let Some(CgValue::IntList { bools, .. }) = env.get_mut(object) {
+            *bools = false;
+        }
+    }
+
     fn binary(
         &mut self,
         lines: &mut Vec<String>,
@@ -1504,11 +1557,9 @@ impl Generator {
         let right = self.expression(lines, right, env).as_int();
         let temp = self.temp("op");
         match op {
-            BinaryOp::Add => self.checked_int(lines, "add", &left, &right, &temp),
-            BinaryOp::Sub => self.checked_int(lines, "sub", &left, &right, &temp),
-            BinaryOp::Mul => self.checked_int(lines, "mul", &left, &right, &temp),
-            BinaryOp::Div => lines.push(format!("%{temp} = sdiv i64 {left}, {right}")),
-            BinaryOp::Mod => lines.push(format!("%{temp} = srem i64 {left}, {right}")),
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod => {
+                return self.arith(lines, op, &left, &right, &temp);
+            }
             BinaryOp::Lt => {
                 lines.push(format!("%{temp} = icmp slt i64 {left}, {right}"));
                 return self.bool_value(lines, &temp);
@@ -1542,7 +1593,6 @@ impl Generator {
                 panic!("pow is not compiled");
             }
         }
-        CgValue::Int(format!("%{temp}"))
     }
 
     fn call(
@@ -2136,6 +2186,30 @@ mod tests {
     #[test]
     fn test_try_emit_ir_declines_slice_subscript() {
         let items = parser::parse("print([1, 2][0:1])\n").unwrap();
+        assert_eq!(try_emit_ir(&items), None);
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_assign_targets() {
+        let source = "a = b = 5\nitems = [1, 2, 3]\na = b = items[2]\nprint(a)\nprint(b)\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("chained assignment should be native-compilable");
+        assert!(ir.contains("define i64 @main"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_aug_assign_target() {
+        let source =
+            "items = [1, 2, 3]\nitems[0] += 2\nitems[-1] *= 3\nprint(items[0])\nprint(items[2])\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items)
+            .expect("augmented subscript assignment should be native-compilable");
+        assert!(ir.contains("idx_ok"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_tuple_unpacking() {
+        let items = parser::parse("a, b = [1, 2]\n").unwrap();
         assert_eq!(try_emit_ir(&items), None);
     }
 }

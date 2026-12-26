@@ -604,20 +604,49 @@ impl Checker<'_> {
                 needs
             }
             Stmt::Break | Stmt::Continue => self.loops == 0,
-            // Augmented assignment on targets and multi-target
-            // assignment stay in the interpreter.
             Stmt::SetSubscript {
                 object,
                 index,
                 value,
-            } => {
-                !(self.lists.contains(object) || self.parameter_lists.contains(object))
-                    || self.expression(index)
-                    || self.expression(value)
+            } => !self.is_list(object) || self.expression(index) || self.expression(value),
+            Stmt::AssignTargets { targets, value } => {
+                self.expression(value)
+                    || targets.iter().any(|target| {
+                        self.expression(target)
+                            || match target {
+                                Expr::Name(_) => false,
+                                Expr::Subscript { value: object, .. } => {
+                                    !matches!(&**object, Expr::Name(name) if self.is_list(name))
+                                }
+                                _ => true,
+                            }
+                    })
             }
-            Stmt::AugAssignTarget { .. }
-            | Stmt::AssignTargets { .. }
-            | Stmt::Try { .. }
+            Stmt::AugAssignTarget { target, op, value } => {
+                if self.expression(value)
+                    || !matches!(
+                        op,
+                        BinaryOp::Add
+                            | BinaryOp::Sub
+                            | BinaryOp::Mul
+                            | BinaryOp::Div
+                            | BinaryOp::Mod
+                    )
+                {
+                    return true;
+                }
+                match target {
+                    Expr::Subscript {
+                        value: object,
+                        index,
+                    } => {
+                        self.expression(index)
+                            || !matches!(&**object, Expr::Name(name) if self.is_list(name))
+                    }
+                    _ => true,
+                }
+            }
+            Stmt::Try { .. }
             | Stmt::Assert { .. }
             | Stmt::Del(_)
             | Stmt::With { .. }
@@ -747,6 +776,11 @@ impl Checker<'_> {
             Expr::Name(name) => self.strings.contains(name),
             _ => false,
         }
+    }
+
+    /// Whether `name` is bound to a list the native codegen can index.
+    fn is_list(&self, name: &str) -> bool {
+        self.lists.contains(name) || self.parameter_lists.contains(name)
     }
 
     /// A string argument is native only when the callee declares that

@@ -1170,6 +1170,17 @@ fn native_compiles_list_subscript_and_assignment() {
 }
 
 #[test]
+fn native_compiles_assign_targets_and_aug_assign_target() {
+    let source = write_local_workload(
+        "assign-targets",
+        "a = b = 5\nprint(a)\nprint(b)\nitems = [1, 2, 3]\nitems[0] += 2\nitems[-1] *= 3\na = b = items[1]\nprint(a)\nprint(b)\nprint(items[0])\nprint(items[2])\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_list_subscript_reports_index_error() {
     let source = write_local_workload("list-index-error", "items = [4, 5]\nprint(items[5])\n");
     let ir = rune_bin()
