@@ -733,6 +733,7 @@ impl Checker<'_> {
                     || self.expression(value)
                     || self.expression(index)
             }
+            Expr::Named { target: _, value } => self.expression(value),
             // The native codegen does not lower these yet.
             Expr::Slice { .. }
             | Expr::Tuple(_)

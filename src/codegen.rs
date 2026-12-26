@@ -595,7 +595,7 @@ impl Generator {
         }
     }
 
-    fn expression(&mut self, lines: &mut Vec<String>, expr: &Expr, env: &Env) -> CgValue {
+    fn expression(&mut self, lines: &mut Vec<String>, expr: &Expr, env: &mut Env) -> CgValue {
         match expr {
             Expr::Int(value) => CgValue::Int(value.to_string()),
             Expr::Float(_) => panic!("floats are not compiled"),
@@ -632,6 +632,11 @@ impl Generator {
             Expr::Or { left, right } => self.short_circuit(lines, false, left, right, env),
             Expr::Not(value) => self.not_expr(lines, value, env),
             Expr::Subscript { value, index } => self.subscript(lines, value, index, env),
+            Expr::Named { target, value } => {
+                let value = self.expression(lines, value, env);
+                env.insert(target.clone(), value.clone());
+                value
+            }
             Expr::Slice { .. }
             | Expr::Tuple(_)
             | Expr::Dict(_)
@@ -646,7 +651,7 @@ impl Generator {
     }
 
     /// Python's unary minus on ints and bools, with overflow checking.
-    fn neg(&mut self, lines: &mut Vec<String>, value: &Expr, env: &Env) -> CgValue {
+    fn neg(&mut self, lines: &mut Vec<String>, value: &Expr, env: &mut Env) -> CgValue {
         let value = self.expression(lines, value, env).as_int();
         let temp = self.temp("neg");
         self.checked_int(lines, "sub", "0", &value, &temp);
@@ -654,7 +659,7 @@ impl Generator {
     }
 
     /// Python `not`: always yields a bool, for any truth-testable value.
-    fn not_expr(&mut self, lines: &mut Vec<String>, value: &Expr, env: &Env) -> CgValue {
+    fn not_expr(&mut self, lines: &mut Vec<String>, value: &Expr, env: &mut Env) -> CgValue {
         let value = self.expression(lines, value, env);
         let test = self.truth_test(lines, value);
         let negated = self.temp("not");
@@ -671,7 +676,7 @@ impl Generator {
         is_and: bool,
         left: &Expr,
         right: &Expr,
-        env: &Env,
+        env: &mut Env,
     ) -> CgValue {
         let lhs = self.expression(lines, left, env);
         let lhs_i = lhs.as_int();
@@ -712,7 +717,7 @@ impl Generator {
         condition: &Expr,
         then_value: &Expr,
         else_value: &Expr,
-        env: &Env,
+        env: &mut Env,
     ) -> CgValue {
         let condition = self.expression(lines, condition, env).as_int();
         let test = self.temp("test");
@@ -744,7 +749,7 @@ impl Generator {
         &mut self,
         lines: &mut Vec<String>,
         parts: &[crate::ast::FStringPart],
-        env: &Env,
+        env: &mut Env,
     ) -> CgValue {
         use crate::ast::FStringPart;
         let mut format = String::new();
@@ -834,7 +839,7 @@ impl Generator {
         &mut self,
         lines: &mut Vec<String>,
         nodes: &[crate::element::Node],
-        env: &Env,
+        env: &mut Env,
     ) -> CgValue {
         let mut format = String::new();
         let mut arguments = Vec::new();
@@ -846,7 +851,7 @@ impl Generator {
         &mut self,
         lines: &mut Vec<String>,
         nodes: &[crate::element::Node],
-        env: &Env,
+        env: &mut Env,
     ) -> String {
         match self.element(lines, nodes, env) {
             CgValue::StrPtr(pointer) => pointer,
@@ -858,7 +863,7 @@ impl Generator {
         &mut self,
         lines: &mut Vec<String>,
         nodes: &[crate::element::Node],
-        env: &Env,
+        env: &mut Env,
         format: &mut String,
         arguments: &mut Vec<String>,
     ) {
@@ -992,7 +997,13 @@ impl Generator {
                     }
                     let mut body_format = String::new();
                     let mut body_arguments = Vec::new();
-                    self.element_nodes(lines, body, &scope, &mut body_format, &mut body_arguments);
+                    self.element_nodes(
+                        lines,
+                        body,
+                        &mut scope,
+                        &mut body_format,
+                        &mut body_arguments,
+                    );
                     let CgValue::StrPtr(part) =
                         self.format_buffer(lines, &body_format, body_arguments)
                     else {
@@ -1270,7 +1281,7 @@ impl Generator {
                 if target != "self" {
                     continue;
                 }
-                let value = self.expression(&mut lines, value, &env);
+                let value = self.expression(&mut lines, value, &mut env);
                 let value = self.as_i64(&mut lines, value);
                 let Some(index) = info.fields.iter().position(|field| field.name == *name) else {
                     continue;
@@ -1294,7 +1305,7 @@ impl Generator {
         object: &Expr,
         name: &str,
         args: &[crate::ast::Argument],
-        env: &Env,
+        env: &mut Env,
     ) -> CgValue {
         let object = self.expression(lines, object, env);
         let class = match &object {
@@ -1335,7 +1346,7 @@ impl Generator {
         lines: &mut Vec<String>,
         value: &Expr,
         name: &str,
-        env: &Env,
+        env: &mut Env,
     ) -> CgValue {
         let CgValue::Instance { class, pointer } = self.expression(lines, value, env) else {
             panic!("attribute access needs an instance");
@@ -1379,7 +1390,7 @@ impl Generator {
         object: &str,
         name: &str,
         value: CgValue,
-        env: &Env,
+        env: &mut Env,
     ) {
         let CgValue::Instance { class, pointer } = env
             .get(object)
@@ -1469,7 +1480,7 @@ impl Generator {
         name
     }
 
-    fn list(&mut self, lines: &mut Vec<String>, items: &[Expr], env: &Env) -> CgValue {
+    fn list(&mut self, lines: &mut Vec<String>, items: &[Expr], env: &mut Env) -> CgValue {
         let len = items.len();
         let width = len + 1;
         let ptr = self.temp("list");
@@ -1512,7 +1523,7 @@ impl Generator {
         lines: &mut Vec<String>,
         container: &Expr,
         index: &Expr,
-        env: &Env,
+        env: &mut Env,
     ) -> (String, bool) {
         let value = self.expression(lines, container, env);
         let (base, len, bools) = match value {
@@ -1575,7 +1586,7 @@ impl Generator {
         lines: &mut Vec<String>,
         container: &Expr,
         index: &Expr,
-        env: &Env,
+        env: &mut Env,
     ) -> CgValue {
         let (slot, bools) = self.list_slot(lines, container, index, env);
         let loaded = self.temp("loaded");
@@ -1612,7 +1623,7 @@ impl Generator {
         op: BinaryOp,
         left: &Expr,
         right: &Expr,
-        env: &Env,
+        env: &mut Env,
     ) -> CgValue {
         let left = self.expression(lines, left, env).as_int();
         let right = self.expression(lines, right, env).as_int();
@@ -1661,7 +1672,7 @@ impl Generator {
         lines: &mut Vec<String>,
         name: &str,
         args: &[crate::ast::Argument],
-        env: &Env,
+        env: &mut Env,
     ) -> CgValue {
         let mut evaluated = Vec::with_capacity(args.len());
         for arg in args {
@@ -2324,5 +2335,13 @@ mod tests {
     fn test_try_emit_ir_declines_assert_non_string_message() {
         let items = parser::parse("assert False, x\n").unwrap();
         assert_eq!(try_emit_ir(&items), None);
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_named() {
+        let source = "x = 0\nif (n := 3) > 0:\n    print(n)\nprint(x)\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("named expression should be native-compilable");
+        assert!(ir.contains("define i64 @main"), "{ir}");
     }
 }

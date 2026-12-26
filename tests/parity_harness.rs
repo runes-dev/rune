@@ -1192,6 +1192,17 @@ fn native_assert_reports_error() {
 }
 
 #[test]
+fn native_compiles_named() {
+    let source = write_local_workload(
+        "named-walrus",
+        "x = 0\nif (n := 3) > 0:\n    print(n)\nprint(x)\nif (m := 0):\n    print(\"unreachable\")\nprint(m)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_global() {
     let source = write_local_workload("global-name", "global x\nx = 1\nx = 2\nprint(x)\n");
     assert_native_compiles(&source);
