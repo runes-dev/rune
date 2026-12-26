@@ -1266,6 +1266,17 @@ fn native_compiles_set_comp() {
 }
 
 #[test]
+fn native_compiles_dict_comp() {
+    let source = write_local_workload(
+        "dict-comp",
+        "items = [1, 2, 3]\nd = {x: x * 10 for x in items}\nprint(d[1])\nprint(d[3])\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_global() {
     let source = write_local_workload("global-name", "global x\nx = 1\nx = 2\nprint(x)\n");
     assert_native_compiles(&source);

@@ -677,6 +677,25 @@ impl Generator {
                     env,
                 )
             }
+            Expr::DictComp {
+                key,
+                value,
+                clauses,
+            } => {
+                if clauses.len() != 1 {
+                    panic!("dict comp with multiple clauses is not compiled");
+                }
+                let clause = &clauses[0];
+                self.dict_comp(
+                    lines,
+                    key,
+                    value,
+                    &clause.target,
+                    &clause.iterable,
+                    &clause.condition,
+                    env,
+                )
+            }
             Expr::Named { target, value } => {
                 let value = self.expression(lines, value, env);
                 env.insert(target.clone(), value.clone());
@@ -686,7 +705,6 @@ impl Generator {
             | Expr::Named { .. }
             | Expr::Set(_)
             | Expr::GenExpr { .. }
-            | Expr::DictComp { .. }
             | Expr::Lambda { .. } => panic!("this expression is not compiled"),
         }
     }
@@ -1786,6 +1804,132 @@ impl Generator {
             }
         } else {
             CgValue::ListPtr(format!("%{ptr}"))
+        }
+    }
+
+    /// Builds a dict from `{key: value for target in iterable [if condition]}`.
+    /// Only int keys/values and a single `for` clause are supported.
+    fn dict_comp(
+        &mut self,
+        lines: &mut Vec<String>,
+        key: &Expr,
+        value: &Expr,
+        target: &str,
+        iterable: &Expr,
+        condition: &Option<Expr>,
+        env: &mut Env,
+    ) -> CgValue {
+        let source = self.expression(lines, iterable, env);
+        let (base, len) = match source {
+            CgValue::IntList { ptr, len, .. } => (format!("%{ptr}"), len.to_string()),
+            CgValue::ListPtr(pointer) => {
+                let length = self.temp("dc_len");
+                lines.push(format!("%{length} = load i64, ptr {pointer}"));
+                (pointer, format!("%{length}"))
+            }
+            _ => panic!("dict comp iterable must be a list"),
+        };
+
+        // Allocate dict buffer: header + up to 2 * len(source) slots.
+        let width = self.temp("dc_width");
+        lines.push(format!("%{width} = add i64 %{len}, 1"));
+        let width2 = self.temp("dc_width2");
+        lines.push(format!("%{width2} = mul i64 %{width}, 2"));
+        let bytes = self.temp("dc_bytes");
+        lines.push(format!("%{bytes} = mul i64 %{width2}, 8"));
+        let ptr = self.temp("dc_ptr");
+        lines.push(format!("%{ptr} = call ptr @malloc(i64 %{bytes})"));
+        let header_gep = self.temp("dc_header_gep");
+        lines.push(format!(
+            "%{header_gep} = getelementptr inbounds [%{width2} x i64], ptr %{ptr}, i64 0, i64 0"
+        ));
+        lines.push(format!("store i64 0, ptr %{header_gep}")); // count = 0
+
+        let count_reg = self.temp("dc_count");
+        lines.push(format!("%{count_reg} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{count_reg}"));
+
+        let i_reg = self.temp("dc_i");
+        lines.push(format!("%{i_reg} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{i_reg}"));
+
+        let check = self.block("dc_check");
+        let body = self.block("dc_body");
+        let do_add = self.block("dc_do_add");
+        let skip = self.block("dc_skip");
+        let done = self.block("dc_done");
+
+        lines.push(format!("br label %{check}"));
+        lines.push(format!("{check}:"));
+        let i = self.temp("dc_i_load");
+        lines.push(format!("%{i} = load i64, ptr %{i_reg}"));
+        let cond = self.temp("dc_cond");
+        lines.push(format!("%{cond} = icmp slt i64 %{i}, {len}"));
+        lines.push(format!("br i1 %{cond}, label %{body}, label %{done}"));
+
+        lines.push(format!("{body}:"));
+        let elem_idx = self.temp("dc_elem_idx");
+        lines.push(format!("%{elem_idx} = add i64 %{i}, 1"));
+        let elem_gep = self.temp("dc_elem_gep");
+        lines.push(format!(
+            "%{elem_gep} = getelementptr inbounds i64, ptr {base}, i64 %{elem_idx}"
+        ));
+        let elem_loaded = self.temp("dc_elem_loaded");
+        lines.push(format!("%{elem_loaded} = load i64, ptr %{elem_gep}"));
+        env.insert(target.to_string(), CgValue::Int(format!("%{elem_loaded}")));
+
+        if let Some(cond_expr) = condition {
+            let cond_val = self.expression(lines, cond_expr, env);
+            let cond_test = self.truth_test(lines, cond_val);
+            lines.push(format!(
+                "br i1 %{cond_test}, label %{do_add}, label %{skip}"
+            ));
+        } else {
+            lines.push(format!("br label %{do_add}"));
+        }
+
+        lines.push(format!("{do_add}:"));
+        let key_val = self.expression(lines, key, env);
+        let key_i = self.as_i64(lines, key_val);
+        let val_val = self.expression(lines, value, env);
+        let val_i = self.as_i64(lines, val_val);
+        let count = self.temp("dc_count_load");
+        lines.push(format!("%{count} = load i64, ptr %{count_reg}"));
+        let key_idx = self.temp("dc_key_idx");
+        lines.push(format!("%{key_idx} = mul i64 %{count}, 2"));
+        let key_off = self.temp("dc_key_off");
+        lines.push(format!("%{key_off} = add i64 %{key_idx}, 1"));
+        let key_slot = self.temp("dc_key_slot");
+        lines.push(format!(
+            "%{key_slot} = getelementptr inbounds i64, ptr %{ptr}, i64 %{key_off}"
+        ));
+        lines.push(format!("store i64 {key_i}, ptr %{key_slot}"));
+        let val_idx = self.temp("dc_val_idx");
+        lines.push(format!("%{val_idx} = add i64 %{key_idx}, 2"));
+        let val_slot = self.temp("dc_val_slot");
+        lines.push(format!(
+            "%{val_slot} = getelementptr inbounds i64, ptr %{ptr}, i64 %{val_idx}"
+        ));
+        lines.push(format!("store i64 {val_i}, ptr %{val_slot}"));
+        let next_count = self.temp("dc_next_count");
+        lines.push(format!("%{next_count} = add i64 %{count}, 1"));
+        lines.push(format!("store i64 %{next_count}, ptr %{count_reg}"));
+        lines.push(format!("br label %{skip}"));
+
+        lines.push(format!("{skip}:"));
+        let next_i = self.temp("dc_next_i");
+        lines.push(format!("%{next_i} = add i64 %{i}, 1"));
+        lines.push(format!("store i64 %{next_i}, ptr %{i_reg}"));
+        lines.push(format!("br label %{check}"));
+
+        lines.push(format!("{done}:"));
+        let final_count = self.temp("dc_final_count");
+        lines.push(format!("%{final_count} = load i64, ptr %{count_reg}"));
+        lines.push(format!("store i64 %{final_count}, ptr %{header_gep}"));
+
+        CgValue::Dict {
+            ptr: format!("%{ptr}"),
+            len: 0, // placeholder; real count is in the header
         }
     }
 
@@ -2944,6 +3088,15 @@ mod tests {
         let source = "items = [1, 2, 3, 4, 5]\nsquares = {x * x for x in items}\nprint(4 in squares)\nprint(25 in squares)\nprint(10 in squares)\n";
         let items = parser::parse(source).unwrap();
         let ir = try_emit_ir(&items).expect("set comp should be native-compilable");
+        assert!(ir.contains("define i64 @main"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_dict_comp() {
+        let source =
+            "items = [1, 2, 3]\nd = {x: x * 10 for x in items}\nprint(d[1])\nprint(d[3])\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("dict comp should be native-compilable");
         assert!(ir.contains("define i64 @main"), "{ir}");
     }
 }

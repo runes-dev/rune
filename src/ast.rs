@@ -772,6 +772,18 @@ impl Checker<'_> {
                             || c.condition.iter().any(|cond| self.expression(cond))
                     })
             }
+            Expr::DictComp {
+                key,
+                value,
+                clauses,
+            } => {
+                self.expression(key)
+                    || self.expression(value)
+                    || clauses.iter().any(|c| {
+                        self.expression(&c.iterable)
+                            || c.condition.iter().any(|cond| self.expression(cond))
+                    })
+            }
             Expr::Set(_)
             | Expr::SetComp { .. }
             | Expr::GenExpr { .. }
