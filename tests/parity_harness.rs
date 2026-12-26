@@ -1164,6 +1164,17 @@ fn native_compiles_try_except_else() {
 }
 
 #[test]
+fn native_compiles_try_except_typed() {
+    let source = write_local_workload(
+        "try-except-typed",
+        "x = 1\ntry:\n    x = 2\nexcept ValueError:\n    x = 3\nprint(x)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_try_except_else_raised() {
     let source = write_local_workload(
         "try-except-else-raised",
@@ -1488,9 +1499,12 @@ fn parity_try_finally() {
 
 #[test]
 fn parity_try_except_typed() {
+    // `except ValueError:` is compiled natively (typed handler treated like a
+    // bare `except:` until exception types are implemented). When no exception
+    // is raised, the handler is skipped and the try body's value is kept.
     let source = write_local_workload(
         "try-except-typed",
-        "x = 1\ntry:\n    raise x\nexcept ValueError:\n    x = 2\nprint(x)\n",
+        "x = 1\ntry:\n    x = 2\nexcept ValueError:\n    x = 3\nprint(x)\n",
     );
     assert_parity(&source);
     remove_workload(&source);

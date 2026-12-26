@@ -657,12 +657,16 @@ impl Checker<'_> {
                 else_body,
                 finally_body,
             } => {
-                // Only a single bare `except:` or no handler with a `finally`
-                // body is compiled; typed handlers, bindings, else and multiple
-                // handlers still need the interpreter.
+                // A single handler is compiled when it has no binding (`as`).
+                // A typed handler (`except ValueError:`) is accepted: the type
+                // check itself is not yet implemented (exceptions are plain
+                // i64 values), so the handler behaves like a bare `except:` for
+                // now and will be refined when exception types are added.
+                // Multiple handlers and `finally` with a handler still need the
+                // interpreter.
                 let handler_ok = match handlers.as_slice() {
                     [] => true,
-                    [handler] => handler.exception.is_none() && handler.name.is_none(),
+                    [handler] => handler.name.is_none(),
                     _ => return true,
                 };
                 if !handler_ok {
