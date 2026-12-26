@@ -33,6 +33,8 @@ enum CgValue {
         ptr: String,
         len: usize,
         element: Option<String>,
+        /// Whether every element is a bool, so subscripting prints True/False.
+        bools: bool,
     },
     ListPtr(String),
     Instance {
@@ -309,6 +311,19 @@ impl Generator {
                     let value = self.expression(lines, value, env);
                     env.insert(name.clone(), value);
                 }
+                Stmt::SetSubscript {
+                    object,
+                    index,
+                    value,
+                } => {
+                    let target = Expr::Name(object.clone());
+                    let (slot, _) = self.list_slot(lines, &target, index, env);
+                    let value = self.expression(lines, value, env).as_int();
+                    lines.push(format!("store i64 {value}, ptr {slot}"));
+                    if let Some(CgValue::IntList { bools, .. }) = env.get_mut(object) {
+                        *bools = false;
+                    }
+                }
                 Stmt::AugAssign { name, op, value } => {
                     let left = env
                         .get(name)
@@ -365,7 +380,6 @@ impl Generator {
                 }
                 Stmt::AugAssignTarget { .. }
                 | Stmt::AssignTargets { .. }
-                | Stmt::SetSubscript { .. }
                 | Stmt::Try { .. }
                 | Stmt::Assert { .. }
                 | Stmt::Del(_)
@@ -577,8 +591,8 @@ impl Generator {
             Expr::And { left, right } => self.short_circuit(lines, true, left, right, env),
             Expr::Or { left, right } => self.short_circuit(lines, false, left, right, env),
             Expr::Not(value) => self.not_expr(lines, value, env),
-            Expr::Subscript { .. }
-            | Expr::Slice { .. }
+            Expr::Subscript { value, index } => self.subscript(lines, value, index, env),
+            Expr::Slice { .. }
             | Expr::Tuple(_)
             | Expr::Dict(_)
             | Expr::Named { .. }
@@ -1371,10 +1385,14 @@ impl Generator {
         ));
         lines.push(format!("store i64 {len}, ptr %{header}"));
         let mut element = None;
+        let mut bools = true;
         for (index, item) in items.iter().enumerate() {
             let value = self.expression(lines, item, env);
             if let CgValue::Instance { class, .. } = &value {
                 element = Some(class.clone());
+            }
+            if !matches!(value, CgValue::Bool(_)) {
+                bools = false;
             }
             let value = self.as_i64(lines, value);
             let slot = self.temp("slot");
@@ -1384,7 +1402,94 @@ impl Generator {
             ));
             lines.push(format!("store i64 {value}, ptr %{slot}"));
         }
-        CgValue::IntList { ptr, len, element }
+        CgValue::IntList {
+            ptr,
+            len,
+            element,
+            bools,
+        }
+    }
+
+    /// Emits bounds-checked indexing into an integer list and returns the
+    /// element slot pointer. Negative indices follow Python semantics.
+    fn list_slot(
+        &mut self,
+        lines: &mut Vec<String>,
+        container: &Expr,
+        index: &Expr,
+        env: &Env,
+    ) -> (String, bool) {
+        let value = self.expression(lines, container, env);
+        let (base, len, bools) = match value {
+            CgValue::IntList {
+                ptr, len, bools, ..
+            } => (format!("%{ptr}"), len.to_string(), bools),
+            CgValue::ListPtr(pointer) => {
+                let length = self.temp("len");
+                lines.push(format!("%{length} = load i64, ptr {pointer}"));
+                (pointer, format!("%{length}"), false)
+            }
+            _ => panic!("subscript needs a list in codegen"),
+        };
+        let idx = self.expression(lines, index, env).as_int();
+        let idx_slot = self.temp("idx");
+        lines.push(format!("%{idx_slot} = alloca i64"));
+        lines.push(format!("store i64 {idx}, ptr %{idx_slot}"));
+        let negative = self.temp("negative");
+        lines.push(format!("%{negative} = icmp slt i64 {idx}, 0"));
+        let adjust = self.block("idx_adjust");
+        let check = self.block("idx_check");
+        lines.push(format!(
+            "br i1 %{negative}, label %{adjust}, label %{check}"
+        ));
+        lines.push(format!("{adjust}:"));
+        let fixed = self.temp("fixed");
+        lines.push(format!("%{fixed} = add i64 {idx}, {len}"));
+        lines.push(format!("store i64 %{fixed}, ptr %{idx_slot}"));
+        lines.push(format!("br label %{check}"));
+        lines.push(format!("{check}:"));
+        let pos = self.temp("pos");
+        lines.push(format!("%{pos} = load i64, ptr %{idx_slot}"));
+        let low = self.temp("low");
+        lines.push(format!("%{low} = icmp slt i64 %{pos}, 0"));
+        let high = self.temp("high");
+        lines.push(format!("%{high} = icmp sge i64 %{pos}, {len}"));
+        let bad = self.temp("bad");
+        lines.push(format!("%{bad} = or i1 %{low}, %{high}"));
+        let ok = self.block("idx_ok");
+        let err = self.block("idx_err");
+        lines.push(format!("br i1 %{bad}, label %{err}, label %{ok}"));
+        lines.push(format!("{err}:"));
+        let message = self.string_global("IndexError: list index out of range\n");
+        lines.push(format!("call i32 (ptr, ...) @printf(ptr @{message})"));
+        lines.push("call void @exit(i32 1)".to_string());
+        lines.push("unreachable".to_string());
+        lines.push(format!("{ok}:"));
+        let offset = self.temp("offset");
+        lines.push(format!("%{offset} = add i64 %{pos}, 1"));
+        let slot = self.temp("slot");
+        lines.push(format!(
+            "%{slot} = getelementptr inbounds i64, ptr {base}, i64 %{offset}"
+        ));
+        (format!("%{slot}"), bools)
+    }
+
+    /// Reads an integer list element at an index.
+    fn subscript(
+        &mut self,
+        lines: &mut Vec<String>,
+        container: &Expr,
+        index: &Expr,
+        env: &Env,
+    ) -> CgValue {
+        let (slot, bools) = self.list_slot(lines, container, index, env);
+        let loaded = self.temp("loaded");
+        lines.push(format!("%{loaded} = load i64, ptr {slot}"));
+        if bools {
+            CgValue::Bool(format!("%{loaded}"))
+        } else {
+            CgValue::Int(format!("%{loaded}"))
+        }
     }
 
     fn binary(
@@ -2013,6 +2118,24 @@ mod tests {
     #[test]
     fn test_try_emit_ir_declines_negation_of_string() {
         let items = parser::parse("print(-\"a\")\n").unwrap();
+        assert_eq!(try_emit_ir(&items), None);
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_list_subscript_and_assignment() {
+        let source =
+            "items = [4, 5, 6]\nprint(items[0])\nprint(items[-1])\nitems[1] = 9\nprint(items[1])\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items)
+            .expect("list subscript and item assignment should be native-compilable");
+        assert!(ir.contains("idx_ok"), "{ir}");
+        assert!(ir.contains("idx_err"), "{ir}");
+        assert!(ir.contains("idx_adjust"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_slice_subscript() {
+        let items = parser::parse("print([1, 2][0:1])\n").unwrap();
         assert_eq!(try_emit_ir(&items), None);
     }
 }

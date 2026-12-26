@@ -606,9 +606,17 @@ impl Checker<'_> {
             Stmt::Break | Stmt::Continue => self.loops == 0,
             // Augmented assignment on targets and multi-target
             // assignment stay in the interpreter.
+            Stmt::SetSubscript {
+                object,
+                index,
+                value,
+            } => {
+                !(self.lists.contains(object) || self.parameter_lists.contains(object))
+                    || self.expression(index)
+                    || self.expression(value)
+            }
             Stmt::AugAssignTarget { .. }
             | Stmt::AssignTargets { .. }
-            | Stmt::SetSubscript { .. }
             | Stmt::Try { .. }
             | Stmt::Assert { .. }
             | Stmt::Del(_)
@@ -690,9 +698,13 @@ impl Checker<'_> {
                 self.expression(left) || self.expression(right)
             }
             Expr::Not(value) => self.expression(value),
+            Expr::Subscript { value, index } => {
+                matches!(&**index, Expr::Slice { .. })
+                    || self.expression(value)
+                    || self.expression(index)
+            }
             // The native codegen does not lower these yet.
-            Expr::Subscript { .. }
-            | Expr::Slice { .. }
+            Expr::Slice { .. }
             | Expr::Tuple(_)
             | Expr::Dict(_)
             | Expr::Named { .. }

@@ -1157,3 +1157,36 @@ fn native_compiles_unary_negation() {
     assert_parity(&source);
     remove_workload(&source);
 }
+
+#[test]
+fn native_compiles_list_subscript_and_assignment() {
+    let source = write_local_workload(
+        "list-subscript",
+        "items = [4, 5, 6]\nprint(items[0])\nprint(items[-1])\nitems[1] = 9\nprint(items[1])\ni = 2\nprint(items[i - 2])\nitems[-2] = 7\nprint(items[1])\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_list_subscript_reports_index_error() {
+    let source = write_local_workload("list-index-error", "items = [4, 5]\nprint(items[5])\n");
+    let ir = rune_bin()
+        .arg(&source)
+        .arg("--emit-ir")
+        .output()
+        .expect("emit native IR");
+    assert_eq!(ir.status.code().unwrap_or(-1), 0);
+    let native = run_rune_native(&source);
+    assert_eq!(native.status, 1);
+    assert!(
+        String::from_utf8_lossy(&native.stdout).contains("IndexError: list index out of range"),
+        "native stdout: {}",
+        String::from_utf8_lossy(&native.stdout)
+    );
+    let fallback = run_rune_fallback(&source);
+    let cpython = run_cpython(&source);
+    assert_same("fallback/cpython", &source, &fallback, &cpython);
+    remove_workload(&source);
+}
