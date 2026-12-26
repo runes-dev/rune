@@ -748,6 +748,7 @@ impl Checker<'_> {
                 self.expression(value) || self.expression(index)
             }
             Expr::Named { target: _, value } => self.expression(value),
+            Expr::Lambda { .. } => false,
             // The native codegen does not lower these yet.
             Expr::Slice { start, stop, step } => {
                 step.is_some()
@@ -760,8 +761,7 @@ impl Checker<'_> {
             | Expr::SetComp { .. }
             | Expr::GenExpr { .. }
             | Expr::ListComp { .. }
-            | Expr::DictComp { .. }
-            | Expr::Lambda { .. } => true,
+            | Expr::DictComp { .. } => true,
             Expr::Dict(entries) => entries
                 .iter()
                 .any(|(k, v)| self.expression(k) || self.expression(v)),
@@ -788,8 +788,7 @@ impl Checker<'_> {
             | Expr::SetComp { .. }
             | Expr::GenExpr { .. }
             | Expr::ListComp { .. }
-            | Expr::DictComp { .. }
-            | Expr::Lambda { .. } => true,
+            | Expr::DictComp { .. } => true,
             Expr::Call { name, args } => self.call(name, args),
             Expr::FString(parts) => parts.iter().any(|part| match part {
                 FStringPart::Text(_) => false,

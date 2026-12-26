@@ -42,6 +42,12 @@ enum CgValue {
         ptr: String,
         len: usize,
     },
+    /// A compiled lambda function: `name` is the synthetic function symbol,
+    /// `pointer` is its entry point register.
+    Fn {
+        name: String,
+        pointer: String,
+    },
     ListPtr(String),
     Instance {
         class: String,
@@ -78,6 +84,8 @@ struct Generator {
     overflow_used: bool,
     /// Active loop targets: (continue_label, break_label).
     loop_stack: Vec<(String, String)>,
+    /// Compiled lambda functions waiting to be emitted at module level.
+    lambdas: Vec<(String, Vec<String>)>,
 }
 
 #[derive(Clone, Default)]
@@ -178,6 +186,10 @@ impl Generator {
         }
         for function in &functions {
             function_lines.extend(self.function(function));
+        }
+        for (name, lines) in &self.lambdas {
+            self.signatures.insert(name.clone(), Vec::new());
+            function_lines.extend(lines.clone());
         }
         let main_lines = self.main(&body);
         let lines = vec![
@@ -701,6 +713,54 @@ impl Generator {
                 env.insert(target.clone(), value.clone());
                 value
             }
+            Expr::Lambda {
+                parameters,
+                defaults,
+                body,
+            } => {
+                if defaults.iter().any(Option::is_some) || parameters.len() != 1 {
+                    panic!("lambda with defaults or multiple params is not compiled");
+                }
+                let [param] = parameters.as_slice() else {
+                    panic!("lambda with zero or multiple params is not compiled");
+                };
+                let lambda_name = format!("rune_lambda_{}", self.next);
+                self.next += 1;
+
+                // Build the lambda function body: entry -> eval body -> ret.
+                let mut lambda_lines = Vec::new();
+                lambda_lines.push(format!(
+                    "define i64 @{}(i64 %{{}}) {{",
+                    symbol(&lambda_name)
+                ));
+                lambda_lines.push("entry:".to_string());
+                lambda_lines.push("%retval = alloca i64".to_string());
+                lambda_lines.push("store i64 0, ptr %retval".to_string());
+
+                // Bind the parameter to %0 (first arg).
+                let param_slot = self.temp("lambda_param");
+                lambda_lines.push(format!("%{} = alloca i64", param_slot));
+                lambda_lines.push(format!("store i64 %0, ptr %{}", param_slot));
+
+                // Evaluate the body with the parameter bound.
+                let mut lambda_env = Env::new();
+                lambda_env.insert(param.clone(), CgValue::Int(format!("%{}", param_slot)));
+                let body_value = self.expression(&mut lambda_lines, body, &mut lambda_env);
+                let body_i = self.as_i64(&mut lambda_lines, body_value);
+                lambda_lines.push(format!("store i64 {}, ptr %retval", body_i));
+                lambda_lines.push(format!("br label %exit"));
+                lambda_lines.push("exit:".to_string());
+                lambda_lines.push("%result = load i64, ptr %retval".to_string());
+                lambda_lines.push("ret i64 %result".to_string());
+                lambda_lines.push("}".to_string());
+
+                self.lambdas.push((lambda_name.clone(), lambda_lines));
+
+                CgValue::Fn {
+                    name: lambda_name.clone(),
+                    pointer: lambda_name.clone(),
+                }
+            }
             Expr::Slice { .. }
             | Expr::Named { .. }
             | Expr::Set(_)
@@ -847,6 +907,7 @@ impl Generator {
                         CgValue::IntList { .. }
                         | CgValue::ListPtr(_)
                         | CgValue::Dict { .. }
+                        | CgValue::Fn { .. }
                         | CgValue::Instance { .. } => {
                             panic!("f-string of this value not supported in codegen")
                         }
@@ -1220,6 +1281,11 @@ impl Generator {
                 lines.push(format!("%{test} = icmp ne i64 {len}, 0"));
                 test
             }
+            CgValue::Fn { .. } => {
+                let test = self.temp("test");
+                lines.push(format!("%{test} = icmp ne i64 1, 0"));
+                test
+            }
             CgValue::ListPtr(pointer) => {
                 let length = self.temp("len");
                 lines.push(format!("%{length} = load i64, ptr {pointer}"));
@@ -1277,6 +1343,7 @@ impl Generator {
             CgValue::IntList { .. }
             | CgValue::ListPtr(_)
             | CgValue::Dict { .. }
+            | CgValue::Fn { .. }
             | CgValue::Instance { .. } => {
                 panic!("this value cannot be rendered")
             }
@@ -2338,7 +2405,13 @@ impl Generator {
         for arg in args {
             evaluated.push((arg.name.clone(), self.expression(lines, &arg.value, env)));
         }
-        if name == "print" {
+        // Resolve a lambda stored in a variable to its synthetic function name.
+        let resolved_name = if let Some(CgValue::Fn { name: fn_name, .. }) = env.get(name) {
+            fn_name.as_str()
+        } else {
+            name
+        };
+        if resolved_name == "print" {
             let [(_, value)] = evaluated.as_slice() else {
                 panic!("print expects one argument in codegen");
             };
@@ -2376,13 +2449,14 @@ impl Generator {
                 CgValue::IntList { .. }
                 | CgValue::ListPtr(_)
                 | CgValue::Dict { .. }
+                | CgValue::Fn { .. }
                 | CgValue::Instance { .. } => {
                     panic!("print of this value not supported in codegen")
                 }
             }
             return CgValue::Int("0".to_string());
         }
-        if name == "sum" {
+        if resolved_name == "sum" {
             let [(_, value)] = evaluated.as_slice() else {
                 panic!("sum expects one argument in codegen");
             };
@@ -2432,8 +2506,8 @@ impl Generator {
             lines.push(format!("%{result} = load i64, ptr %{total}"));
             return CgValue::Int(format!("%{result}"));
         }
-        let values = self.ordered_arguments(name, evaluated);
-        let arguments = self.call_arguments(lines, name, values);
+        let values = self.ordered_arguments(resolved_name, evaluated);
+        let arguments = self.call_arguments(lines, resolved_name, values);
         if self.classes.contains_key(name) {
             let object = self.temp("object");
             lines.push(format!(
@@ -2510,8 +2584,8 @@ impl Generator {
             CgValue::StrPtr(pointer) => pointer,
             CgValue::IntList { ptr, .. } => format!("%{ptr}"),
             CgValue::ListPtr(pointer) => pointer,
-            CgValue::Dict { .. } => {
-                panic!("dict cannot be converted to pointer")
+            CgValue::Dict { .. } | CgValue::Fn { .. } => {
+                panic!("dict or function cannot be converted to pointer")
             }
             CgValue::Int(value) | CgValue::Bool(value) => {
                 let pointer = self.temp("ptr");
@@ -2545,8 +2619,8 @@ impl Generator {
                 lines.push(format!("%{integer} = ptrtoint ptr %{ptr} to i64"));
                 format!("%{integer}")
             }
-            CgValue::Dict { .. } => {
-                panic!("dict cannot be converted to i64")
+            CgValue::Dict { .. } | CgValue::Fn { .. } => {
+                panic!("dict or function cannot be converted to i64")
             }
             CgValue::ListPtr(pointer) => {
                 let integer = self.temp("int");
@@ -3097,6 +3171,14 @@ mod tests {
             "items = [1, 2, 3]\nd = {x: x * 10 for x in items}\nprint(d[1])\nprint(d[3])\n";
         let items = parser::parse(source).unwrap();
         let ir = try_emit_ir(&items).expect("dict comp should be native-compilable");
+        assert!(ir.contains("define i64 @main"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_lambda() {
+        let source = "f = lambda x: x + 1\nprint(f(5))\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("lambda should be native-compilable");
         assert!(ir.contains("define i64 @main"), "{ir}");
     }
 }
