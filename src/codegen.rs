@@ -404,12 +404,14 @@ impl Generator {
                         panic!("del of an undefined name is not compiled");
                     }
                 }
+                Stmt::Global(_) | Stmt::Nonlocal(_) => {
+                    // Scope declarations only: no codegen needed, the flat env
+                    // already treats every name as module-level.
+                }
                 Stmt::Try { .. }
                 | Stmt::Assert { .. }
                 | Stmt::With { .. }
                 | Stmt::FunctionDef(_)
-                | Stmt::Global(_)
-                | Stmt::Nonlocal(_)
                 | Stmt::Import { .. }
                 | Stmt::FromImport { .. }
                 | Stmt::Raise(_) => panic!("this statement is not compiled"),
@@ -2284,5 +2286,13 @@ mod tests {
     fn test_try_emit_ir_declines_del_of_undefined_name() {
         let items = parser::parse("del missing\n").unwrap();
         assert_eq!(try_emit_ir(&items), None);
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_global() {
+        let source = "global x\nx = 1\nx = 2\nprint(x)\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("global scope declaration should be native-compilable");
+        assert!(ir.contains("define i64 @main"), "{ir}");
     }
 }

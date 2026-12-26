@@ -1170,6 +1170,14 @@ fn native_compiles_list_subscript_and_assignment() {
 }
 
 #[test]
+fn native_compiles_global() {
+    let source = write_local_workload("global-name", "global x\nx = 1\nx = 2\nprint(x)\n");
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_del() {
     let source = write_local_workload(
         "del-name",

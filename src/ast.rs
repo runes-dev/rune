@@ -647,12 +647,11 @@ impl Checker<'_> {
                 }
             }
             Stmt::Del(_) => false,
+            Stmt::Global(_) | Stmt::Nonlocal(_) => false,
             Stmt::Try { .. }
             | Stmt::Assert { .. }
             | Stmt::With { .. }
             | Stmt::FunctionDef(_)
-            | Stmt::Global(_)
-            | Stmt::Nonlocal(_)
             | Stmt::Import { .. }
             | Stmt::FromImport { .. }
             | Stmt::Raise(_) => true,
