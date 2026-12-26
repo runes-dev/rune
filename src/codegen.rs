@@ -640,6 +640,20 @@ impl Generator {
             Expr::Subscript { value, index } => self.subscript(lines, value, index, env),
             Expr::Tuple(items) => self.list(lines, items, env),
             Expr::Dict(entries) => self.dict(lines, entries, env),
+            Expr::ListComp { element, clauses } => {
+                if clauses.len() != 1 {
+                    panic!("list comp with multiple clauses is not compiled");
+                }
+                let clause = &clauses[0];
+                self.list_comp(
+                    lines,
+                    element,
+                    &clause.target,
+                    &clause.iterable,
+                    &clause.condition,
+                    env,
+                )
+            }
             Expr::Named { target, value } => {
                 let value = self.expression(lines, value, env);
                 env.insert(target.clone(), value.clone());
@@ -650,7 +664,6 @@ impl Generator {
             | Expr::Set(_)
             | Expr::SetComp { .. }
             | Expr::GenExpr { .. }
-            | Expr::ListComp { .. }
             | Expr::DictComp { .. }
             | Expr::Lambda { .. } => panic!("this expression is not compiled"),
         }
@@ -1631,6 +1644,117 @@ impl Generator {
         lines.push(format!("br label %{done}"));
         lines.push(format!("{done}:"));
         CgValue::Int(format!("%{loaded}"))
+    }
+
+    /// Builds a list from `[element for target in iterable [if condition]]`.
+    /// Only int elements and a single `for` clause are supported. The result
+    /// is allocated with the source length as an upper bound and the real
+    /// count is stored in the header at the end.
+    fn list_comp(
+        &mut self,
+        lines: &mut Vec<String>,
+        element: &Expr,
+        target: &str,
+        iterable: &Expr,
+        condition: &Option<Expr>,
+        env: &mut Env,
+    ) -> CgValue {
+        let source = self.expression(lines, iterable, env);
+        let (base, len) = match source {
+            CgValue::IntList { ptr, len, .. } => (format!("%{ptr}"), len.to_string()),
+            CgValue::ListPtr(pointer) => {
+                let length = self.temp("lc_len");
+                lines.push(format!("%{length} = load i64, ptr {pointer}"));
+                (pointer, format!("%{length}"))
+            }
+            _ => panic!("list comp iterable must be a list"),
+        };
+
+        // Allocate result buffer: header + up to len(source) elements.
+        let width = self.temp("lc_width");
+        lines.push(format!("%{width} = add i64 {len}, 1"));
+        let bytes = self.temp("lc_bytes");
+        lines.push(format!("%{bytes} = mul i64 %{width}, 8"));
+        let ptr = self.temp("lc_ptr");
+        lines.push(format!("%{ptr} = call ptr @malloc(i64 %{bytes})"));
+        let header_gep = self.temp("lc_header_gep");
+        lines.push(format!(
+            "%{header_gep} = getelementptr inbounds [{width} x i64], ptr %{ptr}, i64 0, i64 0"
+        ));
+        lines.push(format!("store i64 0, ptr %{header_gep}")); // count = 0
+
+        let count_reg = self.temp("lc_count");
+        lines.push(format!("%{count_reg} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{count_reg}"));
+
+        let i_reg = self.temp("lc_i");
+        lines.push(format!("%{i_reg} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{i_reg}"));
+
+        let check = self.block("lc_check");
+        let body = self.block("lc_body");
+        let do_add = self.block("lc_do_add");
+        let skip = self.block("lc_skip");
+        let done = self.block("lc_done");
+
+        lines.push(format!("br label %{check}"));
+        lines.push(format!("{check}:"));
+        let i = self.temp("lc_i_load");
+        lines.push(format!("%{i} = load i64, ptr %{i_reg}"));
+        let cond = self.temp("lc_cond");
+        lines.push(format!("%{cond} = icmp slt i64 %{i}, {len}"));
+        lines.push(format!("br i1 %{cond}, label %{body}, label %{done}"));
+
+        lines.push(format!("{body}:"));
+        let elem_idx = self.temp("lc_elem_idx");
+        lines.push(format!("%{elem_idx} = add i64 %{i}, 1"));
+        let elem_gep = self.temp("lc_elem_gep");
+        lines.push(format!(
+            "%{elem_gep} = getelementptr inbounds i64, ptr {base}, i64 %{elem_idx}"
+        ));
+        let elem_loaded = self.temp("lc_elem_loaded");
+        lines.push(format!("%{elem_loaded} = load i64, ptr %{elem_gep}"));
+        env.insert(target.to_string(), CgValue::Int(format!("%{elem_loaded}")));
+
+        if let Some(cond_expr) = condition {
+            let cond_val = self.expression(lines, cond_expr, env);
+            let cond_test = self.truth_test(lines, cond_val);
+            lines.push(format!(
+                "br i1 %{cond_test}, label %{do_add}, label %{skip}"
+            ));
+        } else {
+            lines.push(format!("br label %{do_add}"));
+        }
+
+        lines.push(format!("{do_add}:"));
+        let elem_val = self.expression(lines, element, env);
+        let elem_val_i = self.as_i64(lines, elem_val);
+        let count = self.temp("lc_count_load");
+        lines.push(format!("%{count} = load i64, ptr %{count_reg}"));
+        let store_idx = self.temp("lc_store_idx");
+        lines.push(format!("%{store_idx} = add i64 %{count}, 1"));
+        let store_gep = self.temp("lc_store_gep");
+        lines.push(format!(
+            "%{store_gep} = getelementptr inbounds i64, ptr %{ptr}, i64 %{store_idx}"
+        ));
+        lines.push(format!("store i64 {elem_val_i}, ptr %{store_gep}"));
+        let next_count = self.temp("lc_next_count");
+        lines.push(format!("%{next_count} = add i64 %{count}, 1"));
+        lines.push(format!("store i64 %{next_count}, ptr %{count_reg}"));
+        lines.push(format!("br label %{skip}"));
+
+        lines.push(format!("{skip}:"));
+        let next_i = self.temp("lc_next_i");
+        lines.push(format!("%{next_i} = add i64 %{i}, 1"));
+        lines.push(format!("store i64 %{next_i}, ptr %{i_reg}"));
+        lines.push(format!("br label %{check}"));
+
+        lines.push(format!("{done}:"));
+        let final_count = self.temp("lc_final_count");
+        lines.push(format!("%{final_count} = load i64, ptr %{count_reg}"));
+        lines.push(format!("store i64 %{final_count}, ptr %{header_gep}"));
+
+        CgValue::ListPtr(format!("%{ptr}"))
     }
 
     /// Emits bounds-checked indexing into an integer list and returns the
@@ -2661,5 +2785,21 @@ mod tests {
         let source = "d = {\"a\": 1}\n";
         let items = parser::parse(source).unwrap();
         assert_eq!(try_emit_ir(&items), None);
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_list_comp() {
+        let source = "items = [1, 2, 3, 4, 5]\nsquares = [x * x for x in items]\nprint(squares[0])\nprint(squares[4])\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("list comp should be native-compilable");
+        assert!(ir.contains("define i64 @main"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_list_comp_with_if() {
+        let source = "items = [1, 2, 3, 4, 5]\nevens = [x for x in items if x % 2 == 0]\nprint(evens[0])\nprint(evens[1])\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("list comp with if should be native-compilable");
+        assert!(ir.contains("define i64 @main"), "{ir}");
     }
 }

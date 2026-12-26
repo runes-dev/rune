@@ -1233,6 +1233,17 @@ fn native_compiles_dict() {
 }
 
 #[test]
+fn native_compiles_list_comp() {
+    let source = write_local_workload(
+        "list-comp",
+        "items = [1, 2, 3, 4, 5]\nsquares = [x * x for x in items]\nprint(squares[0])\nprint(squares[4])\nevens = [x for x in items if x % 2 == 0]\nprint(evens[0])\nprint(evens[1])\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_global() {
     let source = write_local_workload("global-name", "global x\nx = 1\nx = 2\nprint(x)\n");
     assert_native_compiles(&source);
