@@ -290,7 +290,7 @@ impl Generator {
         let main_lines = self.main(&body);
         let lines = vec![
             "@rune_fmt = private constant [6 x i8] c\"%lld\\0A\\00\"".to_string(),
-            "@rune_fmt_f = private constant [3 x i8] c\"%f\\00\"".to_string(),
+            "@rune_fmt_f = private constant [3 x i8] c\"%g\\00\"".to_string(),
             "@rune_str_fmt = private constant [4 x i8] c\"%s\\0A\\00\"".to_string(),
             "declare i32 @printf(ptr, ...)".to_string(),
             "declare i32 @snprintf(ptr, i64, ptr, ...)".to_string(),
@@ -838,7 +838,7 @@ impl Generator {
     fn expression(&mut self, lines: &mut Vec<String>, expr: &Expr, env: &mut Env) -> CgValue {
         match expr {
             Expr::Int(value) => CgValue::Int(value.to_string()),
-            Expr::Float(value) => CgValue::Float(value.to_string()),
+            Expr::Float(value) => CgValue::Float(float_literal(*value)),
             Expr::Neg(value) => self.neg(lines, value, env),
             Expr::String(value) => CgValue::Str(self.string_global(value)),
             Expr::Name(name) => match env.get(name).cloned() {
@@ -1134,7 +1134,7 @@ impl Generator {
                         CgValue::Bool(value) => {
                             format.push_str("%s");
                             let pointer = self.bool_text(lines, &value);
-                            arguments.push(format!("ptr {pointer}"));
+                            arguments.push(format!("ptr %{pointer}"));
                         }
                         CgValue::StrPtr(pointer) => {
                             format.push_str("%s");
@@ -1475,7 +1475,7 @@ impl Generator {
         let when_false = self.string_pointer(lines, "False");
         let chosen = self.temp("booltext");
         lines.push(format!(
-            "%{chosen} = select i1 %{test}, ptr {when_true}, ptr {when_false}"
+            "%{chosen} = select i1 %{test}, ptr %{when_true}, ptr %{when_false}"
         ));
         chosen
     }
@@ -1505,7 +1505,7 @@ impl Generator {
                 lines.push(format!(
                     "%{pointer} = getelementptr inbounds [{len} x i8], ptr @{global}, i64 0, i64 0"
                 ));
-                self.pointer_test(lines, &pointer)
+                self.pointer_test(lines, &format!("%{pointer}"))
             }
             CgValue::StrPtr(pointer) => self.pointer_test(lines, &pointer),
             CgValue::IntList { len, .. } => {
@@ -1567,7 +1567,7 @@ impl Generator {
             CgValue::Bool(value) => {
                 format.push_str("%s");
                 let pointer = self.bool_text(lines, &value);
-                arguments.push(format!("ptr {pointer}"));
+                arguments.push(format!("ptr %{pointer}"));
             }
             CgValue::Str(global) => {
                 format.push_str("%s");
@@ -1942,7 +1942,8 @@ impl Generator {
         let CgValue::Dict { ptr, len } = self.expression(lines, container, env) else {
             panic!("subscript needs a dict in codegen");
         };
-        let key_val = self.expression(lines, key, env).as_int();
+        let key = self.expression(lines, key, env);
+        let key_val = self.as_i64(lines, key);
 
         let count = self.temp("dict_count");
         lines.push(format!("%{count} = load i64, ptr %{ptr}"));
@@ -1953,13 +1954,14 @@ impl Generator {
         let body = self.block("dict_body");
         let done = self.block("dict_done");
         let found = self.block("dict_found");
+        let next = self.block("dict_next");
         let not_found = self.block("dict_not_found");
         lines.push(format!("br label %{check}"));
         lines.push(format!("{check}:"));
         let i = self.temp("dict_i_load");
         lines.push(format!("%{i} = load i64, ptr %{i_reg}"));
         let cond = self.temp("dict_cond");
-        lines.push(format!("%{cond} = icmp slt i64 %{i}, %{len}"));
+        lines.push(format!("%{cond} = icmp slt i64 %{i}, %{count}"));
         lines.push(format!("br i1 %{cond}, label %{body}, label %{not_found}"));
         lines.push(format!("{body}:"));
         let key_idx = self.temp("dict_key_idx");
@@ -1973,9 +1975,9 @@ impl Generator {
         let stored_key = self.temp("dict_stored_key");
         lines.push(format!("%{stored_key} = load i64, ptr %{key_gep}"));
         let eq = self.temp("dict_eq");
-        lines.push(format!("%{eq} = icmp eq i64 %{stored_key}, %{key_val}"));
-        lines.push(format!("br i1 %{eq}, label %{found}, label %{done}"));
-        lines.push(format!("{done}:"));
+        lines.push(format!("%{eq} = icmp eq i64 %{stored_key}, {key_val}"));
+        lines.push(format!("br i1 %{eq}, label %{found}, label %{next}"));
+        lines.push(format!("{next}:"));
         let next_i = self.temp("dict_next_i");
         lines.push(format!("%{next_i} = add i64 %{i}, 1"));
         lines.push(format!("store i64 %{next_i}, ptr %{i_reg}"));
@@ -1992,6 +1994,9 @@ impl Generator {
         let loaded = self.temp("dict_loaded");
         lines.push(format!("%{loaded} = load i64, ptr %{val_gep}"));
         lines.push(format!("br label %{done}"));
+        lines.push(format!("{not_found}:"));
+        lines.push(format!("call i32 @exit(i32 1)"));
+        lines.push(format!("unreachable"));
         lines.push(format!("{done}:"));
         CgValue::Int(format!("%{loaded}"))
     }
@@ -2030,7 +2035,7 @@ impl Generator {
         lines.push(format!("%{ptr} = call ptr @malloc(i64 %{bytes})"));
         let header_gep = self.temp("lc_header_gep");
         lines.push(format!(
-            "%{header_gep} = getelementptr inbounds [{width} x i64], ptr %{ptr}, i64 0, i64 0"
+            "%{header_gep} = getelementptr inbounds i64, ptr %{ptr}, i64 0"
         ));
         lines.push(format!("store i64 0, ptr %{header_gep}")); // count = 0
 
@@ -2107,7 +2112,7 @@ impl Generator {
 
         if is_set {
             CgValue::IntList {
-                ptr: format!("%{ptr}"),
+                ptr,
                 len: 0, // placeholder; real count is in the header
                 element: Some("set".to_string()),
                 bools: false,
@@ -2142,7 +2147,7 @@ impl Generator {
 
         // Allocate dict buffer: header + up to 2 * len(source) slots.
         let width = self.temp("dc_width");
-        lines.push(format!("%{width} = add i64 %{len}, 1"));
+        lines.push(format!("%{width} = add i64 {len}, 1"));
         let width2 = self.temp("dc_width2");
         lines.push(format!("%{width2} = mul i64 %{width}, 2"));
         let bytes = self.temp("dc_bytes");
@@ -2151,7 +2156,7 @@ impl Generator {
         lines.push(format!("%{ptr} = call ptr @malloc(i64 %{bytes})"));
         let header_gep = self.temp("dc_header_gep");
         lines.push(format!(
-            "%{header_gep} = getelementptr inbounds [%{width2} x i64], ptr %{ptr}, i64 0, i64 0"
+            "%{header_gep} = getelementptr inbounds i64, ptr %{ptr}, i64 0"
         ));
         lines.push(format!("store i64 0, ptr %{header_gep}")); // count = 0
 
@@ -2238,7 +2243,7 @@ impl Generator {
         lines.push(format!("store i64 %{final_count}, ptr %{header_gep}"));
 
         CgValue::Dict {
-            ptr: format!("%{ptr}"),
+            ptr,
             len: 0, // placeholder; real count is in the header
         }
     }
@@ -2254,7 +2259,8 @@ impl Generator {
         let CgValue::IntList { ptr, len, .. } = self.expression(lines, container, env) else {
             panic!("set membership needs a set in codegen");
         };
-        let key_val = self.expression(lines, key, env).as_int();
+        let key = self.expression(lines, key, env);
+        let key_val = self.as_i64(lines, key);
 
         let result_reg = self.temp("set_result");
         lines.push(format!("%{result_reg} = alloca i64"));
@@ -2275,7 +2281,7 @@ impl Generator {
         let i = self.temp("set_i_load");
         lines.push(format!("%{i} = load i64, ptr %{i_reg}"));
         let cond = self.temp("set_cond");
-        lines.push(format!("%{cond} = icmp slt i64 %{i}, %{len}"));
+        lines.push(format!("%{cond} = icmp slt i64 %{i}, {len}"));
         lines.push(format!("br i1 %{cond}, label %{body}, label %{done}"));
         lines.push(format!("{body}:"));
         let elem_idx = self.temp("set_elem_idx");
@@ -2287,7 +2293,7 @@ impl Generator {
         let stored = self.temp("set_stored");
         lines.push(format!("%{stored} = load i64, ptr %{elem_gep}"));
         let eq = self.temp("set_eq");
-        lines.push(format!("%{eq} = icmp eq i64 %{stored}, %{key_val}"));
+        lines.push(format!("%{eq} = icmp eq i64 %{stored}, {key_val}"));
         lines.push(format!("br i1 %{eq}, label %{found}, label %{next}"));
         lines.push(format!("{found}:"));
         lines.push(format!("store i64 1, ptr %{result_reg}"));
@@ -2300,7 +2306,7 @@ impl Generator {
         lines.push(format!("{done}:"));
         let loaded = self.temp("set_loaded");
         lines.push(format!("%{loaded} = load i64, ptr %{result_reg}"));
-        CgValue::Bool(format!("%{loaded}"))
+        CgValue::Bool(loaded)
     }
 
     /// Emits bounds-checked indexing into an integer list and returns the
@@ -2427,7 +2433,8 @@ impl Generator {
         let start_reg = self.temp("slice_start");
         lines.push(format!("%{start_reg} = alloca i64"));
         if let Some(s) = start {
-            let s_val = self.expression(lines, s, env).as_int();
+            let start_value = self.expression(lines, s, env);
+            let s_val = self.as_i64(lines, start_value);
             lines.push(format!("store i64 {s_val}, ptr %{start_reg}"));
         } else {
             lines.push(format!("store i64 0, ptr %{start_reg}"));
@@ -2435,7 +2442,8 @@ impl Generator {
         let stop_reg = self.temp("slice_stop");
         lines.push(format!("%{stop_reg} = alloca i64"));
         if let Some(s) = stop {
-            let s_val = self.expression(lines, s, env).as_int();
+            let stop_value = self.expression(lines, s, env);
+            let s_val = self.as_i64(lines, stop_value);
             lines.push(format!("store i64 {s_val}, ptr %{stop_reg}"));
         } else {
             lines.push(format!("store i64 {len_val}, ptr %{stop_reg}"));
@@ -2465,7 +2473,7 @@ impl Generator {
             let clamped = self.temp("slice_clamped");
             lines.push(format!("%{clamped} = select i1 %{low}, i64 0, i64 %{val}"));
             let high = self.temp("slice_high");
-            lines.push(format!("%{high} = icmp sgt i64 %{clamped}, i64 {len_val}"));
+            lines.push(format!("%{high} = icmp sgt i64 %{clamped}, {len_val}"));
             let clamped2 = self.temp("slice_clamped2");
             lines.push(format!(
                 "%{clamped2} = select i1 %{high}, i64 {len_val}, i64 %{clamped}"
@@ -2486,21 +2494,20 @@ impl Generator {
         lines.push(format!(
             "%{size0} = select i1 %{size_neg}, i64 0, i64 %{size}"
         ));
-        lines.push(format!("store i64 %{size0}, ptr %{stop_reg}"));
         let size_val = format!("%{size0}");
 
         // Alloue le nouveau enregistrement (header + size éléments).
         let width = self.temp("slice_width");
-        lines.push(format!("%{width} = add i64 %{size_val}, 1"));
+        lines.push(format!("%{width} = add i64 {size_val}, 1"));
         let bytes = self.temp("slice_bytes");
         lines.push(format!("%{bytes} = mul i64 %{width}, 8"));
         let new_ptr = self.temp("slice_new_ptr");
         lines.push(format!("%{new_ptr} = call ptr @malloc(i64 %{bytes})"));
         let header = self.temp("slice_header");
         lines.push(format!(
-            "%{header} = getelementptr inbounds [%{width} x i64], ptr %{new_ptr}, i64 0, i64 0"
+            "%{header} = getelementptr inbounds i64, ptr %{new_ptr}, i64 0"
         ));
-        lines.push(format!("store i64 %{size0}, ptr %{header}"));
+        lines.push(format!("store i64 {size_val}, ptr %{header}"));
 
         // Boucle de copie : pour i de 0 à size-1, copier container[start+i] vers new[i+1].
         let i_reg = self.temp("slice_i");
@@ -2514,7 +2521,7 @@ impl Generator {
         let i_val = self.temp("slice_i_val");
         lines.push(format!("%{i_val} = load i64, ptr %{i_reg}"));
         let copy_cond = self.temp("slice_copy_cond");
-        lines.push(format!("%{copy_cond} = icmp slt i64 %{i_val}, %{size_val}"));
+        lines.push(format!("%{copy_cond} = icmp slt i64 %{i_val}, {size_val}"));
         lines.push(format!(
             "br i1 %{copy_cond}, label %{copy_body}, label %{copy_done}"
         ));
@@ -2784,7 +2791,7 @@ impl Generator {
                     let pointer = self.bool_text(lines, bool_value);
                     let temp = self.temp("call");
                     lines.push(format!(
-                        "%{temp} = call i32 (ptr, ...) @printf(ptr @rune_str_fmt, ptr {pointer})"
+                        "%{temp} = call i32 (ptr, ...) @printf(ptr @rune_str_fmt, ptr %{pointer})"
                     ));
                 }
                 CgValue::StrPtr(pointer) => {
@@ -2802,13 +2809,14 @@ impl Generator {
                         fmt
                     ));
                     let temp = self.temp("float_call");
+                    let operand = self.float_operand(value);
                     lines.push(format!(
                         "%{} = call i32 (i8*, i64, i8*, ...) @snprintf(i8* %{}, i64 128, i8* %{}, double {})",
-                        temp, buf, fmt, value
+                        temp, buf, fmt, operand
                     ));
                     let ptr = self.temp("float_ptr");
                     lines.push(format!(
-                        "%{} = call i32 (ptr, ...) @printf(ptr @rune_str_fmt, ptr %{}",
+                        "%{} = call i32 (ptr, ...) @printf(ptr @rune_str_fmt, ptr %{})",
                         ptr, buf
                     ));
                 }
@@ -2889,7 +2897,7 @@ impl Generator {
         let temp = self.temp("call");
         lines.push(format!(
             "%{temp} = call i64 @rune_{}({})",
-            sanitize(name),
+            sanitize(resolved_name),
             arguments.join(", ")
         ));
         match self.pointer_returns.get(name) {
@@ -2959,6 +2967,16 @@ impl Generator {
                 format!("%{pointer}")
             }
             CgValue::Instance { pointer, .. } => pointer,
+        }
+    }
+
+    /// Formate une valeur `CgValue::Float` comme opérande LLVM `double`.
+    /// Les constantes littérales (ex. `3.5`, `-2`) sont retournées telles
+    /// quelles ; les registres (ex. `fadd2`) reçoivent un préfixe `%`.
+    fn float_operand(&self, value: &str) -> String {
+        match value.chars().next() {
+            Some(c) if c.is_ascii_digit() || c == '.' || c == '-' => value.to_string(),
+            _ => format!("%{value}"),
         }
     }
 
@@ -3061,6 +3079,23 @@ impl Generator {
 
     fn block(&mut self, prefix: &str) -> String {
         self.temp(prefix)
+    }
+}
+
+/// Formate un littéral flottant Python pour LLVM IR. LLVM exige une virgule
+/// décimale dans les constantes `double` (par exemple `2.0`, pas `2`).
+fn float_literal(value: f64) -> String {
+    let s = value.to_string();
+    if s.contains('.')
+        || s.contains('e')
+        || s.contains('E')
+        || s == "inf"
+        || s == "-inf"
+        || s == "nan"
+    {
+        s
+    } else {
+        format!("{s}.0")
     }
 }
 
