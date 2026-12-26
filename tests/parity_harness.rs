@@ -1135,3 +1135,14 @@ fn native_compiles_break_and_continue_in_for_loop() {
     assert_parity(&source);
     remove_workload(&source);
 }
+
+#[test]
+fn native_compiles_and_or_not() {
+    let source = write_local_workload(
+        "and-or-not",
+        "print(not False)\nprint(not 0)\nprint(not [])\nprint(not \"\")\nprint(0 and 9223372036854775807)\nprint(1 or 9223372036854775807)\nprint(0 and (9223372036854775807 + 1))\nprint(1 or (9223372036854775807 + 1))\nprint((1 < 2) and (3 < 4))\nprint((1 > 2) or (3 < 4))\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}

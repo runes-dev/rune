@@ -686,11 +686,12 @@ impl Checker<'_> {
                         BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Le | BinaryOp::Ge | BinaryOp::Add
                     ) && (self.is_string(left) || self.is_string(right)))
             }
+            Expr::And { left, right } | Expr::Or { left, right } => {
+                self.expression(left) || self.expression(right)
+            }
+            Expr::Not(value) => self.expression(value),
             // The native codegen does not lower these yet.
-            Expr::And { .. }
-            | Expr::Or { .. }
-            | Expr::Not(_)
-            | Expr::Subscript { .. }
+            Expr::Subscript { .. }
             | Expr::Slice { .. }
             | Expr::Tuple(_)
             | Expr::Dict(_)

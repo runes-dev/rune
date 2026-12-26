@@ -574,10 +574,10 @@ impl Generator {
             Expr::MethodCall { object, name, args } => {
                 self.method_call(lines, object, name, args, env)
             }
-            Expr::And { .. }
-            | Expr::Or { .. }
-            | Expr::Not(_)
-            | Expr::Subscript { .. }
+            Expr::And { left, right } => self.short_circuit(lines, true, left, right, env),
+            Expr::Or { left, right } => self.short_circuit(lines, false, left, right, env),
+            Expr::Not(value) => self.not_expr(lines, value, env),
+            Expr::Subscript { .. }
             | Expr::Slice { .. }
             | Expr::Tuple(_)
             | Expr::Dict(_)
@@ -588,6 +588,59 @@ impl Generator {
             | Expr::ListComp { .. }
             | Expr::DictComp { .. }
             | Expr::Lambda { .. } => panic!("this expression is not compiled"),
+        }
+    }
+
+    /// Python `not`: always yields a bool, for any truth-testable value.
+    fn not_expr(&mut self, lines: &mut Vec<String>, value: &Expr, env: &Env) -> CgValue {
+        let value = self.expression(lines, value, env);
+        let test = self.truth_test(lines, value);
+        let negated = self.temp("not");
+        lines.push(format!("%{negated} = xor i1 %{test}, true"));
+        self.bool_value(lines, &negated)
+    }
+
+    /// Short-circuit `and`/`or` that returns the operand Python returns.
+    /// Only uniform bool or int operands lower natively; mixed types and
+    /// strings/lists decline to the interpreter through `try_emit_ir`.
+    fn short_circuit(
+        &mut self,
+        lines: &mut Vec<String>,
+        is_and: bool,
+        left: &Expr,
+        right: &Expr,
+        env: &Env,
+    ) -> CgValue {
+        let lhs = self.expression(lines, left, env);
+        let lhs_i = lhs.as_int();
+        let lhs_test = self.temp("logictest");
+        lines.push(format!("%{lhs_test} = icmp ne i64 {lhs_i}, 0"));
+        let rhs_label = self.block("logic_rhs");
+        let merge_label = self.block("logic_merge");
+        let slot = self.temp("logicval");
+        lines.push(format!("%{slot} = alloca i64"));
+        lines.push(format!("store i64 {lhs_i}, ptr %{slot}"));
+        if is_and {
+            lines.push(format!(
+                "br i1 %{lhs_test}, label %{rhs_label}, label %{merge_label}"
+            ));
+        } else {
+            lines.push(format!(
+                "br i1 %{lhs_test}, label %{merge_label}, label %{rhs_label}"
+            ));
+        }
+        lines.push(format!("{rhs_label}:"));
+        let rhs = self.expression(lines, right, env);
+        let rhs_i = rhs.as_int();
+        lines.push(format!("store i64 {rhs_i}, ptr %{slot}"));
+        lines.push(format!("br label %{merge_label}"));
+        lines.push(format!("{merge_label}:"));
+        let result = self.temp("logicres");
+        lines.push(format!("%{result} = load i64, ptr %{slot}"));
+        match (lhs, rhs) {
+            (CgValue::Bool(_), CgValue::Bool(_)) => CgValue::Bool(format!("%{result}")),
+            (CgValue::Int(_), CgValue::Int(_)) => CgValue::Int(format!("%{result}")),
+            _ => panic!("mixed short-circuit operands are not compiled"),
         }
     }
 
@@ -1917,6 +1970,28 @@ mod tests {
     #[test]
     fn test_try_emit_ir_declines_break_outside_loop() {
         let items = parser::parse("break\n").unwrap();
+        assert_eq!(try_emit_ir(&items), None);
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_not() {
+        let items = parser::parse("print(not False)\nprint(not 0)\n").unwrap();
+        let ir = try_emit_ir(&items).expect("not should be native-compilable");
+        assert!(ir.contains("xor i1"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_short_circuit_and_or() {
+        let source =
+            "a = 0 and 9223372036854775807\nb = 1 or 9223372036854775807\nprint(a)\nprint(b)\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("short-circuit and/or should be native-compilable");
+        assert!(ir.contains("logicval"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_mixed_short_circuit_operands() {
+        let items = parser::parse("print(False and 5)\n").unwrap();
         assert_eq!(try_emit_ir(&items), None);
     }
 }
