@@ -1225,6 +1225,14 @@ fn native_compiles_tuple() {
 }
 
 #[test]
+fn native_compiles_dict() {
+    let source = write_local_workload("dict", "d = {1: 10, 2: 20}\nprint(d[1])\nprint(d[2])\n");
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_global() {
     let source = write_local_workload("global-name", "global x\nx = 1\nx = 2\nprint(x)\n");
     assert_native_compiles(&source);

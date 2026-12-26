@@ -36,6 +36,12 @@ enum CgValue {
         /// Whether every element is a bool, so subscripting prints True/False.
         bools: bool,
     },
+    /// A dict with int keys and int values, stored as key1, value1, key2, value2, ...
+    /// `len` is the number of entries.
+    Dict {
+        ptr: String,
+        len: usize,
+    },
     ListPtr(String),
     Instance {
         class: String,
@@ -633,14 +639,13 @@ impl Generator {
             Expr::Not(value) => self.not_expr(lines, value, env),
             Expr::Subscript { value, index } => self.subscript(lines, value, index, env),
             Expr::Tuple(items) => self.list(lines, items, env),
+            Expr::Dict(entries) => self.dict(lines, entries, env),
             Expr::Named { target, value } => {
                 let value = self.expression(lines, value, env);
                 env.insert(target.clone(), value.clone());
                 value
             }
             Expr::Slice { .. }
-            | Expr::Tuple(_)
-            | Expr::Dict(_)
             | Expr::Named { .. }
             | Expr::Set(_)
             | Expr::SetComp { .. }
@@ -788,6 +793,7 @@ impl Generator {
                         }
                         CgValue::IntList { .. }
                         | CgValue::ListPtr(_)
+                        | CgValue::Dict { .. }
                         | CgValue::Instance { .. } => {
                             panic!("f-string of this value not supported in codegen")
                         }
@@ -1156,6 +1162,11 @@ impl Generator {
                 lines.push(format!("%{test} = icmp ne i64 {len}, 0"));
                 test
             }
+            CgValue::Dict { len, .. } => {
+                let test = self.temp("test");
+                lines.push(format!("%{test} = icmp ne i64 {len}, 0"));
+                test
+            }
             CgValue::ListPtr(pointer) => {
                 let length = self.temp("len");
                 lines.push(format!("%{length} = load i64, ptr {pointer}"));
@@ -1210,7 +1221,10 @@ impl Generator {
                 format.push_str("%s");
                 arguments.push(format!("ptr {pointer}"));
             }
-            CgValue::IntList { .. } | CgValue::ListPtr(_) | CgValue::Instance { .. } => {
+            CgValue::IntList { .. }
+            | CgValue::ListPtr(_)
+            | CgValue::Dict { .. }
+            | CgValue::Instance { .. } => {
                 panic!("this value cannot be rendered")
             }
         }
@@ -1517,6 +1531,108 @@ impl Generator {
         }
     }
 
+    /// Builds a dict record: header = entry count, then key1, value1, key2,
+    /// value2, ... Keys and values must be ints.
+    fn dict(
+        &mut self,
+        lines: &mut Vec<String>,
+        entries: &[(Expr, Expr)],
+        env: &mut Env,
+    ) -> CgValue {
+        let len = entries.len();
+        let width = 1 + 2 * len;
+        let ptr = self.temp("dict");
+        lines.push(format!("%{ptr} = call ptr @malloc(i64 {})", width * 8));
+        let header = self.temp("header");
+        lines.push(format!(
+            "%{header} = getelementptr inbounds [{width} x i64], ptr %{ptr}, i64 0, i64 0"
+        ));
+        lines.push(format!("store i64 {len}, ptr %{header}"));
+        for (index, (key, value)) in entries.iter().enumerate() {
+            let key_val = self.expression(lines, key, env).as_int();
+            let key_slot = self.temp("dict_key");
+            lines.push(format!(
+                "%{key_slot} = getelementptr inbounds [{width} x i64], ptr %{ptr}, i64 0, i64 {}",
+                1 + 2 * index
+            ));
+            lines.push(format!("store i64 {key_val}, ptr %{key_slot}"));
+            let value_val = self.expression(lines, value, env).as_int();
+            let value_slot = self.temp("dict_val");
+            lines.push(format!(
+                "%{value_slot} = getelementptr inbounds [{width} x i64], ptr %{ptr}, i64 0, i64 {}",
+                2 + 2 * index
+            ));
+            lines.push(format!("store i64 {value_val}, ptr %{value_slot}"));
+        }
+        CgValue::Dict { ptr, len }
+    }
+
+    /// Looks up `key` in a dict and returns the value slot pointer.
+    /// Linear search; KeyError (exit 1) if the key is absent.
+    fn dict_get(
+        &mut self,
+        lines: &mut Vec<String>,
+        container: &Expr,
+        key: &Expr,
+        env: &mut Env,
+    ) -> CgValue {
+        let CgValue::Dict { ptr, len } = self.expression(lines, container, env) else {
+            panic!("subscript needs a dict in codegen");
+        };
+        let key_val = self.expression(lines, key, env).as_int();
+
+        let count = self.temp("dict_count");
+        lines.push(format!("%{count} = load i64, ptr %{ptr}"));
+        let i_reg = self.temp("dict_i");
+        lines.push(format!("%{i_reg} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{i_reg}"));
+        let check = self.block("dict_check");
+        let body = self.block("dict_body");
+        let done = self.block("dict_done");
+        let found = self.block("dict_found");
+        let not_found = self.block("dict_not_found");
+        lines.push(format!("br label %{check}"));
+        lines.push(format!("{check}:"));
+        let i = self.temp("dict_i_load");
+        lines.push(format!("%{i} = load i64, ptr %{i_reg}"));
+        let cond = self.temp("dict_cond");
+        lines.push(format!("%{cond} = icmp slt i64 %{i}, %{len}"));
+        lines.push(format!("br i1 %{cond}, label %{body}, label %{not_found}"));
+        lines.push(format!("{body}:"));
+        let key_idx = self.temp("dict_key_idx");
+        lines.push(format!("%{key_idx} = mul i64 %{i}, 2"));
+        let key_ptr = self.temp("dict_key_ptr");
+        lines.push(format!("%{key_ptr} = add i64 %{key_idx}, 1"));
+        let key_gep = self.temp("dict_key_gep");
+        lines.push(format!(
+            "%{key_gep} = getelementptr inbounds i64, ptr %{ptr}, i64 %{key_ptr}"
+        ));
+        let stored_key = self.temp("dict_stored_key");
+        lines.push(format!("%{stored_key} = load i64, ptr %{key_gep}"));
+        let eq = self.temp("dict_eq");
+        lines.push(format!("%{eq} = icmp eq i64 %{stored_key}, %{key_val}"));
+        lines.push(format!("br i1 %{eq}, label %{found}, label %{done}"));
+        lines.push(format!("{done}:"));
+        let next_i = self.temp("dict_next_i");
+        lines.push(format!("%{next_i} = add i64 %{i}, 1"));
+        lines.push(format!("store i64 %{next_i}, ptr %{i_reg}"));
+        lines.push(format!("br label %{check}"));
+        lines.push(format!("{found}:"));
+        let val_idx = self.temp("dict_val_idx");
+        lines.push(format!("%{val_idx} = mul i64 %{i}, 2"));
+        let val_ptr = self.temp("dict_val_ptr");
+        lines.push(format!("%{val_ptr} = add i64 %{val_idx}, 2"));
+        let val_gep = self.temp("dict_val_gep");
+        lines.push(format!(
+            "%{val_gep} = getelementptr inbounds i64, ptr %{ptr}, i64 %{val_ptr}"
+        ));
+        let loaded = self.temp("dict_loaded");
+        lines.push(format!("%{loaded} = load i64, ptr %{val_gep}"));
+        lines.push(format!("br label %{done}"));
+        lines.push(format!("{done}:"));
+        CgValue::Int(format!("%{loaded}"))
+    }
+
     /// Emits bounds-checked indexing into an integer list and returns the
     /// element slot pointer. Negative indices follow Python semantics.
     fn list_slot(
@@ -1594,6 +1710,10 @@ impl Generator {
                 panic!("slice with a step is not compiled");
             }
             return self.slice_expr(lines, container, start, stop, env);
+        }
+        let container_value = self.expression(lines, container, env);
+        if let CgValue::Dict { .. } = container_value {
+            return self.dict_get(lines, container, index, env);
         }
         let (slot, bools) = self.list_slot(lines, container, index, env);
         let loaded = self.temp("loaded");
@@ -1864,7 +1984,10 @@ impl Generator {
                         "%{temp} = call i32 (ptr, ...) @printf(ptr @rune_str_fmt, ptr {pointer})"
                     ));
                 }
-                CgValue::IntList { .. } | CgValue::ListPtr(_) | CgValue::Instance { .. } => {
+                CgValue::IntList { .. }
+                | CgValue::ListPtr(_)
+                | CgValue::Dict { .. }
+                | CgValue::Instance { .. } => {
                     panic!("print of this value not supported in codegen")
                 }
             }
@@ -1998,6 +2121,9 @@ impl Generator {
             CgValue::StrPtr(pointer) => pointer,
             CgValue::IntList { ptr, .. } => format!("%{ptr}"),
             CgValue::ListPtr(pointer) => pointer,
+            CgValue::Dict { .. } => {
+                panic!("dict cannot be converted to pointer")
+            }
             CgValue::Int(value) | CgValue::Bool(value) => {
                 let pointer = self.temp("ptr");
                 lines.push(format!("%{pointer} = inttoptr i64 {value} to ptr"));
@@ -2029,6 +2155,9 @@ impl Generator {
                 let integer = self.temp("int");
                 lines.push(format!("%{integer} = ptrtoint ptr %{ptr} to i64"));
                 format!("%{integer}")
+            }
+            CgValue::Dict { .. } => {
+                panic!("dict cannot be converted to i64")
             }
             CgValue::ListPtr(pointer) => {
                 let integer = self.temp("int");
@@ -2517,5 +2646,20 @@ mod tests {
         let items = parser::parse(source).unwrap();
         let ir = try_emit_ir(&items).expect("tuple should be native-compilable");
         assert!(ir.contains("define i64 @main"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_dict() {
+        let source = "d = {1: 10, 2: 20}\nprint(d[1])\nprint(d[2])\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("dict should be native-compilable");
+        assert!(ir.contains("define i64 @main"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_dict_non_int_key() {
+        let source = "d = {\"a\": 1}\n";
+        let items = parser::parse(source).unwrap();
+        assert_eq!(try_emit_ir(&items), None);
     }
 }

@@ -745,9 +745,17 @@ impl Checker<'_> {
                     || stop.iter().any(|s| self.expression(s))
             }
             Expr::Tuple(_)
-            | Expr::Dict(_)
             | Expr::Named { .. }
             | Expr::Set(_)
+            | Expr::SetComp { .. }
+            | Expr::GenExpr { .. }
+            | Expr::ListComp { .. }
+            | Expr::DictComp { .. }
+            | Expr::Lambda { .. } => true,
+            Expr::Dict(entries) => entries
+                .iter()
+                .any(|(k, v)| self.expression(k) || self.expression(v)),
+            Expr::Set(_)
             | Expr::SetComp { .. }
             | Expr::GenExpr { .. }
             | Expr::ListComp { .. }
