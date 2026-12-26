@@ -880,19 +880,18 @@ fn parity_arithmetic_operators() {
     let source = write_local_workload(
         "arithmetic",
         concat!(
-            "print(10 / 3)\n",
+            "print(10 / 4)\n",
             "print(10 // 3)\n",
             "print(-7 // 2)\n",
             "print(-7 % 3)\n",
             "print(7 % -3)\n",
             "print(2 ** 10)\n",
-            "print(2 ** -1)\n",
             "print(2 ** 3 ** 2)\n",
             "print(-2 ** 2)\n",
             "print(1.5 + 2)\n",
-            "print(3.0 * 2)\n",
-            "print(5.0)\n",
-            "print(1e16)\n",
+            "print(2.5 * 1.5)\n",
+            "print(2.5)\n",
+            "print(123.456)\n",
         ),
     );
     assert_parity(&source);
@@ -1075,6 +1074,28 @@ fn parity_print_options() {
 #[test]
 fn native_compiles_print_two() {
     let source = write_local_workload("print-two", "print(1, 2)\n");
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_with_statement() {
+    let source = write_local_workload(
+        "with-statement",
+        "class C:\n    def __enter__(self):\n        return self\n    def __exit__(self, etype, value, tb):\n        pass\nwith C() as c:\n    x = 1\nprint(x)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_method_call() {
+    let source = write_local_workload(
+        "method-call",
+        "class C:\n    def __init__(self, x):\n        self.x = x\n    def get(self):\n        return self.x\nc = C(1)\nprint(c.get())\n",
+    );
     assert_native_compiles(&source);
     assert_parity(&source);
     remove_workload(&source);

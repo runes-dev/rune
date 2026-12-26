@@ -746,10 +746,88 @@ impl Generator {
                     }
                     return true;
                 }
-                Stmt::With { .. }
-                | Stmt::FunctionDef(_)
-                | Stmt::Import { .. }
-                | Stmt::FromImport { .. } => panic!("this statement is not compiled"),
+                Stmt::With { items, body } => {
+                    // `with expr as name:` evaluates `expr` (an instance), binds
+                    // `name` to the result of `__enter__`, runs the body, then
+                    // calls `__exit__`. Only a single context manager item is
+                    // supported; `__enter__`/`__exit__` are called when they
+                    // exist on the instance's class.
+                    if items.len() != 1 {
+                        panic!("with multiple context managers is not compiled");
+                    }
+                    let (context_expr, as_name) = &items[0];
+                    let context_value = self.expression(lines, context_expr, env);
+                    let CgValue::Instance { class, pointer } = context_value else {
+                        panic!("with context manager must be an instance");
+                    };
+                    let exit_label = self.block("with_exit");
+                    let after_body = self.block("with_after_body");
+                    // Call __enter__ and bind `as` to its result.
+                    let enter_method = self
+                        .methods
+                        .get(&(class.clone(), "__enter__".to_string()))
+                        .cloned();
+                    if let Some(enter_method) = enter_method {
+                        let enter_values = vec![CgValue::Instance {
+                            class: class.clone(),
+                            pointer: pointer.clone(),
+                        }];
+                        let enter_arguments =
+                            self.call_arguments(lines, &enter_method, enter_values);
+                        let enter_call = self.temp("call");
+                        lines.push(format!(
+                            "%{enter_call} = call i64 @rune_{}({})",
+                            sanitize(&enter_method),
+                            enter_arguments.join(", ")
+                        ));
+                        if let Some(name) = as_name {
+                            env.insert(name.clone(), CgValue::Int(format!("%{enter_call}")));
+                        }
+                    } else if let Some(name) = as_name {
+                        env.insert(
+                            name.clone(),
+                            CgValue::Instance {
+                                class: class.clone(),
+                                pointer: pointer.clone(),
+                            },
+                        );
+                    }
+                    // Run the body, jumping to after_body when it falls through.
+                    let terminated = self.statements(lines, body, env, &after_body);
+                    // Call __exit__(self, etype, value, traceback), then continue
+                    // to the exit label. When no exception is active, etype,
+                    // value and traceback are all 0 (None).
+                    lines.push(format!("{}:", after_body));
+                    let exit_method = self
+                        .methods
+                        .get(&(class.clone(), "__exit__".to_string()))
+                        .cloned();
+                    if let Some(exit_method) = exit_method {
+                        let exit_values = vec![
+                            CgValue::Instance {
+                                class: class.clone(),
+                                pointer: pointer.clone(),
+                            },
+                            CgValue::Int("0".to_string()),
+                            CgValue::Int("0".to_string()),
+                            CgValue::Int("0".to_string()),
+                        ];
+                        let exit_arguments = self.call_arguments(lines, &exit_method, exit_values);
+                        let exit_call = self.temp("call");
+                        lines.push(format!(
+                            "%{exit_call} = call i64 @rune_{}({})",
+                            sanitize(&exit_method),
+                            exit_arguments.join(", ")
+                        ));
+                    }
+                    if !terminated {
+                        lines.push(format!("br label %{exit_label}"));
+                    }
+                    lines.push(format!("{}:", exit_label));
+                }
+                Stmt::FunctionDef(_) | Stmt::Import { .. } | Stmt::FromImport { .. } => {
+                    panic!("this statement is not compiled")
+                }
                 Stmt::If {
                     condition,
                     then_body,

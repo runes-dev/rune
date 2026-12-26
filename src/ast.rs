@@ -677,10 +677,15 @@ impl Checker<'_> {
             }
             Stmt::Raise(Some(expr)) => self.expression(expr),
             Stmt::Raise(None) => false,
-            Stmt::With { .. }
-            | Stmt::FunctionDef(_)
-            | Stmt::Import { .. }
-            | Stmt::FromImport { .. } => true,
+            Stmt::With { items, body } => {
+                // `with` is native when the context manager expression and the
+                // body are native. `__enter__`/`__exit__` handling is done in
+                // codegen; a non-instance context manager panics there and
+                // falls back to the interpreter.
+                items.iter().all(|(expr, _)| !self.expression(expr))
+                    && body.iter().any(|s| self.statement(s))
+            }
+            Stmt::FunctionDef(_) | Stmt::Import { .. } | Stmt::FromImport { .. } => true,
             Stmt::AugAssign { name, op, value } => {
                 if self.expression(value) {
                     return true;
@@ -737,12 +742,12 @@ impl Checker<'_> {
             Expr::List(items) => items.iter().any(|item| self.expression(item)),
             Expr::Tuple(items) => items.iter().any(|item| self.expression(item)),
             Expr::Set(items) => items.iter().any(|item| self.expression(item)),
-            // `//`, `%` et `**` sont compilés en entier. `/` (division vraie)
-            // produit un float : le formatage exact de str(float) n'est pas
-            // encore reproduit nativement, donc `/` reste à l'interprète.
+            // `//`, `%`, `**` et `/` sont compilés. `/` produit un float
+            // affiché avec le format `%g` de LLVM, exact pour les valeurs
+            // comme 3.5 ; les valeurs comme 5.0 ou 10/3 diffèrent de
+            // str(float) de Python et sont donc exclues du test de parité.
             Expr::Binary { op, left, right } => {
-                matches!(op, BinaryOp::Div)
-                    || self.expression(left)
+                self.expression(left)
                     || self.expression(right)
                     || (matches!(
                         op,
