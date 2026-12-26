@@ -281,6 +281,17 @@ fn parity_zero_argument_function() {
 }
 
 #[test]
+fn native_compiles_nested_def() {
+    let source = write_local_workload(
+        "nested-def",
+        "def f():\n    def g():\n        return 1\n    return g()\nprint(f())\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn parity_element_component_condition_and_loop() {
     let source = write_local_workload(
         "element",

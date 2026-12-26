@@ -689,7 +689,15 @@ impl Checker<'_> {
                 items.iter().all(|(expr, _)| !self.expression(expr))
                     && body.iter().any(|s| self.statement(s))
             }
-            Stmt::FunctionDef(_) | Stmt::Import { .. } | Stmt::FromImport { .. } => true,
+            Stmt::FunctionDef(function) => {
+                // A nested function is native when its body is native; it will
+                // be lifted to module level by the codegen.
+                function
+                    .body
+                    .iter()
+                    .any(|statement| self.statement(statement))
+            }
+            Stmt::Import { .. } | Stmt::FromImport { .. } => true,
             Stmt::AugAssign { name, op, value } => {
                 if self.expression(value) {
                     return true;

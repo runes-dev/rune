@@ -184,6 +184,8 @@ struct Generator {
     handler_stack: Vec<String>,
     /// Slot holding the current exception value, so bare `raise` can re-raise it.
     exception_slot: Option<String>,
+    /// Nested functions lifted to module level: (synthetic name, function).
+    nested_functions: Vec<(String, Function)>,
 }
 
 #[derive(Clone, Default)]
@@ -288,6 +290,29 @@ impl Generator {
         for (name, lines) in &self.lambdas {
             self.signatures.insert(name.clone(), Vec::new());
             function_lines.extend(lines.clone());
+        }
+        let nested_count = self.nested_functions.len();
+        for i in 0..nested_count {
+            let (synth_name, mut function) = self.nested_functions[i].clone();
+            // The function is defined under its synthetic name so calls
+            // resolve to it.
+            function.name = synth_name.clone();
+            self.signatures
+                .insert(synth_name.clone(), function.parameters.clone());
+            let mut pointer_parameters = function.string_parameters.clone();
+            pointer_parameters.extend(function.list_parameters.clone());
+            pointer_parameters.extend(
+                function
+                    .instance_parameters
+                    .iter()
+                    .map(|(parameter, _)| parameter.clone()),
+            );
+            self.pointer_signatures
+                .insert(synth_name.clone(), pointer_parameters);
+            if let Some(kind) = pointer_return(&function) {
+                self.pointer_returns.insert(synth_name.clone(), kind);
+            }
+            function_lines.extend(self.function(&function));
         }
         let main_lines = self.main(&body);
         let lines = vec![
@@ -426,6 +451,22 @@ impl Generator {
     ) -> bool {
         for statement in body {
             match statement {
+                Stmt::FunctionDef(function) => {
+                    // Lift the nested function to module level and bind its
+                    // original name to the synthetic function value so calls
+                    // resolve to it.
+                    let synth_name = format!("rune_nested_{}", self.next);
+                    self.next += 1;
+                    self.nested_functions
+                        .push((synth_name.clone(), function.clone()));
+                    env.insert(
+                        function.name.clone(),
+                        CgValue::Fn {
+                            name: synth_name.clone(),
+                            pointer: synth_name,
+                        },
+                    );
+                }
                 Stmt::Return(expr) => {
                     let value = self.expression(lines, expr, env);
                     let value = self.as_i64(lines, value);
