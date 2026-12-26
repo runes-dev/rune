@@ -1139,6 +1139,17 @@ fn native_compiles_binary_div() {
 }
 
 #[test]
+fn native_compiles_nested_def() {
+    let source = write_local_workload(
+        "nested-def",
+        "def f():\n    def g():\n        return 1\n    return g()\nprint(f())\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_try_finally() {
     let source = write_local_workload(
         "try-finally",
