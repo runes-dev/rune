@@ -1113,6 +1113,25 @@ fn native_compiles_method_call() {
 }
 
 #[test]
+fn native_compiles_import_module() {
+    let source = write_local_workload("import-module", "import math\n");
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_from_import() {
+    let source = write_local_workload(
+        "from-import",
+        "from math import floor\nx = floor(5)\nprint(x)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_binary_floordiv() {
     let source = write_local_workload("binary-floordiv", "x = 7 // 2\nprint(x)\n");
     assert_native_compiles(&source);

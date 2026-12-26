@@ -697,7 +697,19 @@ impl Checker<'_> {
                     .iter()
                     .any(|statement| self.statement(statement))
             }
-            Stmt::Import { .. } | Stmt::FromImport { .. } => true,
+            Stmt::Import { module, .. } => {
+                // `import math` is accepted: the module is linked natively.
+                // Other modules still need the interpreter.
+                module != "math"
+            }
+            Stmt::FromImport { module, names, .. } => {
+                // `from math import name` is accepted when all names are
+                // known math functions that can be linked natively.
+                module != "math"
+                    || names
+                        .iter()
+                        .any(|(name, _)| !matches!(name.as_str(), "floor" | "ceil" | "trunc"))
+            }
             Stmt::AugAssign { name, op, value } => {
                 if self.expression(value) {
                     return true;

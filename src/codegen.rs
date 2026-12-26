@@ -314,6 +314,13 @@ impl Generator {
             }
             function_lines.extend(self.function(&function));
         }
+        // Built-in math functions (linked by `import math` / `from math import ...`).
+        // floor(x) on i64 is the identity (floor of an integer is itself).
+        self.signatures
+            .insert("rune_math_floor".to_string(), vec!["x".to_string()]);
+        self.pointer_signatures
+            .insert("rune_math_floor".to_string(), Vec::new());
+        function_lines.extend(self.math_floor());
         let main_lines = self.main(&body);
         let lines = vec![
             "@rune_fmt = private constant [6 x i8] c\"%lld\\0A\\00\"".to_string(),
@@ -393,6 +400,28 @@ impl Generator {
         self.overflow_used = false;
         let terminated = self.statements(&mut lines, &function.body, &mut env, &exit);
         self.close_function(&mut lines, terminated, &exit);
+        lines
+    }
+
+    /// Emits the built-in `math.floor` function: `floor(i64)` is the identity.
+    fn math_floor(&mut self) -> Vec<String> {
+        self.overflow_used = false;
+        let exit = self.block("exit");
+        let mut lines = vec![
+            "define i64 @rune_math_floor(i64 %x) {".to_string(),
+            "entry:".to_string(),
+            "%retval = alloca i64".to_string(),
+            "store i64 0, ptr %retval".to_string(),
+        ];
+        let exc_slot = self.temp("exc_slot");
+        lines.push(format!("%{} = alloca i64", exc_slot));
+        lines.push(format!("store i64 0, ptr %{}", exc_slot));
+        self.exception_slot = Some(format!("%{}", exc_slot));
+        // floor(x) == x for integers: store the argument into the result slot,
+        // then branch to exit.
+        lines.push("store i64 %x, ptr %retval".to_string());
+        lines.push(format!("br label %{exit}"));
+        self.close_function(&mut lines, false, &exit);
         lines
     }
 
@@ -866,8 +895,32 @@ impl Generator {
                     }
                     lines.push(format!("{}:", exit_label));
                 }
-                Stmt::FunctionDef(_) | Stmt::Import { .. } | Stmt::FromImport { .. } => {
-                    panic!("this statement is not compiled")
+                Stmt::Import { module, .. } => {
+                    // `import math` is accepted as a no-op (the module is
+                    // linked natively when its functions are used).
+                    if module != "math" {
+                        panic!("import of {module} is not compiled");
+                    }
+                }
+                Stmt::FromImport { module, names, .. } => {
+                    // `from math import name` binds each known math function
+                    // to a synthetic function that will be defined at module
+                    // level. Unknown names or other modules need the
+                    // interpreter.
+                    if module != "math" {
+                        panic!("from import of {module} is not compiled");
+                    }
+                    for (name, alias) in names {
+                        let bind_name = alias.as_ref().unwrap_or(name);
+                        let synth_name = format!("math_{name}");
+                        env.insert(
+                            bind_name.clone(),
+                            CgValue::Fn {
+                                name: synth_name.clone(),
+                                pointer: synth_name,
+                            },
+                        );
+                    }
                 }
                 Stmt::If {
                     condition,
