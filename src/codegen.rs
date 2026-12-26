@@ -585,93 +585,141 @@ impl Generator {
                     body,
                     handlers,
                     else_body,
-                    finally_body: _,
+                    finally_body,
                 } => {
-                    // Simplified try/except/else: only a single catch-all
-                    // handler, no finally. Exceptions raised by called
-                    // functions are not caught (no LLVM landingpads), only
-                    // explicit raise statements inside the try body are.
-                    let Some(handler) = handlers.first() else {
-                        panic!("try without handler is not compiled");
-                    };
-                    let try_label = self.block("try_body");
-                    let handler_label = self.block("try_handler");
-                    let after_handler = self.block("try_after");
+                    // Simplified try: at most one catch-all bare `except:`,
+                    // optional `else`, optional `finally`. Exceptions raised by
+                    // called functions are not caught (no LLVM landingpads),
+                    // only explicit raise statements inside the try body are.
+                    let handler = handlers.first();
+                    let has_handler = handler.is_some();
+                    let has_finally = !finally_body.is_empty();
                     let has_else = !else_body.is_empty();
-                    let else_label = if has_else {
-                        Some(self.block("try_else"))
-                    } else {
-                        None
-                    };
-                    // When an else clause exists, the body falls through to
-                    // it on success; otherwise straight to after_handler.
-                    let body_target = else_label.as_ref().map_or(&after_handler, |l| l);
-                    self.handler_stack.push(handler_label.clone());
-                    // Jump to the try body.
-                    lines.push(format!("br label %{}", try_label));
-                    lines.push(format!("{}:", try_label));
-                    let mut body_env = env.clone();
-                    let body_terminated =
-                        self.statements(lines, body, &mut body_env, body_target);
-                    let body_pred = self.close_branch(lines, body_target, body_terminated);
-                    self.handler_stack.pop();
-                    // Handler body (reached only via `raise`).
-                    lines.push(format!("{}:", handler_label));
-                    let mut handler_env = body_env.clone();
-                    let handler_terminated =
-                        self.statements(lines, &handler.body, &mut handler_env, &after_handler);
-                    let handler_pred = self.close_branch(lines, &after_handler, handler_terminated);
-                    // Else body (runs only when the try body completes
-                    // without an exception).
-                    if has_else {
-                        let else_label = else_label.unwrap();
-                        lines.push(format!("{}:", else_label));
-                        let mut else_env = body_env.clone();
-                        let else_terminated =
-                            self.statements(lines, else_body, &mut else_env, &after_handler);
-                        let else_pred = self.close_branch(lines, &after_handler, else_terminated);
-                        // The body side that reaches after_handler: either the
-                        // else body (if it falls through) or the try body (if
-                        // the else is terminated or doesn't exist).
-                        let (body_side_env, body_side_block): (&Env, Option<String>) =
-                            match &else_pred {
-                                Some(ep) => (&else_env, Some(ep.clone())),
-                                None => match &body_pred {
-                                    Some(bp) => (&body_env, Some(bp.clone())),
-                                    None => (&body_env, None),
-                                },
-                            };
-                        lines.push(format!("{}:", after_handler));
-                        match (body_side_block, handler_pred) {
-                            (Some(left_block), Some(right_block)) => {
-                                *env = self.merge_envs(
-                                    lines,
-                                    body_side_env,
-                                    &left_block,
-                                    &handler_env,
-                                    &right_block,
-                                );
+                    // try/except/finally (handler + finally) is not yet
+                    // compiled: exception propagation through finally needs
+                    // more infrastructure.
+                    if has_handler && has_finally {
+                        return true;
+                    }
+                    let try_label = self.block("try_body");
+                    let after_handler = self.block("try_after");
+                    if has_handler {
+                        // try/except with optional else.
+                        let handler_label = self.block("try_handler");
+                        let handler = handler.unwrap();
+                        let else_label = if has_else {
+                            Some(self.block("try_else"))
+                        } else {
+                            None
+                        };
+                        let body_target =
+                            else_label.as_ref().map_or(&after_handler, |l| l);
+                        self.handler_stack.push(handler_label.clone());
+                        lines.push(format!("br label %{}", try_label));
+                        lines.push(format!("{}:", try_label));
+                        let mut body_env = env.clone();
+                        let body_terminated =
+                            self.statements(lines, body, &mut body_env, body_target);
+                        let body_pred =
+                            self.close_branch(lines, body_target, body_terminated);
+                        self.handler_stack.pop();
+                        lines.push(format!("{}:", handler_label));
+                        let mut handler_env = body_env.clone();
+                        let handler_terminated = self.statements(
+                            lines,
+                            &handler.body,
+                            &mut handler_env,
+                            &after_handler,
+                        );
+                        let handler_pred =
+                            self.close_branch(lines, &after_handler, handler_terminated);
+                        if has_else {
+                            let else_label = else_label.unwrap();
+                            lines.push(format!("{}:", else_label));
+                            let mut else_env = body_env.clone();
+                            let else_terminated = self.statements(
+                                lines,
+                                else_body,
+                                &mut else_env,
+                                &after_handler,
+                            );
+                            let else_pred =
+                                self.close_branch(lines, &after_handler, else_terminated);
+                            let (body_side_env, body_side_block): (&Env, Option<String>) =
+                                match &else_pred {
+                                    Some(ep) => (&else_env, Some(ep.clone())),
+                                    None => match &body_pred {
+                                        Some(bp) => (&body_env, Some(bp.clone())),
+                                        None => (&body_env, None),
+                                    },
+                                };
+                            lines.push(format!("{}:", after_handler));
+                            match (body_side_block, handler_pred) {
+                                (Some(left_block), Some(right_block)) => {
+                                    *env = self.merge_envs(
+                                        lines,
+                                        body_side_env,
+                                        &left_block,
+                                        &handler_env,
+                                        &right_block,
+                                    );
+                                }
+                                (Some(_), None) => *env = body_side_env.clone(),
+                                (None, Some(_)) => *env = handler_env.clone(),
+                                (None, None) => {}
                             }
-                            (Some(_), None) => *env = body_side_env.clone(),
-                            (None, Some(_)) => *env = handler_env.clone(),
-                            (None, None) => {}
+                        } else {
+                            lines.push(format!("{}:", after_handler));
+                            match (body_pred, handler_pred) {
+                                (Some(body_block), Some(handler_block)) => {
+                                    *env = self.merge_envs(
+                                        lines,
+                                        &body_env,
+                                        &body_block,
+                                        &handler_env,
+                                        &handler_block,
+                                    );
+                                }
+                                (Some(_), None) => *env = body_env,
+                                (None, Some(_)) => *env = handler_env,
+                                (None, None) => {}
+                            }
+                        }
+                    } else if has_finally {
+                        // try/finally without except: finally always runs after
+                        // the try body. The flow is linear (body → finally →
+                        // after_handler), so no phi-node merge is needed.
+                        // Exception propagation through finally is not yet
+                        // supported; a raise inside the try body goes to
+                        // unhandled.
+                        let finally_label = self.block("try_finally");
+                        lines.push(format!("br label %{}", try_label));
+                        lines.push(format!("{}:", try_label));
+                        let mut body_env = env.clone();
+                        let body_terminated =
+                            self.statements(lines, body, &mut body_env, &finally_label);
+                        if !body_terminated {
+                            lines.push(format!("br label %{}", finally_label));
+                        }
+                        lines.push(format!("{}:", finally_label));
+                        let mut finally_env = body_env.clone();
+                        let finally_terminated = self.statements(
+                            lines,
+                            finally_body,
+                            &mut finally_env,
+                            &after_handler,
+                        );
+                        if !finally_terminated {
+                            lines.push(format!("br label %{}", after_handler));
+                        }
+                        lines.push(format!("{}:", after_handler));
+                        if body_terminated {
+                            *env = body_env;
+                        } else {
+                            *env = finally_env;
                         }
                     } else {
-                        lines.push(format!("{}:", after_handler));
-                        match (body_pred, handler_pred) {
-                            (Some(body_block), Some(handler_block)) => {
-                                *env = self.merge_envs(
-                                    lines,
-                                    &body_env,
-                                    &body_block,
-                                    &handler_env,
-                                    &handler_block,
-                                );
-                            }
-                            (Some(_), None) => *env = body_env,
-                            (None, Some(_)) => *env = handler_env,
-                            (None, None) => {}
-                        }
+                        panic!("try without handler or finally is not compiled");
                     }
                 }
                 Stmt::Raise(Some(expr)) => {

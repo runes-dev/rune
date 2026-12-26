@@ -1117,6 +1117,17 @@ fn native_compiles_binary_pow() {
 }
 
 #[test]
+fn native_compiles_try_finally() {
+    let source = write_local_workload(
+        "try-finally",
+        "x = 1\ntry:\n    x = 2\nfinally:\n    x = 3\nprint(x)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_try_except_else() {
     let source = write_local_workload(
         "try-except-else",

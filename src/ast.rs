@@ -657,21 +657,23 @@ impl Checker<'_> {
                 else_body,
                 finally_body,
             } => {
-                // Only a single bare `except:` is compiled; typed handlers,
-                // bindings and finally still need the interpreter. `else` is
-                // compiled when the handler and else bodies are native.
-                let [handler] = handlers.as_slice() else {
-                    return true;
+                // Only a single bare `except:` or no handler with a `finally`
+                // body is compiled; typed handlers, bindings, else and multiple
+                // handlers still need the interpreter.
+                let handler_ok = match handlers.as_slice() {
+                    [] => true,
+                    [handler] => handler.exception.is_none() && handler.name.is_none(),
+                    _ => return true,
                 };
-                if handler.exception.is_some()
-                    || handler.name.is_some()
-                    || !finally_body.is_empty()
-                {
+                if !handler_ok {
                     return true;
                 }
                 body.iter().any(|s| self.statement(s))
-                    || handler.body.iter().any(|s| self.statement(s))
-                    || else_body.iter().any(|s| self.statement(s))
+                    || handlers
+                        .iter()
+                        .flat_map(|h| &h.body)
+                        .any(|s| self.statement(s))
+                    || finally_body.iter().any(|s| self.statement(s))
             }
             Stmt::Raise(Some(expr)) => self.expression(expr),
             Stmt::Raise(None) => false,
