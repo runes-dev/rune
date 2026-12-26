@@ -1073,6 +1073,116 @@ fn parity_print_options() {
 }
 
 #[test]
+fn native_compiles_print_two() {
+    let source = write_local_workload(
+        "print-two",
+        "print(1, 2)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_binary_floordiv() {
+    let source = write_local_workload(
+        "binary-floordiv",
+        "x = 7 // 2\nprint(x)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_binary_mod() {
+    let source = write_local_workload(
+        "binary-mod",
+        "x = 7 % 2\nprint(x)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_binary_pow() {
+    let source = write_local_workload(
+        "binary-pow",
+        "x = 2 ** 3\nprint(x)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_try_except_else() {
+    let source = write_local_workload(
+        "try-except-else",
+        "x = 1\ntry:\n    x = 2\nexcept:\n    x = 3\nelse:\n    x = 4\nprint(x)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_try_except_else_raised() {
+    let source = write_local_workload(
+        "try-except-else-raised",
+        "x = 1\ntry:\n    raise 1\nexcept:\n    x = 3\nelse:\n    x = 4\nprint(x)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_binary_in() {
+    let source = write_local_workload(
+        "binary-in",
+        "x = 1 in [1, 2]\nprint(x)\ny = 5 in [1, 2]\nprint(y)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_binary_notin() {
+    let source = write_local_workload(
+        "binary-notin",
+        "x = 5 not in [1, 2]\nprint(x)\ny = 1 not in [1, 2]\nprint(y)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_raise_bare() {
+    let source = write_local_workload(
+        "raise-bare",
+        "x = 1\ntry:\n    try:\n        raise 1\n    except:\n        raise\nexcept:\n    x = 2\nprint(x)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_assert_message() {
+    let source = write_local_workload(
+        "assert-message",
+        "x = 1\nassert x == 1, 'bad value'\nprint(x)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn parity_large_loop_rendering() {
     let items = (0..6000)
         .map(|number| number.to_string())

@@ -658,22 +658,23 @@ impl Checker<'_> {
                 finally_body,
             } => {
                 // Only a single bare `except:` is compiled; typed handlers,
-                // bindings, else and finally still need the interpreter.
+                // bindings and finally still need the interpreter. `else` is
+                // compiled when the handler and else bodies are native.
                 let [handler] = handlers.as_slice() else {
                     return true;
                 };
                 if handler.exception.is_some()
                     || handler.name.is_some()
-                    || !else_body.is_empty()
                     || !finally_body.is_empty()
                 {
                     return true;
                 }
                 body.iter().any(|s| self.statement(s))
                     || handler.body.iter().any(|s| self.statement(s))
+                    || else_body.iter().any(|s| self.statement(s))
             }
             Stmt::Raise(Some(expr)) => self.expression(expr),
-            Stmt::Raise(None) => true,
+            Stmt::Raise(None) => false,
             Stmt::With { .. }
             | Stmt::FunctionDef(_)
             | Stmt::Import { .. }
@@ -734,13 +735,10 @@ impl Checker<'_> {
             Expr::List(items) => items.iter().any(|item| self.expression(item)),
             Expr::Tuple(items) => items.iter().any(|item| self.expression(item)),
             Expr::Set(items) => items.iter().any(|item| self.expression(item)),
-            // Division, floor division, modulo and power follow Python
-            // semantics the native codegen does not reproduce yet.
+            // La division vraie (`/`) produit un float, non supporté nativement
+            // pour l'instant. `//`, `%` et `**` sont compilés en entier.
             Expr::Binary { op, left, right } => {
-                matches!(
-                    op,
-                    BinaryOp::Div | BinaryOp::FloorDiv | BinaryOp::Mod | BinaryOp::Pow
-                ) || self.expression(left)
+                matches!(op, BinaryOp::Div) || self.expression(left)
                     || self.expression(right)
                     || (matches!(
                         op,
@@ -752,9 +750,6 @@ impl Checker<'_> {
                             | BinaryOp::In
                             | BinaryOp::NotIn
                     ) && (self.is_string(left) || self.is_string(right)))
-                    || (matches!(op, BinaryOp::In | BinaryOp::NotIn)
-                        && !self.expression(left)
-                        && !self.expression(right))
             }
             Expr::And { left, right } | Expr::Or { left, right } => {
                 self.expression(left) || self.expression(right)

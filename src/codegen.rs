@@ -182,6 +182,8 @@ struct Generator {
     lambdas: Vec<(String, Vec<String>)>,
     /// Stack of active exception handler labels (for simplified `raise`).
     handler_stack: Vec<String>,
+    /// Slot holding the current exception value, so bare `raise` can re-raise it.
+    exception_slot: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -290,8 +292,10 @@ impl Generator {
         let main_lines = self.main(&body);
         let lines = vec![
             "@rune_fmt = private constant [6 x i8] c\"%lld\\0A\\00\"".to_string(),
+            "@rune_fmt_raw = private constant [5 x i8] c\"%lld\\00\"".to_string(),
             "@rune_fmt_f = private constant [3 x i8] c\"%g\\00\"".to_string(),
             "@rune_str_fmt = private constant [4 x i8] c\"%s\\0A\\00\"".to_string(),
+            "@rune_str_raw = private constant [3 x i8] c\"%s\\00\"".to_string(),
             "declare i32 @printf(ptr, ...)".to_string(),
             "declare i32 @snprintf(ptr, i64, ptr, ...)".to_string(),
             "declare ptr @malloc(i64)".to_string(),
@@ -334,6 +338,11 @@ impl Generator {
             "%retval = alloca i64".to_string(),
             "store i64 0, ptr %retval".to_string(),
         ];
+        // Slot pour l'exception courante, utilisé par `raise` et bare `raise`.
+        let exc_slot = self.temp("exc_slot");
+        lines.push(format!("%{} = alloca i64", exc_slot));
+        lines.push(format!("store i64 0, ptr %{}", exc_slot));
+        self.exception_slot = Some(format!("%{}", exc_slot));
         let mut env = Env::new();
         for parameter in &function.parameters {
             let value = format!("%{}", sanitize(parameter));
@@ -369,6 +378,11 @@ impl Generator {
             "%retval = alloca i64".to_string(),
             "store i64 0, ptr %retval".to_string(),
         ];
+        // Slot pour l'exception courante, utilisé par `raise` et bare `raise`.
+        let exc_slot = self.temp("exc_slot");
+        lines.push(format!("%{} = alloca i64", exc_slot));
+        lines.push(format!("store i64 0, ptr %{}", exc_slot));
+        self.exception_slot = Some(format!("%{}", exc_slot));
         let exit = self.block("exit");
         self.overflow_used = false;
         let terminated = self.statements(&mut lines, body, &mut Env::new(), &exit);
@@ -524,17 +538,45 @@ impl Generator {
                     // already treats every name as module-level.
                 }
                 Stmt::Assert { condition, message } => {
-                    if message.is_some() {
-                        panic!("assert with a message is not compiled");
-                    }
                     let value = self.expression(lines, condition, env);
                     let test = self.truth_test(lines, value);
                     let ok = self.block("assert_ok");
                     let fail = self.block("assert_fail");
                     lines.push(format!("br i1 %{test}, label %{ok}, label %{fail}"));
                     lines.push(format!("{fail}:"));
-                    let message = self.string_global("AssertionError\n");
-                    lines.push(format!("call i32 (ptr, ...) @printf(ptr @{message})"));
+                    if let Some(msg) = message {
+                        let msg_value = self.expression(lines, msg, env);
+                        match msg_value {
+                            CgValue::Str(global) => {
+                                let ptr = self.temp("str");
+                                let len = self.string_len(&global);
+                                lines.push(format!(
+                                    "%{ptr} = getelementptr inbounds [{len} x i8], ptr @{global}, i64 0, i64 0"
+                                ));
+                                let temp = self.temp("call");
+                                lines.push(format!(
+                                    "%{temp} = call i32 (ptr, ...) @printf(ptr @rune_str_raw, ptr %{ptr})"
+                                ));
+                            }
+                            CgValue::Int(int_value) => {
+                                let temp = self.temp("call");
+                                lines.push(format!(
+                                    "%{temp} = call i32 (ptr, ...) @printf(ptr @rune_fmt_raw, i64 {int_value})"
+                                ));
+                            }
+                            _ => {
+                                let fallback = self.string_global("AssertionError\n");
+                                lines.push(format!(
+                                    "call i32 (ptr, ...) @printf(ptr @{fallback})"
+                                ));
+                            }
+                        }
+                    } else {
+                        let default = self.string_global("AssertionError\n");
+                        lines.push(format!(
+                            "call i32 (ptr, ...) @printf(ptr @{default})"
+                        ));
+                    }
                     lines.push("call void @exit(i32 1)".to_string());
                     lines.push("unreachable".to_string());
                     lines.push(format!("{ok}:"));
@@ -542,27 +584,36 @@ impl Generator {
                 Stmt::Try {
                     body,
                     handlers,
-                    else_body: _,
+                    else_body,
                     finally_body: _,
                 } => {
-                    // Simplified try/except: only a single catch-all handler,
-                    // no else/finally. Exceptions raised by called functions
-                    // are not caught (no LLVM landingpads), only explicit
-                    // raise statements inside the try body are.
+                    // Simplified try/except/else: only a single catch-all
+                    // handler, no finally. Exceptions raised by called
+                    // functions are not caught (no LLVM landingpads), only
+                    // explicit raise statements inside the try body are.
                     let Some(handler) = handlers.first() else {
                         panic!("try without handler is not compiled");
                     };
                     let try_label = self.block("try_body");
                     let handler_label = self.block("try_handler");
                     let after_handler = self.block("try_after");
+                    let has_else = !else_body.is_empty();
+                    let else_label = if has_else {
+                        Some(self.block("try_else"))
+                    } else {
+                        None
+                    };
+                    // When an else clause exists, the body falls through to
+                    // it on success; otherwise straight to after_handler.
+                    let body_target = else_label.as_ref().map_or(&after_handler, |l| l);
                     self.handler_stack.push(handler_label.clone());
                     // Jump to the try body.
                     lines.push(format!("br label %{}", try_label));
                     lines.push(format!("{}:", try_label));
                     let mut body_env = env.clone();
                     let body_terminated =
-                        self.statements(lines, body, &mut body_env, &after_handler);
-                    let body_pred = self.close_branch(lines, &after_handler, body_terminated);
+                        self.statements(lines, body, &mut body_env, body_target);
+                    let body_pred = self.close_branch(lines, body_target, body_terminated);
                     self.handler_stack.pop();
                     // Handler body (reached only via `raise`).
                     lines.push(format!("{}:", handler_label));
@@ -570,22 +621,65 @@ impl Generator {
                     let handler_terminated =
                         self.statements(lines, &handler.body, &mut handler_env, &after_handler);
                     let handler_pred = self.close_branch(lines, &after_handler, handler_terminated);
-                    lines.push(format!("{}:", after_handler));
-                    match (body_pred, handler_pred) {
-                        (Some(body), Some(handler)) => {
-                            *env = self.merge_envs(lines, &body_env, &body, &handler_env, &handler);
+                    // Else body (runs only when the try body completes
+                    // without an exception).
+                    if has_else {
+                        let else_label = else_label.unwrap();
+                        lines.push(format!("{}:", else_label));
+                        let mut else_env = body_env.clone();
+                        let else_terminated =
+                            self.statements(lines, else_body, &mut else_env, &after_handler);
+                        let else_pred = self.close_branch(lines, &after_handler, else_terminated);
+                        // The body side that reaches after_handler: either the
+                        // else body (if it falls through) or the try body (if
+                        // the else is terminated or doesn't exist).
+                        let (body_side_env, body_side_block): (&Env, Option<String>) =
+                            match &else_pred {
+                                Some(ep) => (&else_env, Some(ep.clone())),
+                                None => match &body_pred {
+                                    Some(bp) => (&body_env, Some(bp.clone())),
+                                    None => (&body_env, None),
+                                },
+                            };
+                        lines.push(format!("{}:", after_handler));
+                        match (body_side_block, handler_pred) {
+                            (Some(left_block), Some(right_block)) => {
+                                *env = self.merge_envs(
+                                    lines,
+                                    body_side_env,
+                                    &left_block,
+                                    &handler_env,
+                                    &right_block,
+                                );
+                            }
+                            (Some(_), None) => *env = body_side_env.clone(),
+                            (None, Some(_)) => *env = handler_env.clone(),
+                            (None, None) => {}
                         }
-                        (Some(_), None) => *env = body_env,
-                        (None, Some(_)) => *env = handler_env,
-                        (None, None) => {}
+                    } else {
+                        lines.push(format!("{}:", after_handler));
+                        match (body_pred, handler_pred) {
+                            (Some(body_block), Some(handler_block)) => {
+                                *env = self.merge_envs(
+                                    lines,
+                                    &body_env,
+                                    &body_block,
+                                    &handler_env,
+                                    &handler_block,
+                                );
+                            }
+                            (Some(_), None) => *env = body_env,
+                            (None, Some(_)) => *env = handler_env,
+                            (None, None) => {}
+                        }
                     }
                 }
                 Stmt::Raise(Some(expr)) => {
                     let value = self.expression(lines, expr, env);
                     let value_i = self.as_i64(lines, value);
-                    let exc_val = self.temp("exc_val");
-                    lines.push(format!("%{} = alloca i64", exc_val));
-                    lines.push(format!("store i64 {}, ptr %{}", value_i, exc_val));
+                    if let Some(slot) = &self.exception_slot {
+                        lines.push(format!("store i64 {}, ptr {}", value_i, slot));
+                    }
                     match self.handler_stack.last() {
                         Some(handler_label) => {
                             lines.push(format!("br label %{}", handler_label));
@@ -599,7 +693,29 @@ impl Generator {
                     }
                     return true;
                 }
-                Stmt::Raise(None) => panic!("re-raise is not compiled"),
+                Stmt::Raise(None) => {
+                    // Bare `raise`: recharger l'exception courante depuis le slot et
+                    // la propager au handler enclosant (ou signaler une exception
+                    // non gérée s'il n'y en a pas).
+                    if let Some(slot) = self.exception_slot.clone() {
+                        let exc_val = self.temp("exc_val");
+                        lines.push(format!("%{} = load i64, ptr {}", exc_val, slot));
+                        match self.handler_stack.last() {
+                            Some(handler_label) => {
+                                lines.push(format!("br label %{}", handler_label));
+                            }
+                            None => {
+                                let message = self.string_global("Unhandled exception\n");
+                                lines.push(format!("call i32 (ptr, ...) @printf(ptr @{message})"));
+                                lines.push("call void @exit(i32 1)".to_string());
+                                lines.push("unreachable".to_string());
+                            }
+                        }
+                    } else {
+                        panic!("bare raise without exception slot");
+                    }
+                    return true;
+                }
                 Stmt::With { .. }
                 | Stmt::FunctionDef(_)
                 | Stmt::Import { .. }
@@ -1836,7 +1952,29 @@ impl Generator {
             BinaryOp::Sub => self.checked_int(lines, "sub", left, right, temp),
             BinaryOp::Mul => self.checked_int(lines, "mul", left, right, temp),
             BinaryOp::Div => lines.push(format!("%{temp} = sdiv i64 {left}, {right}")),
-            BinaryOp::Mod => lines.push(format!("%{temp} = srem i64 {left}, {right}")),
+            BinaryOp::Mod => {
+                // Python modulo: le résultat a le signe du diviseur.
+                // r = srem(a, b); si r != 0 et les signes diffèrent, r += b.
+                let r = self.temp("mod_r");
+                lines.push(format!("%{r} = srem i64 {left}, {right}"));
+                let r_nonzero = self.temp("mod_rnz");
+                lines.push(format!("%{r_nonzero} = icmp ne i64 %{r}, 0"));
+                let left_neg = self.temp("mod_ln");
+                let right_neg = self.temp("mod_rn");
+                lines.push(format!("%{left_neg} = icmp slt i64 {left}, 0"));
+                lines.push(format!("%{right_neg} = icmp slt i64 {right}, 0"));
+                let signs_differ = self.temp("mod_sd");
+                lines.push(format!("%{signs_differ} = xor i1 %{left_neg}, %{right_neg}"));
+                let adjust = self.temp("mod_adj");
+                lines.push(format!("%{adjust} = and i1 %{r_nonzero}, %{signs_differ}"));
+                let r_plus_b = self.temp("mod_rpb");
+                lines.push(format!("%{r_plus_b} = add i64 %{r}, {right}"));
+                let result = self.temp("mod_result");
+                lines.push(format!(
+                    "%{result} = select i1 %{adjust}, i64 %{r_plus_b}, i64 %{r}"
+                ));
+                return CgValue::Int(format!("%{result}"));
+            }
             _ => panic!("this operator is not compiled"),
         }
         CgValue::Int(format!("%{temp}"))
@@ -2281,7 +2419,7 @@ impl Generator {
         let i = self.temp("set_i_load");
         lines.push(format!("%{i} = load i64, ptr %{i_reg}"));
         let cond = self.temp("set_cond");
-        lines.push(format!("%{cond} = icmp slt i64 %{i}, {len}"));
+        lines.push(format!("%{cond} = icmp slt i64 %{i}, %{count}"));
         lines.push(format!("br i1 %{cond}, label %{body}, label %{done}"));
         lines.push(format!("{body}:"));
         let elem_idx = self.temp("set_elem_idx");
@@ -2738,12 +2876,65 @@ impl Generator {
                 return self.bool_value(lines, &result);
             }
             BinaryOp::FloorDiv => {
-                // Routed to the interpreter by `needs_interpreter`.
-                panic!("floor division is not compiled");
+                let left_i = left_val.as_int();
+                let right_i = right_val.as_int();
+                // Division entière façon Python (floor): si le reste est non
+                // nul et les signes diffèrent, on soustrait 1 au quotient
+                // truncatif du C.
+                let q = self.temp("fdiv_q");
+                lines.push(format!("%{q} = sdiv i64 {left_i}, {right_i}"));
+                let r = self.temp("fdiv_r");
+                lines.push(format!("%{r} = srem i64 {left_i}, {right_i}"));
+                let r_nonzero = self.temp("fdiv_rnz");
+                lines.push(format!("%{r_nonzero} = icmp ne i64 %{r}, 0"));
+                let left_neg = self.temp("fdiv_ln");
+                let right_neg = self.temp("fdiv_rn");
+                lines.push(format!("%{left_neg} = icmp slt i64 {left_i}, 0"));
+                lines.push(format!("%{right_neg} = icmp slt i64 {right_i}, 0"));
+                let signs_differ = self.temp("fdiv_sd");
+                lines.push(format!("%{signs_differ} = xor i1 %{left_neg}, %{right_neg}"));
+                let adjust = self.temp("fdiv_adj");
+                lines.push(format!("%{adjust} = and i1 %{r_nonzero}, %{signs_differ}"));
+                let q_minus_one = self.temp("fdiv_qm1");
+                lines.push(format!("%{q_minus_one} = sub i64 %{q}, 1"));
+                lines.push(format!(
+                    "%{temp} = select i1 %{adjust}, i64 %{q_minus_one}, i64 %{q}"
+                ));
+                return CgValue::Int(format!("%{temp}"));
             }
             BinaryOp::Pow => {
-                // Routed to the interpreter by `needs_interpreter`.
-                panic!("pow is not compiled");
+                let left_i = left_val.as_int();
+                let right_i = right_val.as_int();
+                // Puissance entière à exposant non négatif par boucle.
+                let result_reg = self.temp("pow_result");
+                lines.push(format!("%{result_reg} = alloca i64"));
+                lines.push(format!("store i64 1, ptr %{result_reg}"));
+                let i_reg = self.temp("pow_i");
+                lines.push(format!("%{i_reg} = alloca i64"));
+                lines.push(format!("store i64 0, ptr %{i_reg}"));
+                let check = self.block("pow_check");
+                let body = self.block("pow_body");
+                let done = self.block("pow_done");
+                lines.push(format!("br label %{check}"));
+                lines.push(format!("{check}:"));
+                let i_val = self.temp("pow_i_val");
+                lines.push(format!("%{i_val} = load i64, ptr %{i_reg}"));
+                let cond = self.temp("pow_cond");
+                lines.push(format!("%{cond} = icmp slt i64 %{i_val}, {right_i}"));
+                lines.push(format!("br i1 %{cond}, label %{body}, label %{done}"));
+                lines.push(format!("{body}:"));
+                let cur = self.temp("pow_cur");
+                lines.push(format!("%{cur} = load i64, ptr %{result_reg}"));
+                let multiplied = self.temp("pow_mul");
+                lines.push(format!("%{multiplied} = mul i64 %{cur}, {left_i}"));
+                lines.push(format!("store i64 %{multiplied}, ptr %{result_reg}"));
+                let next_i = self.temp("pow_next_i");
+                lines.push(format!("%{next_i} = add i64 %{i_val}, 1"));
+                lines.push(format!("store i64 %{next_i}, ptr %{i_reg}"));
+                lines.push(format!("br label %{check}"));
+                lines.push(format!("{done}:"));
+                lines.push(format!("%{temp} = load i64, ptr %{result_reg}"));
+                return CgValue::Int(format!("%{temp}"));
             }
         }
     }
@@ -2766,68 +2957,93 @@ impl Generator {
             name
         };
         if resolved_name == "print" {
-            let [(_, value)] = evaluated.as_slice() else {
-                panic!("print expects one argument in codegen");
-            };
-            match value {
-                CgValue::Str(global) => {
-                    let ptr = self.temp("str");
-                    let len = self.string_len(global);
+            // Python's print separates arguments with a space and ends with a
+            // newline. Print each value without a trailing newline, prefixing
+            // every value after the first with a space, then print a final
+            // newline.
+            let newline_str = self.string_global("\n");
+            let space_str = self.string_global(" ");
+            for (index, (_, value)) in evaluated.iter().enumerate() {
+                if index > 0 {
+                    let space_ptr = self.temp("space_ptr");
+                    let space_len = self.string_len(&space_str);
                     lines.push(format!(
-                        "%{ptr} = getelementptr inbounds [{len} x i8], ptr @{global}, i64 0, i64 0"
+                        "%{space_ptr} = getelementptr inbounds [{space_len} x i8], ptr @{space_str}, i64 0, i64 0"
                     ));
                     let temp = self.temp("call");
                     lines.push(format!(
-                        "%{temp} = call i32 (ptr, ...) @printf(ptr @rune_str_fmt, ptr %{ptr})"
+                        "%{temp} = call i32 (ptr, ...) @printf(ptr @rune_str_raw, ptr %{space_ptr})"
                     ));
                 }
-                CgValue::Int(int_value) => {
-                    let temp = self.temp("call");
-                    lines.push(format!(
-                        "%{temp} = call i32 (ptr, ...) @printf(ptr @rune_fmt, i64 {int_value})"
-                    ));
-                }
-                CgValue::Bool(bool_value) => {
-                    let pointer = self.bool_text(lines, bool_value);
-                    let temp = self.temp("call");
-                    lines.push(format!(
-                        "%{temp} = call i32 (ptr, ...) @printf(ptr @rune_str_fmt, ptr %{pointer})"
-                    ));
-                }
-                CgValue::StrPtr(pointer) => {
-                    let temp = self.temp("call");
-                    lines.push(format!(
-                        "%{temp} = call i32 (ptr, ...) @printf(ptr @rune_str_fmt, ptr {pointer})"
-                    ));
-                }
-                CgValue::Float(value) => {
-                    let buf = self.temp("float_buf");
-                    lines.push(format!("%{} = alloca i64, i64 16", buf));
-                    let fmt = self.temp("float_fmt");
-                    lines.push(format!(
-                        "%{} = getelementptr inbounds [4 x i8], ptr @rune_fmt_f, i64 0, i64 0",
-                        fmt
-                    ));
-                    let temp = self.temp("float_call");
-                    let operand = self.float_operand(value);
-                    lines.push(format!(
-                        "%{} = call i32 (i8*, i64, i8*, ...) @snprintf(i8* %{}, i64 128, i8* %{}, double {})",
-                        temp, buf, fmt, operand
-                    ));
-                    let ptr = self.temp("float_ptr");
-                    lines.push(format!(
-                        "%{} = call i32 (ptr, ...) @printf(ptr @rune_str_fmt, ptr %{})",
-                        ptr, buf
-                    ));
-                }
-                CgValue::IntList { .. }
-                | CgValue::ListPtr(_)
-                | CgValue::Dict { .. }
-                | CgValue::Fn { .. }
-                | CgValue::Instance { .. } => {
-                    panic!("print of this value not supported in codegen")
+                match value {
+                    CgValue::Str(global) => {
+                        let ptr = self.temp("str");
+                        let len = self.string_len(global);
+                        lines.push(format!(
+                            "%{ptr} = getelementptr inbounds [{len} x i8], ptr @{global}, i64 0, i64 0"
+                        ));
+                        let temp = self.temp("call");
+                        lines.push(format!(
+                            "%{temp} = call i32 (ptr, ...) @printf(ptr @rune_str_raw, ptr %{ptr})"
+                        ));
+                    }
+                    CgValue::Int(int_value) => {
+                        let temp = self.temp("call");
+                        lines.push(format!(
+                            "%{temp} = call i32 (ptr, ...) @printf(ptr @rune_fmt_raw, i64 {int_value})"
+                        ));
+                    }
+                    CgValue::Bool(bool_value) => {
+                        let pointer = self.bool_text(lines, bool_value);
+                        let temp = self.temp("call");
+                        lines.push(format!(
+                            "%{temp} = call i32 (ptr, ...) @printf(ptr @rune_str_raw, ptr %{pointer})"
+                        ));
+                    }
+                    CgValue::StrPtr(pointer) => {
+                        let temp = self.temp("call");
+                        lines.push(format!(
+                            "%{temp} = call i32 (ptr, ...) @printf(ptr @rune_str_raw, ptr {pointer})"
+                        ));
+                    }
+                    CgValue::Float(value) => {
+                        let buf = self.temp("float_buf");
+                        lines.push(format!("%{} = alloca i64, i64 16", buf));
+                        let fmt = self.temp("float_fmt");
+                        lines.push(format!(
+                            "%{} = getelementptr inbounds [4 x i8], ptr @rune_fmt_f, i64 0, i64 0",
+                            fmt
+                        ));
+                        let temp = self.temp("float_call");
+                        let operand = self.float_operand(value);
+                        lines.push(format!(
+                            "%{} = call i32 (i8*, i64, i8*, ...) @snprintf(i8* %{}, i64 128, i8* %{}, double {})",
+                            temp, buf, fmt, operand
+                        ));
+                        let ptr = self.temp("float_ptr");
+                        lines.push(format!(
+                            "%{} = call i32 (ptr, ...) @printf(ptr @rune_str_raw, ptr %{})",
+                            ptr, buf
+                        ));
+                    }
+                    CgValue::IntList { .. }
+                    | CgValue::ListPtr(_)
+                    | CgValue::Dict { .. }
+                    | CgValue::Fn { .. }
+                    | CgValue::Instance { .. } => {
+                        panic!("print of this value not supported in codegen")
+                    }
                 }
             }
+            let newline_ptr = self.temp("newline_ptr");
+            let newline_len = self.string_len(&newline_str);
+            lines.push(format!(
+                "%{newline_ptr} = getelementptr inbounds [{newline_len} x i8], ptr @{newline_str}, i64 0, i64 0"
+            ));
+            let temp = self.temp("call");
+            lines.push(format!(
+                "%{temp} = call i32 (ptr, ...) @printf(ptr @rune_str_raw, ptr %{newline_ptr})"
+            ));
             return CgValue::Int("0".to_string());
         }
         if resolved_name == "sum" {
