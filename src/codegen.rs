@@ -321,6 +321,12 @@ impl Generator {
         self.pointer_signatures
             .insert("rune_math_floor".to_string(), Vec::new());
         function_lines.extend(self.math_floor());
+        // Built-in string methods (linked by `'a'.upper()` etc.).
+        self.signatures
+            .insert("rune_str_upper".to_string(), vec!["s".to_string()]);
+        self.pointer_signatures
+            .insert("rune_str_upper".to_string(), Vec::new());
+        function_lines.extend(self.str_upper());
         let main_lines = self.main(&body);
         let lines = vec![
             "@rune_fmt = private constant [6 x i8] c\"%lld\\0A\\00\"".to_string(),
@@ -422,6 +428,107 @@ impl Generator {
         lines.push("store i64 %x, ptr %retval".to_string());
         lines.push(format!("br label %{exit}"));
         self.close_function(&mut lines, false, &exit);
+        lines
+    }
+
+    /// Emits the built-in `str.upper()` method: copies the input string to a
+    /// freshly allocated buffer and converts lowercase ASCII letters to
+    /// uppercase in place.
+    fn str_upper(&mut self) -> Vec<String> {
+        self.overflow_used = false;
+        let exit = self.block("exit");
+        let done = self.block("done");
+        let loop_lbl = self.block("loop");
+        let body = self.block("body");
+        let mut lines = vec![
+            "define ptr @rune_str_upper(ptr %s) {".to_string(),
+            "entry:".to_string(),
+            "%retval = alloca ptr".to_string(),
+            "store ptr null, ptr %retval".to_string(),
+        ];
+        let exc_slot = self.temp("exc_slot");
+        lines.push(format!("%{} = alloca i64", exc_slot));
+        lines.push(format!("store i64 0, ptr %{}", exc_slot));
+        self.exception_slot = Some(format!("%{}", exc_slot));
+        // %len = call i64 @strlen(ptr %s)
+        let len = self.temp("len");
+        lines.push(format!("%{len} = call i64 @strlen(ptr %s)"));
+        // %buf_len = add i64 %len, 1  (room for the null terminator)
+        let buf_len = self.temp("buf_len");
+        lines.push(format!("%{buf_len} = add i64 %{len}, 1"));
+        // %buf = call ptr @malloc(i64 %buf_len)
+        let buf = self.temp("buf");
+        lines.push(format!("%{buf} = call ptr @malloc(i64 %{buf_len})"));
+        // store i8 0, ptr %buf  (make it an empty string so strcat works)
+        lines.push(format!("store i8 0, ptr %{buf}"));
+        // %cpy = call ptr @strcat(ptr %buf, ptr %s)  (buf starts empty -> copies s)
+        let cpy = self.temp("cpy");
+        lines.push(format!("%{cpy} = call ptr @strcat(ptr %{buf}, ptr %s)"));
+        // %i = alloca i64; store i64 0, ptr %i
+        let i_reg = self.temp("i");
+        lines.push(format!("%{i_reg} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{i_reg}"));
+        // br label %loop
+        lines.push(format!("br label %{loop_lbl}"));
+        // loop:
+        lines.push(format!("{loop_lbl}:"));
+        let i_val = self.temp("i_val");
+        lines.push(format!("%{i_val} = load i64, ptr %{i_reg}"));
+        // %cond = icmp slt i64 %i_val, %len
+        let cond = self.temp("cond");
+        lines.push(format!("%{cond} = icmp slt i64 %{i_val}, %{len}"));
+        // br i1 %cond, label %body, label %done
+        lines.push(format!("br i1 %{cond}, label %{body}, label %{done}"));
+        // body:
+        lines.push(format!("{body}:"));
+        // %char_ptr = getelementptr inbounds i8, ptr %buf, i64 %i_val
+        let char_ptr = self.temp("char_ptr");
+        lines.push(format!(
+            "%{char_ptr} = getelementptr inbounds i8, ptr %{buf}, i64 %{i_val}"
+        ));
+        // %char = load i8, ptr %char_ptr
+        let char_v = self.temp("char");
+        lines.push(format!("%{char_v} = load i8, ptr %{char_ptr}"));
+        // %is_lower = icmp sge i8 %char, 97   ('a')
+        let is_lower = self.temp("islower");
+        lines.push(format!("%{is_lower} = icmp sge i8 %{char_v}, 97"));
+        // %is_upper_bound = icmp sle i8 %char, 122  ('z')
+        let is_upper_b = self.temp("isupperb");
+        lines.push(format!("%{is_upper_b} = icmp sle i8 %{char_v}, 122"));
+        // %should_convert = and i1 %is_lower, %is_upper_b
+        let should_conv = self.temp("shouldconv");
+        lines.push(format!(
+            "%{should_conv} = and i1 %{is_lower}, %{is_upper_b}"
+        ));
+        // %tmp_sub = sub i8 %char_v, 32
+        let tmp_sub = self.temp("tmp_sub");
+        lines.push(format!("%{tmp_sub} = sub i8 %{char_v}, 32"));
+        // %new_char = select i1 %should_convert, i8 %tmp_sub, i8 %char_v
+        let new_char = self.temp("newchar");
+        lines.push(format!(
+            "%{new_char} = select i1 %{should_conv}, i8 %{tmp_sub}, i8 %{char_v}"
+        ));
+        // store i8 %new_char, ptr %char_ptr
+        lines.push(format!("store i8 %{new_char}, ptr %{char_ptr}"));
+        // %i_next = add i64 %i_val, 1
+        let i_next = self.temp("i_next");
+        lines.push(format!("%{i_next} = add i64 %{i_val}, 1"));
+        // store i64 %i_next, ptr %i_reg
+        lines.push(format!("store i64 %{i_next}, ptr %{i_reg}"));
+        // br label %loop
+        lines.push(format!("br label %{loop_lbl}"));
+        // done:
+        lines.push(format!("{done}:"));
+        // store ptr %buf, ptr %retval
+        lines.push(format!("store ptr %{buf}, ptr %retval"));
+        // br label %exit
+        lines.push(format!("br label %{exit}"));
+        // exit:
+        lines.push(format!("{exit}:"));
+        let result = self.temp("result");
+        lines.push(format!("%{result} = load ptr, ptr %retval"));
+        lines.push(format!("ret ptr %{result}"));
+        lines.push("}".to_string());
         lines
     }
 
@@ -2004,9 +2111,25 @@ impl Generator {
         env: &mut Env,
     ) -> CgValue {
         let object = self.expression(lines, object, env);
+        // Built-in string methods on string literals.
+        if let CgValue::Str(global) = &object {
+            if matches!(name, "upper" | "lower") && args.is_empty() {
+                let method_name = format!("str_{name}");
+                self.signatures.insert(method_name.clone(), vec![]);
+                self.pointer_signatures.insert(method_name.clone(), vec![]);
+                self.pointer_returns
+                    .insert(method_name.clone(), PointerReturn::Text);
+                let call = self.temp("call");
+                lines.push(format!(
+                    "%{call} = call ptr @rune_{method_name}(ptr @{global})"
+                ));
+                return CgValue::StrPtr(format!("%{call}"));
+            }
+            panic!("method call on string literal not supported: {name}");
+        }
         let class = match &object {
             CgValue::Instance { class, .. } => class.clone(),
-            _ => panic!("method call needs an instance"),
+            _ => panic!("method call needs an instance or string literal"),
         };
         let Some(method) = self.methods.get(&(class, name.to_string())).cloned() else {
             panic!("unknown method: {name}");
@@ -3709,9 +3832,9 @@ mod tests {
 
     #[test]
     fn test_try_emit_ir_declines_source_the_codegen_cannot_lower() {
-        // Une méthode sur une littérale chaîne n'a pas d'instance -> panic
+        // `import os` (module non-math) ne peut pas être compilé -> panic
         // dans le codegen -> try_emit_ir retourne None.
-        let items = parser::parse("'a'.upper()\n").unwrap();
+        let items = parser::parse("import os\n").unwrap();
         assert_eq!(try_emit_ir(&items), None);
     }
 

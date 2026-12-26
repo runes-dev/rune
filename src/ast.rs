@@ -479,8 +479,14 @@ impl Checker<'_> {
     }
 
     /// A method call is native when the object is an instance of a class
-    /// whose method body is native.
+    /// whose method body is native, or a built-in string method on a string
+    /// literal.
     fn method_call(&mut self, object: &Expr, name: &str, args: &[Argument]) -> bool {
+        // Built-in string methods on string literals: upper(), lower().
+        if matches!(object, Expr::String(_)) && matches!(name, "upper" | "lower") && args.is_empty()
+        {
+            return false;
+        }
         let class_name = match object {
             Expr::Name(base) => self.instances.get(base).cloned(),
             _ => None,
