@@ -1113,3 +1113,25 @@ fn parity_integer_overflow() {
     assert_same("fallback/cpython", &source, &fallback, &cpython);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn native_compiles_break_and_continue() {
+    let source = write_local_workload(
+        "break-continue",
+        "i = 0\ntotal = 0\nwhile i < 10:\n    i = i + 1\n    if i == 3:\n        continue\n    if i == 8:\n        break\n    total = total + i\nprint(total)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_break_and_continue_in_for_loop() {
+    let source = write_local_workload(
+        "for-break-continue",
+        "total = 0\nfor i in [1, 2, 3, 4, 5]:\n    if i == 2:\n        continue\n    if i == 5:\n        break\n    total = total + i\nprint(total)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}

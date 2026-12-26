@@ -311,6 +311,7 @@ pub fn needs_interpreter(items: &[Item]) -> bool {
         strings: std::collections::HashSet::new(),
         classes: std::collections::HashMap::new(),
         instances: std::collections::HashMap::new(),
+        loops: 0,
     };
     for item in items {
         let needs = match item {
@@ -337,6 +338,8 @@ struct Checker<'a> {
     /// Classes seen so far, and names bound to an instance of one.
     classes: std::collections::HashMap<String, Class>,
     instances: std::collections::HashMap<String, String>,
+    /// Nesting depth of native loops, so break/continue are accepted only inside loops.
+    loops: usize,
 }
 
 impl Checker<'_> {
@@ -579,7 +582,9 @@ impl Checker<'_> {
                         scope_added.push(t.to_string());
                     }
                 }
+                self.loops += 1;
                 let needs = body.iter().any(|stmt| self.statement(stmt));
+                self.loops -= 1;
                 for t in scope_added {
                     self.lists.remove(&t);
                 }
@@ -590,15 +595,18 @@ impl Checker<'_> {
                 body,
                 else_body,
             } => {
-                !else_body.is_empty()
-                    || self.expression(condition)
-                    || body.iter().any(|stmt| self.statement(stmt))
+                if !else_body.is_empty() || self.expression(condition) {
+                    return true;
+                }
+                self.loops += 1;
+                let needs = body.iter().any(|stmt| self.statement(stmt));
+                self.loops -= 1;
+                needs
             }
-            // Loop control, augmented assignment and multi-target
+            Stmt::Break | Stmt::Continue => self.loops == 0,
+            // Augmented assignment on targets and multi-target
             // assignment stay in the interpreter.
-            Stmt::Break
-            | Stmt::Continue
-            | Stmt::AugAssignTarget { .. }
+            Stmt::AugAssignTarget { .. }
             | Stmt::AssignTargets { .. }
             | Stmt::SetSubscript { .. }
             | Stmt::Try { .. }

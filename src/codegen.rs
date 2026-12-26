@@ -68,6 +68,8 @@ struct Generator {
     methods: HashMap<(String, String), String>,
     /// Whether the current function emitted an overflow branch.
     overflow_used: bool,
+    /// Active loop targets: (continue_label, break_label).
+    loop_stack: Vec<(String, String)>,
 }
 
 #[derive(Clone, Default)]
@@ -343,10 +345,25 @@ impl Generator {
                 }
                 Stmt::SetAttribute { .. } => panic!("attributes are not compiled"),
                 Stmt::Pass => {}
-                Stmt::Break
-                | Stmt::Continue
-                | Stmt::AugAssign { .. }
-                | Stmt::AugAssignTarget { .. }
+                Stmt::Break => {
+                    let target = self.loop_stack.last().map(|(_, b)| b.clone());
+                    if let Some(label) = target {
+                        lines.push(format!("br label %{label}"));
+                    } else {
+                        panic!("break outside loop is not compiled");
+                    }
+                    return true;
+                }
+                Stmt::Continue => {
+                    let target = self.loop_stack.last().map(|(c, _)| c.clone());
+                    if let Some(label) = target {
+                        lines.push(format!("br label %{label}"));
+                    } else {
+                        panic!("continue outside loop is not compiled");
+                    }
+                    return true;
+                }
+                Stmt::AugAssignTarget { .. }
                 | Stmt::AssignTargets { .. }
                 | Stmt::SetSubscript { .. }
                 | Stmt::Try { .. }
@@ -420,6 +437,7 @@ impl Generator {
 
         let check_label = self.block("for_check");
         let body_label = self.block("for_body");
+        let cont_label = self.block("for_cont");
         let done_label = self.block("for_done");
 
         lines.push(format!("br label %{check_label}"));
@@ -455,13 +473,21 @@ impl Generator {
 
         env.insert(target.to_string(), CgValue::Int(format!("%{elem_val}")));
 
+        self.loop_stack
+            .push((cont_label.clone(), done_label.clone()));
         let terminated = self.statements(lines, body, env, exit);
+        self.loop_stack.pop();
         if !terminated {
-            let next_idx = self.temp("next_idx");
-            lines.push(format!("%{next_idx} = add i64 %{current_idx}, 1"));
-            lines.push(format!("store i64 %{next_idx}, ptr %{index_reg}"));
-            lines.push(format!("br label %{check_label}"));
+            lines.push(format!("br label %{cont_label}"));
         }
+
+        lines.push(format!("{cont_label}:"));
+        let next_idx = self.temp("next_idx");
+        let cur2 = self.temp("cur_idx2");
+        lines.push(format!("%{cur2} = load i64, ptr %{index_reg}"));
+        lines.push(format!("%{next_idx} = add i64 %{cur2}, 1"));
+        lines.push(format!("store i64 %{next_idx}, ptr %{index_reg}"));
+        lines.push(format!("br label %{check_label}"));
 
         lines.push(format!("{done_label}:"));
         env.remove(target);
@@ -489,7 +515,10 @@ impl Generator {
         ));
 
         lines.push(format!("{body_label}:"));
+        self.loop_stack
+            .push((check_label.clone(), done_label.clone()));
         let terminated = self.statements(lines, body, env, exit);
+        self.loop_stack.pop();
         if !terminated {
             lines.push(format!("br label %{check_label}"));
         }
@@ -1868,5 +1897,26 @@ mod tests {
         let ir = try_emit_ir(&items).expect("aug assign should be native-compilable");
         assert!(ir.contains("@llvm.sadd.with.overflow.i64"), "{ir}");
         assert!(ir.contains("@llvm.smul.with.overflow.i64"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_accepts_break_and_continue() {
+        let source = "i = 0\ntotal = 0\nwhile i < 10:\n    i = i + 1\n    if i == 3:\n        continue\n    if i == 8:\n        break\n    total = total + i\nprint(total)\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("break/continue should be native-compilable");
+        assert!(ir.contains("br label %"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_accepts_break_and_continue_in_for_loop() {
+        let source = "total = 0\nfor i in [1, 2, 3, 4, 5]:\n    if i == 2:\n        continue\n    if i == 5:\n        break\n    total = total + i\nprint(total)\n";
+        let items = parser::parse(source).unwrap();
+        assert!(try_emit_ir(&items).is_some());
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_break_outside_loop() {
+        let items = parser::parse("break\n").unwrap();
+        assert_eq!(try_emit_ir(&items), None);
     }
 }
