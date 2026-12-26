@@ -1170,6 +1170,17 @@ fn native_compiles_list_subscript_and_assignment() {
 }
 
 #[test]
+fn native_compiles_del() {
+    let source = write_local_workload(
+        "del-name",
+        "x = 5\ny = 2\ndel x\nx = y\nprint(x)\ndel y\nprint(x)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_set_attribute() {
     let source = write_local_workload(
         "set-attribute",

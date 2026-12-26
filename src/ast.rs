@@ -646,9 +646,9 @@ impl Checker<'_> {
                     _ => true,
                 }
             }
+            Stmt::Del(_) => false,
             Stmt::Try { .. }
             | Stmt::Assert { .. }
-            | Stmt::Del(_)
             | Stmt::With { .. }
             | Stmt::FunctionDef(_)
             | Stmt::Global(_)

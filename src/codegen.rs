@@ -399,9 +399,13 @@ impl Generator {
                     }
                     return true;
                 }
+                Stmt::Del(name) => {
+                    if env.remove(name).is_none() {
+                        panic!("del of an undefined name is not compiled");
+                    }
+                }
                 Stmt::Try { .. }
                 | Stmt::Assert { .. }
-                | Stmt::Del(_)
                 | Stmt::With { .. }
                 | Stmt::FunctionDef(_)
                 | Stmt::Global(_)
@@ -2265,6 +2269,20 @@ mod tests {
     fn test_try_emit_ir_declines_set_attribute_on_string_field() {
         let source = "class Box:\n    def __init__(self, label):\n        self.label = label\n\nb = Box(\"x\")\nb.label = \"y\"\n";
         let items = parser::parse(source).unwrap();
+        assert_eq!(try_emit_ir(&items), None);
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_del() {
+        let source = "x = 5\ny = 2\ndel x\nx = y\nprint(x)\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("del should be native-compilable");
+        assert!(ir.contains("define i64 @main"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_del_of_undefined_name() {
+        let items = parser::parse("del missing\n").unwrap();
         assert_eq!(try_emit_ir(&items), None);
     }
 }
