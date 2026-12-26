@@ -1203,6 +1203,17 @@ fn native_compiles_named() {
 }
 
 #[test]
+fn native_compiles_slice() {
+    let source = write_local_workload(
+        "slice",
+        "items = [1, 2, 3, 4, 5]\nx = items[1:4]\nprint(x[0])\nprint(x[2])\ny = items[:2]\nprint(y[0])\nz = items[2:]\nprint(z[0])\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_global() {
     let source = write_local_workload("global-name", "global x\nx = 1\nx = 2\nprint(x)\n");
     assert_native_compiles(&source);

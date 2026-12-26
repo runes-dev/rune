@@ -729,14 +729,21 @@ impl Checker<'_> {
             }
             Expr::Not(value) => self.expression(value),
             Expr::Subscript { value, index } => {
-                matches!(&**index, Expr::Slice { .. })
-                    || self.expression(value)
-                    || self.expression(index)
+                if let Expr::Slice { step, .. } = &**index {
+                    if step.is_some() {
+                        return true;
+                    }
+                }
+                self.expression(value) || self.expression(index)
             }
             Expr::Named { target: _, value } => self.expression(value),
             // The native codegen does not lower these yet.
-            Expr::Slice { .. }
-            | Expr::Tuple(_)
+            Expr::Slice { start, stop, step } => {
+                step.is_some()
+                    || start.iter().any(|s| self.expression(s))
+                    || stop.iter().any(|s| self.expression(s))
+            }
+            Expr::Tuple(_)
             | Expr::Dict(_)
             | Expr::Named { .. }
             | Expr::Set(_)

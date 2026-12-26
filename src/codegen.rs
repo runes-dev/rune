@@ -1588,6 +1588,12 @@ impl Generator {
         index: &Expr,
         env: &mut Env,
     ) -> CgValue {
+        if let Expr::Slice { start, stop, step } = index {
+            if step.is_some() {
+                panic!("slice with a step is not compiled");
+            }
+            return self.slice_expr(lines, container, start, stop, env);
+        }
         let (slot, bools) = self.list_slot(lines, container, index, env);
         let loaded = self.temp("loaded");
         lines.push(format!("%{loaded} = load i64, ptr {slot}"));
@@ -1596,6 +1602,150 @@ impl Generator {
         } else {
             CgValue::Int(format!("%{loaded}"))
         }
+    }
+
+    /// Produces a new list from `container[start:stop]` (no step). Elements
+    /// are copied into a freshly allocated record, so the result is an
+    /// independent `IntList`. Negative bounds follow Python semantics.
+    fn slice_expr(
+        &mut self,
+        lines: &mut Vec<String>,
+        container: &Expr,
+        start: &Option<Box<Expr>>,
+        stop: &Option<Box<Expr>>,
+        env: &mut Env,
+    ) -> CgValue {
+        let CgValue::IntList {
+            ptr, len, bools, ..
+        } = self.expression(lines, container, env)
+        else {
+            panic!("slice needs a list");
+        };
+        let base = format!("%{ptr}");
+        let len_val = len;
+
+        let start_reg = self.temp("slice_start");
+        lines.push(format!("%{start_reg} = alloca i64"));
+        if let Some(s) = start {
+            let s_val = self.expression(lines, s, env).as_int();
+            lines.push(format!("store i64 {s_val}, ptr %{start_reg}"));
+        } else {
+            lines.push(format!("store i64 0, ptr %{start_reg}"));
+        }
+        let stop_reg = self.temp("slice_stop");
+        lines.push(format!("%{stop_reg} = alloca i64"));
+        if let Some(s) = stop {
+            let s_val = self.expression(lines, s, env).as_int();
+            lines.push(format!("store i64 {s_val}, ptr %{stop_reg}"));
+        } else {
+            lines.push(format!("store i64 {len_val}, ptr %{stop_reg}"));
+        }
+
+        // Normalise les bornes négatives : x < 0 ? x + len : x.
+        for reg in [&start_reg, &stop_reg] {
+            let raw = self.temp("slice_raw");
+            lines.push(format!("%{raw} = load i64, ptr %{reg}"));
+            let neg = self.temp("slice_neg");
+            lines.push(format!("%{neg} = icmp slt i64 %{raw}, 0"));
+            let fixed = self.temp("slice_fixed");
+            lines.push(format!("%{fixed} = add i64 %{raw}, {len_val}"));
+            let chosen = self.temp("slice_chosen");
+            lines.push(format!(
+                "%{chosen} = select i1 %{neg}, i64 %{fixed}, i64 %{raw}"
+            ));
+            lines.push(format!("store i64 %{chosen}, ptr %{reg}"));
+        }
+
+        // Bornes : clamp dans [0, len].
+        for reg in [&start_reg, &stop_reg] {
+            let val = self.temp("slice_val");
+            lines.push(format!("%{val} = load i64, ptr %{reg}"));
+            let low = self.temp("slice_low");
+            lines.push(format!("%{low} = icmp slt i64 %{val}, 0"));
+            let clamped = self.temp("slice_clamped");
+            lines.push(format!("%{clamped} = select i1 %{low}, i64 0, i64 %{val}"));
+            let high = self.temp("slice_high");
+            lines.push(format!("%{high} = icmp sgt i64 %{clamped}, i64 {len_val}"));
+            let clamped2 = self.temp("slice_clamped2");
+            lines.push(format!(
+                "%{clamped2} = select i1 %{high}, i64 {len_val}, i64 %{clamped}"
+            ));
+            lines.push(format!("store i64 %{clamped2}, ptr %{reg}"));
+        }
+
+        // Taille = stop - start.
+        let s = self.temp("slice_s");
+        lines.push(format!("%{s} = load i64, ptr %{start_reg}"));
+        let e = self.temp("slice_e");
+        lines.push(format!("%{e} = load i64, ptr %{stop_reg}"));
+        let size = self.temp("slice_size");
+        lines.push(format!("%{size} = sub i64 %{e}, %{s}"));
+        let size_neg = self.temp("slice_size_neg");
+        lines.push(format!("%{size_neg} = icmp slt i64 %{size}, 0"));
+        let size0 = self.temp("slice_size0");
+        lines.push(format!(
+            "%{size0} = select i1 %{size_neg}, i64 0, i64 %{size}"
+        ));
+        lines.push(format!("store i64 %{size0}, ptr %{stop_reg}"));
+        let size_val = format!("%{size0}");
+
+        // Alloue le nouveau enregistrement (header + size éléments).
+        let width = self.temp("slice_width");
+        lines.push(format!("%{width} = add i64 %{size_val}, 1"));
+        let bytes = self.temp("slice_bytes");
+        lines.push(format!("%{bytes} = mul i64 %{width}, 8"));
+        let new_ptr = self.temp("slice_new_ptr");
+        lines.push(format!("%{new_ptr} = call ptr @malloc(i64 %{bytes})"));
+        let header = self.temp("slice_header");
+        lines.push(format!(
+            "%{header} = getelementptr inbounds [%{width} x i64], ptr %{new_ptr}, i64 0, i64 0"
+        ));
+        lines.push(format!("store i64 %{size0}, ptr %{header}"));
+
+        // Boucle de copie : pour i de 0 à size-1, copier container[start+i] vers new[i+1].
+        let i_reg = self.temp("slice_i");
+        lines.push(format!("%{i_reg} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{i_reg}"));
+        let copy_check = self.block("slice_copy_check");
+        let copy_body = self.block("slice_copy_body");
+        let copy_done = self.block("slice_copy_done");
+        lines.push(format!("br label %{copy_check}"));
+        lines.push(format!("{copy_check}:"));
+        let i_val = self.temp("slice_i_val");
+        lines.push(format!("%{i_val} = load i64, ptr %{i_reg}"));
+        let copy_cond = self.temp("slice_copy_cond");
+        lines.push(format!("%{copy_cond} = icmp slt i64 %{i_val}, %{size_val}"));
+        lines.push(format!(
+            "br i1 %{copy_cond}, label %{copy_body}, label %{copy_done}"
+        ));
+        lines.push(format!("{copy_body}:"));
+        // src = start + i
+        let src_idx = self.temp("slice_src_idx");
+        lines.push(format!("%{src_idx} = add i64 %{s}, %{i_val}"));
+        let src_off = self.temp("slice_src_off");
+        lines.push(format!("%{src_off} = add i64 %{src_idx}, 1"));
+        let src_slot = self.temp("slice_src_slot");
+        lines.push(format!(
+            "%{src_slot} = getelementptr inbounds i64, ptr {base}, i64 %{src_off}"
+        ));
+        let src_loaded = self.temp("slice_src_loaded");
+        lines.push(format!("%{src_loaded} = load i64, ptr %{src_slot}"));
+        // dst = new_ptr + i + 1
+        let dst_off = self.temp("slice_dst_off");
+        lines.push(format!("%{dst_off} = add i64 %{i_val}, 1"));
+        let dst_slot = self.temp("slice_dst_slot");
+        lines.push(format!(
+            "%{dst_slot} = getelementptr inbounds i64, ptr %{new_ptr}, i64 %{dst_off}"
+        ));
+        lines.push(format!("store i64 %{src_loaded}, ptr %{dst_slot}"));
+        // i += 1
+        let i_next = self.temp("slice_i_next");
+        lines.push(format!("%{i_next} = add i64 %{i_val}, 1"));
+        lines.push(format!("store i64 %{i_next}, ptr %{i_reg}"));
+        lines.push(format!("br label %{copy_check}"));
+        lines.push(format!("{copy_done}:"));
+
+        CgValue::ListPtr(format!("%{new_ptr}"))
     }
 
     /// Stores an integer value into `object[index]` after bounds checking,
@@ -2343,5 +2493,20 @@ mod tests {
         let items = parser::parse(source).unwrap();
         let ir = try_emit_ir(&items).expect("named expression should be native-compilable");
         assert!(ir.contains("define i64 @main"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_slice() {
+        let source = "items = [1, 2, 3, 4, 5]\nx = items[1:4]\nprint(x[0])\nprint(x[2])\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("slice should be native-compilable");
+        assert!(ir.contains("define i64 @main"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_slice_with_step() {
+        let source = "items = [1, 2, 3]\nprint(items[1:4:2])\n";
+        let items = parser::parse(source).unwrap();
+        assert_eq!(try_emit_ir(&items), None);
     }
 }
