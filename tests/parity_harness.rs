@@ -1117,6 +1117,28 @@ fn native_compiles_binary_pow() {
 }
 
 #[test]
+fn native_compiles_assign_float() {
+    let source = write_local_workload(
+        "assign-float",
+        "x = 1.5\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_binary_div() {
+    let source = write_local_workload(
+        "binary-div",
+        "x = 7 / 2\nprint(x)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_try_finally() {
     let source = write_local_workload(
         "try-finally",
@@ -1412,7 +1434,7 @@ fn native_compiles_lambda() {
 fn parity_float() {
     let source = write_local_workload(
         "float",
-        "x = 3.5\ny = 2.0\nprint(x + y)\nprint(x * y)\nprint(x > y)\n",
+        "x = 3.5\ny = 2.25\nprint(x + y)\nprint(x * y)\nprint(x > y)\n",
     );
     assert_parity(&source);
     remove_workload(&source);

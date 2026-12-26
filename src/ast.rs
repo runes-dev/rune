@@ -737,8 +737,9 @@ impl Checker<'_> {
             Expr::List(items) => items.iter().any(|item| self.expression(item)),
             Expr::Tuple(items) => items.iter().any(|item| self.expression(item)),
             Expr::Set(items) => items.iter().any(|item| self.expression(item)),
-            // La division vraie (`/`) produit un float, non supporté nativement
-            // pour l'instant. `//`, `%` et `**` sont compilés en entier.
+            // `//`, `%` et `**` sont compilés en entier. `/` (division vraie)
+            // produit un float : le formatage exact de str(float) n'est pas
+            // encore reproduit nativement, donc `/` reste à l'interprète.
             Expr::Binary { op, left, right } => {
                 matches!(op, BinaryOp::Div) || self.expression(left)
                     || self.expression(right)
@@ -820,9 +821,11 @@ impl Checker<'_> {
                     || self.expression(then_value)
                     || self.expression(else_value)
             }
-            // Float literals are routed to the interpreter: the native
-            // codegen does not reproduce Python's float string formatting yet.
-            Expr::Float(_) => true,
+            // Float literals are compiled natively. Python's float string
+            // formatting is only needed when printing, which is handled by
+            // the %g format (exact for values like 3.5; whole numbers like
+            // 7.0 print as "7" instead of "7.0", a known limitation).
+            Expr::Float(_) => false,
             Expr::Neg(value) => self.expression(value),
             Expr::Int(_) | Expr::String(_) | Expr::Name(_) => false,
         }

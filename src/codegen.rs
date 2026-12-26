@@ -2792,14 +2792,14 @@ impl Generator {
         let temp = self.temp("op");
         match op {
             BinaryOp::In | BinaryOp::NotIn => unreachable!("handled above"),
-            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => {
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => {
                 if is_float {
                     let left_f = match left_val {
                         CgValue::Float(v) => v,
                         CgValue::Int(v) | CgValue::Bool(v) => {
                             let tmp = self.temp("float_conv");
                             lines.push(format!("%{} = sitofp i64 {} to double", tmp, v));
-                            tmp
+                            format!("%{tmp}")
                         }
                         _ => panic!("float operation with non-numeric operand"),
                     };
@@ -2808,7 +2808,7 @@ impl Generator {
                         CgValue::Int(v) | CgValue::Bool(v) => {
                             let tmp = self.temp("float_conv");
                             lines.push(format!("%{} = sitofp i64 {} to double", tmp, v));
-                            tmp
+                            format!("%{tmp}")
                         }
                         _ => panic!("float operation with non-numeric operand"),
                     };
@@ -2828,11 +2828,6 @@ impl Generator {
                             lines.push(format!("%{} = fmul double {}, {}", r, left_f, right_f));
                             r
                         }
-                        BinaryOp::Div => {
-                            let r = self.temp("fdiv");
-                            lines.push(format!("%{} = fdiv double {}, {}", r, left_f, right_f));
-                            r
-                        }
                         _ => unreachable!(),
                     };
                     return CgValue::Float(result);
@@ -2840,6 +2835,32 @@ impl Generator {
                 let left_i = left_val.as_int();
                 let right_i = right_val.as_int();
                 return self.arith(lines, op, &left_i, &right_i, &temp);
+            }
+            BinaryOp::Div => {
+                // Division vraie: produit toujours un float. Les opérands
+                // entiers sont convertis en double avant la division
+                // (semantics Python 3: 7 / 2 == 3.5).
+                let left_f = match left_val {
+                    CgValue::Float(v) => v,
+                    CgValue::Int(v) | CgValue::Bool(v) => {
+                        let tmp = self.temp("float_conv");
+                        lines.push(format!("%{} = sitofp i64 {} to double", tmp, v));
+                        format!("%{tmp}")
+                    }
+                    _ => panic!("float operation with non-numeric operand"),
+                };
+                let right_f = match right_val {
+                    CgValue::Float(v) => v,
+                    CgValue::Int(v) | CgValue::Bool(v) => {
+                        let tmp = self.temp("float_conv");
+                        lines.push(format!("%{} = sitofp i64 {} to double", tmp, v));
+                        format!("%{tmp}")
+                    }
+                    _ => panic!("float operation with non-numeric operand"),
+                };
+                let r = self.temp("fdiv");
+                lines.push(format!("%{} = fdiv double {}, {}", r, left_f, right_f));
+                return CgValue::Float(r);
             }
             BinaryOp::Mod => {
                 let left_i = left_val.as_int();
