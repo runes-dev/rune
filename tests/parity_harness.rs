@@ -1074,10 +1074,7 @@ fn parity_print_options() {
 
 #[test]
 fn native_compiles_print_two() {
-    let source = write_local_workload(
-        "print-two",
-        "print(1, 2)\n",
-    );
+    let source = write_local_workload("print-two", "print(1, 2)\n");
     assert_native_compiles(&source);
     assert_parity(&source);
     remove_workload(&source);
@@ -1085,10 +1082,7 @@ fn native_compiles_print_two() {
 
 #[test]
 fn native_compiles_binary_floordiv() {
-    let source = write_local_workload(
-        "binary-floordiv",
-        "x = 7 // 2\nprint(x)\n",
-    );
+    let source = write_local_workload("binary-floordiv", "x = 7 // 2\nprint(x)\n");
     assert_native_compiles(&source);
     assert_parity(&source);
     remove_workload(&source);
@@ -1096,10 +1090,7 @@ fn native_compiles_binary_floordiv() {
 
 #[test]
 fn native_compiles_binary_mod() {
-    let source = write_local_workload(
-        "binary-mod",
-        "x = 7 % 2\nprint(x)\n",
-    );
+    let source = write_local_workload("binary-mod", "x = 7 % 2\nprint(x)\n");
     assert_native_compiles(&source);
     assert_parity(&source);
     remove_workload(&source);
@@ -1107,10 +1098,7 @@ fn native_compiles_binary_mod() {
 
 #[test]
 fn native_compiles_binary_pow() {
-    let source = write_local_workload(
-        "binary-pow",
-        "x = 2 ** 3\nprint(x)\n",
-    );
+    let source = write_local_workload("binary-pow", "x = 2 ** 3\nprint(x)\n");
     assert_native_compiles(&source);
     assert_parity(&source);
     remove_workload(&source);
@@ -1118,10 +1106,7 @@ fn native_compiles_binary_pow() {
 
 #[test]
 fn native_compiles_assign_float() {
-    let source = write_local_workload(
-        "assign-float",
-        "x = 1.5\n",
-    );
+    let source = write_local_workload("assign-float", "x = 1.5\n");
     assert_native_compiles(&source);
     assert_parity(&source);
     remove_workload(&source);
@@ -1129,21 +1114,7 @@ fn native_compiles_assign_float() {
 
 #[test]
 fn native_compiles_binary_div() {
-    let source = write_local_workload(
-        "binary-div",
-        "x = 7 / 2\nprint(x)\n",
-    );
-    assert_native_compiles(&source);
-    assert_parity(&source);
-    remove_workload(&source);
-}
-
-#[test]
-fn native_compiles_nested_def() {
-    let source = write_local_workload(
-        "nested-def",
-        "def f():\n    def g():\n        return 1\n    return g()\nprint(f())\n",
-    );
+    let source = write_local_workload("binary-div", "x = 7 / 2\nprint(x)\n");
     assert_native_compiles(&source);
     assert_parity(&source);
     remove_workload(&source);

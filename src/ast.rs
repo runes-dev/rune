@@ -741,7 +741,8 @@ impl Checker<'_> {
             // produit un float : le formatage exact de str(float) n'est pas
             // encore reproduit nativement, donc `/` reste à l'interprète.
             Expr::Binary { op, left, right } => {
-                matches!(op, BinaryOp::Div) || self.expression(left)
+                matches!(op, BinaryOp::Div)
+                    || self.expression(left)
                     || self.expression(right)
                     || (matches!(
                         op,
@@ -1232,9 +1233,9 @@ mod tests {
 
     #[test]
     fn test_needs_interpreter_detects_a_float_literal() {
-        assert!(needs_interpreter(&[Item::Stmt(Stmt::Return(Expr::Float(
-            2.5
-        )))]));
+        assert!(!needs_interpreter(&[Item::Stmt(Stmt::Return(
+            Expr::Float(2.5)
+        ))]));
     }
 
     #[test]

@@ -566,16 +566,12 @@ impl Generator {
                             }
                             _ => {
                                 let fallback = self.string_global("AssertionError\n");
-                                lines.push(format!(
-                                    "call i32 (ptr, ...) @printf(ptr @{fallback})"
-                                ));
+                                lines.push(format!("call i32 (ptr, ...) @printf(ptr @{fallback})"));
                             }
                         }
                     } else {
                         let default = self.string_global("AssertionError\n");
-                        lines.push(format!(
-                            "call i32 (ptr, ...) @printf(ptr @{default})"
-                        ));
+                        lines.push(format!("call i32 (ptr, ...) @printf(ptr @{default})"));
                     }
                     lines.push("call void @exit(i32 1)".to_string());
                     lines.push("unreachable".to_string());
@@ -612,37 +608,27 @@ impl Generator {
                         } else {
                             None
                         };
-                        let body_target =
-                            else_label.as_ref().map_or(&after_handler, |l| l);
+                        let body_target = else_label.as_ref().map_or(&after_handler, |l| l);
                         self.handler_stack.push(handler_label.clone());
                         lines.push(format!("br label %{}", try_label));
                         lines.push(format!("{}:", try_label));
                         let mut body_env = env.clone();
                         let body_terminated =
                             self.statements(lines, body, &mut body_env, body_target);
-                        let body_pred =
-                            self.close_branch(lines, body_target, body_terminated);
+                        let body_pred = self.close_branch(lines, body_target, body_terminated);
                         self.handler_stack.pop();
                         lines.push(format!("{}:", handler_label));
                         let mut handler_env = body_env.clone();
-                        let handler_terminated = self.statements(
-                            lines,
-                            &handler.body,
-                            &mut handler_env,
-                            &after_handler,
-                        );
+                        let handler_terminated =
+                            self.statements(lines, &handler.body, &mut handler_env, &after_handler);
                         let handler_pred =
                             self.close_branch(lines, &after_handler, handler_terminated);
                         if has_else {
                             let else_label = else_label.unwrap();
                             lines.push(format!("{}:", else_label));
                             let mut else_env = body_env.clone();
-                            let else_terminated = self.statements(
-                                lines,
-                                else_body,
-                                &mut else_env,
-                                &after_handler,
-                            );
+                            let else_terminated =
+                                self.statements(lines, else_body, &mut else_env, &after_handler);
                             let else_pred =
                                 self.close_branch(lines, &after_handler, else_terminated);
                             let (body_side_env, body_side_block): (&Env, Option<String>) =
@@ -687,7 +673,7 @@ impl Generator {
                         }
                     } else if has_finally {
                         // try/finally without except: finally always runs after
-                        // the try body. The flow is linear (body → finally →
+                        // the try body. The flow is linear (body -> finally ->
                         // after_handler), so no phi-node merge is needed.
                         // Exception propagation through finally is not yet
                         // supported; a raise inside the try body goes to
@@ -703,12 +689,8 @@ impl Generator {
                         }
                         lines.push(format!("{}:", finally_label));
                         let mut finally_env = body_env.clone();
-                        let finally_terminated = self.statements(
-                            lines,
-                            finally_body,
-                            &mut finally_env,
-                            &after_handler,
-                        );
+                        let finally_terminated =
+                            self.statements(lines, finally_body, &mut finally_env, &after_handler);
                         if !finally_terminated {
                             lines.push(format!("br label %{}", after_handler));
                         }
@@ -2012,7 +1994,9 @@ impl Generator {
                 lines.push(format!("%{left_neg} = icmp slt i64 {left}, 0"));
                 lines.push(format!("%{right_neg} = icmp slt i64 {right}, 0"));
                 let signs_differ = self.temp("mod_sd");
-                lines.push(format!("%{signs_differ} = xor i1 %{left_neg}, %{right_neg}"));
+                lines.push(format!(
+                    "%{signs_differ} = xor i1 %{left_neg}, %{right_neg}"
+                ));
                 let adjust = self.temp("mod_adj");
                 lines.push(format!("%{adjust} = and i1 %{r_nonzero}, %{signs_differ}"));
                 let r_plus_b = self.temp("mod_rpb");
@@ -2961,7 +2945,9 @@ impl Generator {
                 lines.push(format!("%{left_neg} = icmp slt i64 {left_i}, 0"));
                 lines.push(format!("%{right_neg} = icmp slt i64 {right_i}, 0"));
                 let signs_differ = self.temp("fdiv_sd");
-                lines.push(format!("%{signs_differ} = xor i1 %{left_neg}, %{right_neg}"));
+                lines.push(format!(
+                    "%{signs_differ} = xor i1 %{left_neg}, %{right_neg}"
+                ));
                 let adjust = self.temp("fdiv_adj");
                 lines.push(format!("%{adjust} = and i1 %{r_nonzero}, %{signs_differ}"));
                 let q_minus_one = self.temp("fdiv_qm1");
@@ -3551,7 +3537,9 @@ mod tests {
 
     #[test]
     fn test_try_emit_ir_declines_source_the_codegen_cannot_lower() {
-        let items = parser::parse("print(1, 2)\n").unwrap();
+        // Une méthode sur une littérale chaîne n'a pas d'instance -> panic
+        // dans le codegen -> try_emit_ir retourne None.
+        let items = parser::parse("'a'.upper()\n").unwrap();
         assert_eq!(try_emit_ir(&items), None);
     }
 
