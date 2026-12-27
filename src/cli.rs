@@ -736,10 +736,13 @@ fn run_file(options: &RunOptions) -> Result<ExitCode, String> {
             }
         }
         return match parser::parse(&source) {
-            Ok(items) => {
-                println!("{}", crate::codegen::emit_ir(&items));
-                Ok(ExitCode::SUCCESS)
-            }
+            Ok(items) => match crate::codegen::try_emit_ir(&items) {
+                Some(ir) => {
+                    println!("{ir}");
+                    Ok(ExitCode::SUCCESS)
+                }
+                None => Err("rune: this source runs in the interpreter".to_string()),
+            },
             Err(_) => run_with_cpython(&options.path, &options.program_arguments),
         };
     }
@@ -771,12 +774,22 @@ fn fallback(path: &PathBuf, source: &str, arguments: &[String]) -> Result<ExitCo
     let theme = crate::tui::Theme::DARK;
     for line in lines {
         if color {
-            println!("{}", crate::tui::highlight(&line, &theme));
+            print_line(&crate::tui::highlight(&line, &theme));
         } else {
-            println!("{line}");
+            print_line(&line);
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Prints one program line. CPython writes CRLF in text mode on Windows
+/// and Rust writes LF, so add the CR explicitly there.
+fn print_line(line: &str) {
+    if cfg!(windows) {
+        print!("{line}\r\n");
+    } else {
+        println!("{line}");
+    }
 }
 
 fn compiled(options: &RunOptions, source: &str) -> Result<ExitCode, String> {
@@ -790,11 +803,19 @@ fn compiled(options: &RunOptions, source: &str) -> Result<ExitCode, String> {
         Ok(build) => build,
         Err(_) => return run_with_cpython(&options.path, &options.program_arguments),
     };
-    let status = ProcessCommand::new(&build.binary)
-        .args(&options.program_arguments)
-        .status()
-        .map_err(|error| error.to_string())?;
-    Ok(exit_code_from_status(status))
+    let mut command = ProcessCommand::new(&build.binary);
+    command.args(&options.program_arguments);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let error = command.exec();
+        Err(error.to_string())
+    }
+    #[cfg(not(unix))]
+    {
+        let status = command.status().map_err(|error| error.to_string())?;
+        Ok(exit_code_from_status(status))
+    }
 }
 
 fn run_with_cpython(path: &PathBuf, arguments: &[String]) -> Result<ExitCode, String> {

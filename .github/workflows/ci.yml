@@ -12,6 +12,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-15-intel, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      PYO3_PYTHON: ${{ contains(matrix.os, 'windows') && format('{0}\target\runtime\python.exe', github.workspace) || format('{0}/target/runtime/bin/python3', github.workspace) }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -20,13 +22,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Fetch the pinned runtime
+        run: python -m scripts.release.runtime --out-dir target/runtime
+      - name: Put the runtime on the loader path
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Add-Content -Path $env:GITHUB_PATH -Value "${{ github.workspace }}\target\runtime"
       - name: Install clang on Windows
         if: runner.os == 'Windows'
         run: choco install llvm -y
       - name: Check the C compiler
         run: clang --version
-      - name: Run gates
+      - name: Run gates with the default CPython bridge
         run: python scripts/verify.py
+      - name: Check the standalone build without the bridge
+        run: cargo test --no-default-features
 
   bridge:
     strategy:

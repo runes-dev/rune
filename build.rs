@@ -6,7 +6,8 @@ fn main() {
         return;
     }
     println!("cargo:rerun-if-env-changed=PYO3_PYTHON");
-    let python = python();
+    let python = std::fs::canonicalize(python())
+        .unwrap_or_else(|error| panic!("cannot resolve the pinned Python runtime: {error}"));
     let root = runtime_root(&python);
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let library = if target_os == "windows" {
@@ -40,18 +41,27 @@ fn runtime_paths(origin: &str) -> [String; 4] {
 }
 
 fn python() -> PathBuf {
-    let value = std::env::var_os("PYO3_PYTHON").unwrap_or_else(|| {
-        panic!(
-            "the python-bridge feature needs PYO3_PYTHON pointing at the pinned runtime, for \
-             example `PYO3_PYTHON=$PWD/target/runtime/bin/python3 cargo test --features \
-             python-bridge`"
-        )
-    });
-    let python = PathBuf::from(value);
-    if !python.is_file() {
-        panic!("PYO3_PYTHON does not name a file: {}", python.display());
+    if let Some(value) = std::env::var_os("PYO3_PYTHON") {
+        let python = PathBuf::from(value);
+        assert!(
+            python.is_file(),
+            "PYO3_PYTHON does not name a file: {}",
+            python.display()
+        );
+        return python;
     }
-    python
+    let pinned = if cfg!(windows) {
+        PathBuf::from("target/runtime/python.exe")
+    } else {
+        PathBuf::from("target/runtime/bin/python3")
+    };
+    assert!(
+        pinned.is_file(),
+        "the python-bridge feature needs the pinned runtime at {} or PYO3_PYTHON pointing at \
+         it; fetch it with `python3 -m scripts.release.runtime --out-dir target/runtime`",
+        pinned.display()
+    );
+    pinned
 }
 
 fn runtime_root(python: &Path) -> PathBuf {

@@ -77,7 +77,7 @@ Exit status:
 2. Add `run_module` and `call_function`. Done.
 3. Route `run_with_cpython` through the bridge on all four targets. Done for the embedded runtime on all four targets, and `rune --cpython <file>` forces that path.
 4. Remove the subprocess call from the embedded path; keep it for `RUNE_PYTHON` and the host fallback.
-5. Bake the bridge in. Every release build enables the `python-bridge` feature and every artifact carries the runtime, including `/usr/lib/rune/runtime` in the Debian package. The feature stays as the build switch, because a build without a staged runtime has no `PYO3_PYTHON` to link against.
+5. Bake the bridge in. `python-bridge` is now a default feature (ADR-0002), every release build enables it and every artifact carries the runtime, including `/usr/lib/rune/runtime` in the Debian package. `build.rs` discovers the pinned runtime under `target/runtime` when `PYO3_PYTHON` is unset, and `--no-default-features` is the build switch for an unlinked standalone binary.
 
 ## Open questions
 

@@ -28,6 +28,7 @@
 Decisions are recorded once and never rewritten in place. A replacement decision records the old one, the date and the new evidence.
 
 - [ADR-0001: Ahead of time compilation, not a JIT](adr/0001-ahead-of-time-compilation.md)
+- [ADR-0002: Default CPython FFI through the pinned runtime ABI](adr/0002-default-cpython-ffi.md)
 
 ## Proposals
 

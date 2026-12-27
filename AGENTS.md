@@ -51,7 +51,7 @@ No AI tool or agent is an author, co-author or committer. No `Co-authored-by` tr
 
 ## Branches and commits
 
-`main` is the integration branch. Work branches start from `main` and use `feature/*`, `fix/*`, `docs/*`, `perf/*` and `refactor/*`, named after the issue. Commits use Conventional Commits and carry one unit of work. A pull request links its issue on its own line with `Closes #N`, `Fixes #N` or `Resolves #N`.
+`develop` is the integration branch and `main` is the release branch. Work happens on one branch per unit of work: start it from an up to date `develop`, name it `feature/*`, `fix/*`, `docs/*`, `perf/*` or `refactor/*` after the issue, and land it by a pull request from that branch into `develop`. Never commit directly to `develop` or `main`, and never open a work pull request against `main`. Watch the pull request checks after opening it (`gh pr checks --watch`), and fix failures and review comments on the same branch. Merge only when every check is green, then delete the work branch. A new release is cut by one pull request from `develop` into `main`; get every check green on that pull request before merging it, and tag the release from `main`. Commits use Conventional Commits and carry one unit of work. A pull request links its issue on its own line with `Closes #N`, `Fixes #N` or `Resolves #N`.
 
 ## Gates
 

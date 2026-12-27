@@ -15,12 +15,10 @@ pub fn run(source: &Path) -> Result<(), String> {
             "rune build: element templates run in the interpreter; use rune <file.py>".to_string(),
         );
     }
-    if crate::parser::parse(&text).is_err() {
-        let imports = crate::check_command::dev_imports(source)
-            .map_err(|error| format!("rune build: {error}"))?;
-        if !imports.is_empty() {
-            return Err(format!("rune build: {}", imports.join("\n")));
-        }
+    let imports = crate::check_command::dev_imports(source)
+        .map_err(|error| format!("rune build: {error}"))?;
+    if !imports.is_empty() {
+        return Err(format!("rune build: {}", imports.join("\n")));
     }
     let runtime_version = crate::runtime::cache_version();
     let build = crate::cache::build(
@@ -36,8 +34,12 @@ pub fn run(source: &Path) -> Result<(), String> {
         Ok(build) => {
             std::fs::copy(&build.binary, &output)
                 .map_err(|error| format!("rune build: {error}"))?;
+            eprintln!("rune: native binary: no CPython extension support yet (issue #155)");
         }
-        Err(_) => build_cpython_launcher(source, &output)?,
+        Err(_) => {
+            build_cpython_launcher(source, &output)?;
+            eprintln!("rune: CPython launcher: CPython C API and ctypes available");
+        }
     }
     println!("{}", output.display());
     Ok(())

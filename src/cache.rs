@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const VERSION: &str = "rune-0.8.0";
+const VERSION: &str = "rune-0.9.0";
 
 static BUILD_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -67,7 +67,8 @@ pub fn build(
     if crate::ast::needs_interpreter(&items) {
         return Err("rune: this source runs in the interpreter".to_string());
     }
-    let ir = codegen::emit_ir(&items);
+    let ir = codegen::try_emit_ir(&items)
+        .ok_or_else(|| "rune: this source runs in the interpreter".to_string())?;
     let staging = staging_directory(&directory);
     std::fs::create_dir_all(&staging).map_err(|error| error.to_string())?;
     let result = compile_into(&staging, &ir).and_then(|staged| publish(&staged, &binary));

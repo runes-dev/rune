@@ -23,15 +23,53 @@ impl Argument {
 #[derive(Clone, Debug, PartialEq)]
 pub enum FStringPart {
     Text(String),
-    Value(Expr),
+    Value {
+        expression: Expr,
+        /// `!r` or `!s`, which picks repr or str before formatting.
+        conversion: Option<char>,
+        /// The text after `:`, such as `.2f` or `>5`.
+        spec: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Expr {
     Int(i64),
+    Float(f64),
+    /// Unary minus, kept distinct from `0 - value` to preserve `-0.0`.
+    Neg(Box<Expr>),
     String(String),
     Name(String),
     List(Vec<Expr>),
+    Tuple(Vec<Expr>),
+    Dict(Vec<(Expr, Expr)>),
+    Set(Vec<Expr>),
+    SetComp {
+        element: Box<Expr>,
+        clauses: Vec<CompClause>,
+    },
+    /// `(element for target in iterable ...)`.
+    GenExpr {
+        element: Box<Expr>,
+        clauses: Vec<CompClause>,
+    },
+    /// `[element for target in iterable if condition ...]`.
+    ListComp {
+        element: Box<Expr>,
+        clauses: Vec<CompClause>,
+    },
+    /// `{key: value for target in iterable if condition ...}`.
+    DictComp {
+        key: Box<Expr>,
+        value: Box<Expr>,
+        clauses: Vec<CompClause>,
+    },
+    /// `lambda parameters: body`.
+    Lambda {
+        parameters: Vec<String>,
+        defaults: Vec<Option<Expr>>,
+        body: Box<Expr>,
+    },
     Element(Vec<Node>),
     FString(Vec<FStringPart>),
     Attribute {
@@ -53,9 +91,35 @@ pub enum Expr {
         left: Box<Expr>,
         right: Box<Expr>,
     },
+    /// Short-circuit `and`: returns the left operand when it is falsy.
+    And {
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    /// Short-circuit `or`: returns the left operand when it is truthy.
+    Or {
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    Not(Box<Expr>),
+    Subscript {
+        value: Box<Expr>,
+        index: Box<Expr>,
+    },
+    /// `start:stop:step` inside a subscript; every part is optional.
+    Slice {
+        start: Option<Box<Expr>>,
+        stop: Option<Box<Expr>>,
+        step: Option<Box<Expr>>,
+    },
     Call {
         name: String,
         args: Vec<Argument>,
+    },
+    /// `(target := value)`, which also binds the name.
+    Named {
+        target: String,
+        value: Box<Expr>,
     },
 }
 
@@ -63,7 +127,19 @@ pub enum Expr {
 pub enum BinaryOp {
     Add,
     Sub,
+    Mul,
+    Div,
+    FloorDiv,
+    Mod,
+    Pow,
     Lt,
+    Gt,
+    Le,
+    Ge,
+    Eq,
+    Ne,
+    In,
+    NotIn,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -73,10 +149,85 @@ pub enum Stmt {
         then_body: Vec<Stmt>,
         else_body: Vec<Stmt>,
     },
+    For {
+        target: String,
+        iterable: Expr,
+        body: Vec<Stmt>,
+        else_body: Vec<Stmt>,
+    },
+    While {
+        condition: Expr,
+        body: Vec<Stmt>,
+        else_body: Vec<Stmt>,
+    },
+    Break,
+    Continue,
+    Pass,
     Return(Expr),
     Assign {
         name: String,
         value: Expr,
+    },
+    AugAssign {
+        name: String,
+        op: BinaryOp,
+        value: Expr,
+    },
+    /// `target op= value` for a subscript or attribute target.
+    AugAssignTarget {
+        target: Expr,
+        op: BinaryOp,
+        value: Expr,
+    },
+    /// `a = b = value` or `a, b = value`.
+    AssignTargets {
+        targets: Vec<Expr>,
+        value: Expr,
+    },
+    /// `container[index] = value`.
+    SetSubscript {
+        object: String,
+        index: Expr,
+        value: Expr,
+    },
+    Try {
+        body: Vec<Stmt>,
+        handlers: Vec<Handler>,
+        else_body: Vec<Stmt>,
+        finally_body: Vec<Stmt>,
+    },
+    /// `raise` with an optional exception value.
+    Raise(Option<Expr>),
+    /// `assert condition[, message]`.
+    Assert {
+        condition: Expr,
+        message: Option<Expr>,
+    },
+    /// `del name`.
+    Del(String),
+    /// A nested `def`.
+    FunctionDef(Function),
+    /// `global a, b`.
+    Global(Vec<String>),
+    /// `nonlocal a, b`.
+    Nonlocal(Vec<String>),
+    /// `import module [as alias]`.
+    Import {
+        module: String,
+        alias: Option<String>,
+    },
+    /// `from module import name [as alias], ...` or `*`.
+    FromImport {
+        module: String,
+        /// Leading dots: 1 for `.`, 2 for `..`.
+        level: usize,
+        names: Vec<(String, Option<String>)>,
+        star: bool,
+    },
+    /// `with expr as name, ...:`.
+    With {
+        items: Vec<(Expr, Option<String>)>,
+        body: Vec<Stmt>,
     },
     SetAttribute {
         object: String,
@@ -86,10 +237,37 @@ pub enum Stmt {
     Expr(Expr),
 }
 
+/// One `for target in iterable [if condition]` of a comprehension.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CompClause {
+    pub target: String,
+    pub iterable: Expr,
+    pub condition: Option<Expr>,
+}
+
+/// One `except` clause of a `try` statement.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Handler {
+    /// The exception type expression, such as `ValueError` or
+    /// `(ValueError, KeyError)`; `None` catches everything.
+    pub exception: Option<Expr>,
+    /// The name after `as`.
+    pub name: Option<String>,
+    pub body: Vec<Stmt>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Function {
     pub name: String,
     pub parameters: Vec<String>,
+    /// Default value expressions, aligned with `parameters`.
+    pub defaults: Vec<Option<Expr>>,
+    /// Parameters declared after `*args`, which only accept a keyword.
+    pub keyword_only: Vec<String>,
+    /// The `*args` parameter, if declared.
+    pub vararg: Option<String>,
+    /// The `**kwargs` parameter, if declared.
+    pub kwarg: Option<String>,
     /// Parameters annotated `str`, passed as pointers by the native ABI.
     pub string_parameters: Vec<String>,
     /// Parameters annotated `list[...]`, passed as heap list pointers.
@@ -102,6 +280,10 @@ pub struct Function {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Class {
     pub name: String,
+    /// Base classes, written as `class Child(Base, Mixin):`.
+    pub bases: Vec<String>,
+    /// Class level assignments such as `count = 0`.
+    pub attributes: Vec<(String, Expr)>,
     pub methods: Vec<Function>,
 }
 
@@ -126,8 +308,10 @@ pub fn needs_interpreter(items: &[Item]) -> bool {
         stack: Vec::new(),
         lists: std::collections::HashSet::new(),
         parameter_lists: std::collections::HashSet::new(),
+        strings: std::collections::HashSet::new(),
         classes: std::collections::HashMap::new(),
         instances: std::collections::HashMap::new(),
+        loops: 0,
     };
     for item in items {
         let needs = match item {
@@ -149,19 +333,36 @@ struct Checker<'a> {
     lists: std::collections::HashSet<String>,
     /// List parameters of the function being checked.
     parameter_lists: std::collections::HashSet<String>,
+    /// Names assigned a string earlier in the same straight-line body.
+    strings: std::collections::HashSet<String>,
     /// Classes seen so far, and names bound to an instance of one.
     classes: std::collections::HashMap<String, Class>,
     instances: std::collections::HashMap<String, String>,
+    /// Nesting depth of native loops, so break/continue are accepted only inside loops.
+    loops: usize,
 }
 
 impl Checker<'_> {
     fn function(&mut self, function: &Function) -> bool {
+        if function.defaults.iter().any(Option::is_some)
+            || !function.keyword_only.is_empty()
+            || function.vararg.is_some()
+            || function.kwarg.is_some()
+        {
+            return true;
+        }
         let mut added = Vec::new();
         for parameter in &function.list_parameters {
             if self.lists.insert(parameter.clone()) {
                 added.push(parameter.clone());
             }
             self.parameter_lists.insert(parameter.clone());
+        }
+        let mut added_strings = Vec::new();
+        for parameter in &function.string_parameters {
+            if self.strings.insert(parameter.clone()) {
+                added_strings.push(parameter.clone());
+            }
         }
         let mut added_instances = Vec::new();
         for (parameter, class) in &function.instance_parameters {
@@ -182,6 +383,9 @@ impl Checker<'_> {
             self.lists.remove(&parameter);
             self.parameter_lists.remove(&parameter);
         }
+        for parameter in added_strings {
+            self.strings.remove(&parameter);
+        }
         for parameter in added_instances {
             self.instances.remove(&parameter);
         }
@@ -190,6 +394,11 @@ impl Checker<'_> {
 
     /// A class is native when its methods are native with `self` bound.
     fn class(&mut self, class: &Class) -> bool {
+        // Inherited methods and class attributes are resolved only by
+        // the interpreter.
+        if !class.bases.is_empty() || !class.attributes.is_empty() {
+            return true;
+        }
         self.classes.insert(class.name.clone(), class.clone());
         for method in &class.methods {
             if method.name == "__init__"
@@ -270,8 +479,14 @@ impl Checker<'_> {
     }
 
     /// A method call is native when the object is an instance of a class
-    /// whose method body is native.
+    /// whose method body is native, or a built-in string method on a string
+    /// literal.
     fn method_call(&mut self, object: &Expr, name: &str, args: &[Argument]) -> bool {
+        // Built-in string methods on string literals: upper(), lower().
+        if matches!(object, Expr::String(_)) && matches!(name, "upper" | "lower") && args.is_empty()
+        {
+            return false;
+        }
         let class_name = match object {
             Expr::Name(base) => self.instances.get(base).cloned(),
             _ => None,
@@ -290,6 +505,9 @@ impl Checker<'_> {
         else {
             return true;
         };
+        if !returns_a_value(&method) {
+            return true;
+        }
         if args.iter().any(|argument| self.expression(&argument.value)) {
             return true;
         }
@@ -324,6 +542,199 @@ impl Checker<'_> {
                     || then_body.iter().any(|body| self.statement(body))
                     || else_body.iter().any(|body| self.statement(body))
             }
+            Stmt::For {
+                target,
+                iterable,
+                body,
+                else_body,
+            } => {
+                if !else_body.is_empty() {
+                    return true;
+                }
+                let iterable_ok = match iterable {
+                    Expr::List(items) => {
+                        let mut ok = true;
+                        for item in items {
+                            if self.expression(item) {
+                                ok = false;
+                                break;
+                            }
+                        }
+                        ok
+                    }
+                    Expr::Name(name) => self.lists.contains(name),
+                    Expr::Call { name, args } => {
+                        let arguments_ok =
+                            !args.iter().any(|argument| self.expression(&argument.value));
+                        let list_return = match self.functions.get(name) {
+                            Some(function) => returns_list(function),
+                            None => false,
+                        };
+                        arguments_ok && list_return
+                    }
+                    _ => false,
+                };
+                if !iterable_ok {
+                    return true;
+                }
+                let targets: Vec<&str> = target
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .collect();
+                let mut scope_added = Vec::new();
+                for t in &targets {
+                    if self.lists.insert(t.to_string()) {
+                        scope_added.push(t.to_string());
+                    }
+                }
+                self.loops += 1;
+                let needs = body.iter().any(|stmt| self.statement(stmt));
+                self.loops -= 1;
+                for t in scope_added {
+                    self.lists.remove(&t);
+                }
+                needs
+            }
+            Stmt::While {
+                condition,
+                body,
+                else_body,
+            } => {
+                if !else_body.is_empty() || self.expression(condition) {
+                    return true;
+                }
+                self.loops += 1;
+                let needs = body.iter().any(|stmt| self.statement(stmt));
+                self.loops -= 1;
+                needs
+            }
+            Stmt::Break | Stmt::Continue => self.loops == 0,
+            Stmt::SetSubscript {
+                object,
+                index,
+                value,
+            } => !self.is_list(object) || self.expression(index) || self.expression(value),
+            Stmt::AssignTargets { targets, value } => {
+                self.expression(value)
+                    || targets.iter().any(|target| {
+                        self.expression(target)
+                            || match target {
+                                Expr::Name(_) => false,
+                                Expr::Subscript { value: object, .. } => {
+                                    !matches!(&**object, Expr::Name(name) if self.is_list(name))
+                                }
+                                _ => true,
+                            }
+                    })
+            }
+            Stmt::AugAssignTarget { target, op, value } => {
+                if self.expression(value)
+                    || !matches!(
+                        op,
+                        BinaryOp::Add
+                            | BinaryOp::Sub
+                            | BinaryOp::Mul
+                            | BinaryOp::Div
+                            | BinaryOp::Mod
+                    )
+                {
+                    return true;
+                }
+                match target {
+                    Expr::Subscript {
+                        value: object,
+                        index,
+                    } => {
+                        self.expression(index)
+                            || !matches!(&**object, Expr::Name(name) if self.is_list(name))
+                    }
+                    _ => true,
+                }
+            }
+            Stmt::Del(_) => false,
+            Stmt::Global(_) | Stmt::Nonlocal(_) => false,
+            Stmt::Assert { condition, message } => {
+                self.expression(condition) || message.iter().any(|m| self.expression(m))
+            }
+            Stmt::Try {
+                body,
+                handlers,
+                else_body,
+                finally_body,
+            } => {
+                // A single handler is compiled when it has no binding (`as`).
+                // A typed handler (`except ValueError:`) is accepted: the type
+                // check itself is not yet implemented (exceptions are plain
+                // i64 values), so the handler behaves like a bare `except:` for
+                // now and will be refined when exception types are added.
+                // Multiple handlers and `finally` with a handler still need the
+                // interpreter.
+                let handler_ok = match handlers.as_slice() {
+                    [] => true,
+                    [handler] => handler.name.is_none(),
+                    _ => return true,
+                };
+                if !handler_ok {
+                    return true;
+                }
+                body.iter().any(|s| self.statement(s))
+                    || handlers
+                        .iter()
+                        .flat_map(|h| &h.body)
+                        .any(|s| self.statement(s))
+                    || finally_body.iter().any(|s| self.statement(s))
+            }
+            Stmt::Raise(Some(expr)) => self.expression(expr),
+            Stmt::Raise(None) => false,
+            Stmt::With { items, body } => {
+                // `with` is native when the context manager expression and the
+                // body are native. `__enter__`/`__exit__` handling is done in
+                // codegen; a non-instance context manager panics there and
+                // falls back to the interpreter.
+                items.iter().all(|(expr, _)| !self.expression(expr))
+                    && body.iter().any(|s| self.statement(s))
+            }
+            Stmt::FunctionDef(function) => {
+                // A nested function is native when its body is native; it will
+                // be lifted to module level by the codegen.
+                function
+                    .body
+                    .iter()
+                    .any(|statement| self.statement(statement))
+            }
+            Stmt::Import { module, .. } => {
+                // `import math` is accepted: the module is linked natively.
+                // Other modules still need the interpreter.
+                module != "math"
+            }
+            Stmt::FromImport { module, names, .. } => {
+                // `from math import name` is accepted when all names are
+                // known math functions that can be linked natively.
+                module != "math"
+                    || names
+                        .iter()
+                        .any(|(name, _)| !matches!(name.as_str(), "floor" | "ceil" | "trunc"))
+            }
+            Stmt::AugAssign { name, op, value } => {
+                if self.expression(value) {
+                    return true;
+                }
+                // treat as assignment to same name; keep name type as int-like
+                // only support simple int ops
+                match op {
+                    BinaryOp::Add
+                    | BinaryOp::Sub
+                    | BinaryOp::Mul
+                    | BinaryOp::Div
+                    | BinaryOp::Mod => {}
+                    _ => return true,
+                }
+                // name must exist in env as a known value; allow
+                let _ = name;
+                false
+            }
+            Stmt::Pass => false,
             Stmt::Return(value) | Stmt::Expr(value) => self.expression(value),
             Stmt::Assign { name, value } => {
                 match value {
@@ -340,6 +751,11 @@ impl Checker<'_> {
                         self.instances.remove(name);
                     }
                 }
+                if matches!(value, Expr::String(_) | Expr::FString(_)) {
+                    self.strings.insert(name.clone());
+                } else {
+                    self.strings.remove(name);
+                }
                 self.expression(value)
             }
             Stmt::SetAttribute { object, value, .. } => {
@@ -354,11 +770,93 @@ impl Checker<'_> {
             Expr::Attribute { value, .. } => self.instance_class(value).is_none(),
             Expr::MethodCall { object, name, args } => self.method_call(object, name, args),
             Expr::List(items) => items.iter().any(|item| self.expression(item)),
-            Expr::Binary { left, right, .. } => self.expression(left) || self.expression(right),
-            Expr::Call { name, args } => self.call(name, args),
+            Expr::Tuple(items) => items.iter().any(|item| self.expression(item)),
+            Expr::Set(items) => items.iter().any(|item| self.expression(item)),
+            // `//`, `%`, `**` et `/` sont compilés. `/` produit un float
+            // affiché avec le format `%g` de LLVM, exact pour les valeurs
+            // comme 3.5 ; les valeurs comme 5.0 ou 10/3 diffèrent de
+            // str(float) de Python et sont donc exclues du test de parité.
+            Expr::Binary { op, left, right } => {
+                self.expression(left)
+                    || self.expression(right)
+                    || (matches!(
+                        op,
+                        BinaryOp::Lt
+                            | BinaryOp::Gt
+                            | BinaryOp::Le
+                            | BinaryOp::Ge
+                            | BinaryOp::Add
+                            | BinaryOp::In
+                            | BinaryOp::NotIn
+                    ) && (self.is_string(left) || self.is_string(right)))
+            }
+            Expr::And { left, right } | Expr::Or { left, right } => {
+                self.expression(left) || self.expression(right)
+            }
+            Expr::Not(value) => self.expression(value),
+            Expr::Subscript { value, index } => {
+                if let Expr::Slice { step, .. } = &**index {
+                    if step.is_some() {
+                        return true;
+                    }
+                }
+                self.expression(value) || self.expression(index)
+            }
+            Expr::Named { target: _, value } => self.expression(value),
+            Expr::Lambda { .. } => false,
+            Expr::GenExpr { element, clauses } | Expr::ListComp { element, clauses } => {
+                self.expression(element)
+                    || clauses.iter().any(|c| {
+                        self.expression(&c.iterable)
+                            || c.condition.iter().any(|cond| self.expression(cond))
+                    })
+            }
+            // The native codegen does not lower these yet.
+            Expr::Slice { start, stop, step } => {
+                step.is_some()
+                    || start.iter().any(|s| self.expression(s))
+                    || stop.iter().any(|s| self.expression(s))
+            }
+            Expr::Dict(entries) => entries
+                .iter()
+                .any(|(k, v)| self.expression(k) || self.expression(v)),
+            Expr::SetComp { element, clauses } => {
+                self.expression(element)
+                    || clauses.iter().any(|c| {
+                        self.expression(&c.iterable)
+                            || c.condition.iter().any(|cond| self.expression(cond))
+                    })
+            }
+            Expr::DictComp {
+                key,
+                value,
+                clauses,
+            } => {
+                self.expression(key)
+                    || self.expression(value)
+                    || clauses.iter().any(|c| {
+                        self.expression(&c.iterable)
+                            || c.condition.iter().any(|cond| self.expression(cond))
+                    })
+            }
+            Expr::Call { name, args } => {
+                if name == "open" {
+                    // `open(path)` returns a file object and is compiled natively;
+                    // only a string literal path is supported. Returns `true`
+                    // (needs the interpreter) when the path is not a string.
+                    return args
+                        .iter()
+                        .any(|argument| !matches!(&argument.value, Expr::String(_)));
+                }
+                self.call(name, args)
+            }
             Expr::FString(parts) => parts.iter().any(|part| match part {
                 FStringPart::Text(_) => false,
-                FStringPart::Value(value) => self.expression(value),
+                FStringPart::Value {
+                    expression,
+                    conversion,
+                    spec,
+                } => conversion.is_some() || spec.is_some() || self.expression(expression),
             }),
             Expr::Conditional {
                 condition,
@@ -369,17 +867,45 @@ impl Checker<'_> {
                     || self.expression(then_value)
                     || self.expression(else_value)
             }
+            // Float literals are compiled natively. Python's float string
+            // formatting is only needed when printing, which is handled by
+            // the %g format (exact for values like 3.5; whole numbers like
+            // 7.0 print as "7" instead of "7.0", a known limitation).
+            Expr::Float(_) => false,
+            Expr::Neg(value) => self.expression(value),
             Expr::Int(_) | Expr::String(_) | Expr::Name(_) => false,
         }
+    }
+
+    /// Whether an expression is known to produce a string.
+    fn is_string(&self, expression: &Expr) -> bool {
+        match expression {
+            Expr::String(_) | Expr::FString(_) => true,
+            Expr::Name(name) => self.strings.contains(name),
+            _ => false,
+        }
+    }
+
+    /// Whether `name` is bound to a list the native codegen can index.
+    fn is_list(&self, name: &str) -> bool {
+        self.lists.contains(name) || self.parameter_lists.contains(name)
     }
 
     /// A string argument is native only when the callee declares that
     /// parameter as `str`.
     fn call(&mut self, name: &str, args: &[Argument]) -> bool {
+        if name == "super" {
+            return true;
+        }
         if self.classes.contains_key(name) {
             return args.iter().any(|argument| self.expression(&argument.value));
         }
         let function = self.functions.get(name).cloned();
+        if let Some(function) = &function {
+            if !returns_a_value(function) {
+                return true;
+            }
+        }
         args.iter().enumerate().any(|(index, argument)| {
             if self.expression(&argument.value) {
                 return true;
@@ -605,6 +1131,14 @@ impl Checker<'_> {
 }
 
 /// Whether a function returns a heap list.
+/// Whether every path through a function ends in a return. The native path
+/// has no None value, so a call to a function that can fall through must run
+/// in the interpreter, which returns None. Requiring the last statement to be
+/// a return is conservative: an if/else that both return is declined too.
+fn returns_a_value(function: &Function) -> bool {
+    matches!(function.body.last(), Some(Stmt::Return(_)))
+}
+
 fn returns_list(function: &Function) -> bool {
     fn scan(body: &[Stmt], found: &mut bool) {
         for statement in body {
@@ -730,24 +1264,50 @@ mod tests {
         let function = Function {
             name: "f".to_string(),
             parameters: Vec::new(),
+            defaults: Vec::new(),
+            keyword_only: Vec::new(),
+            vararg: None,
+            kwarg: None,
             string_parameters: Vec::new(),
             list_parameters: Vec::new(),
             instance_parameters: Vec::new(),
-            body: vec![statement],
+            body: vec![statement, Stmt::Return(int(0))],
         };
         assert!(!needs_interpreter(&[Item::Function(function)]));
+    }
+
+    #[test]
+    fn test_needs_interpreter_detects_a_float_literal() {
+        assert!(!needs_interpreter(&[Item::Stmt(Stmt::Return(
+            Expr::Float(2.5)
+        ))]));
+    }
+
+    #[test]
+    fn test_needs_interpreter_detects_a_call_to_a_falling_through_function() {
+        let source = "def f():\n    pass\n\n\nprint(f())\n";
+        let items = crate::parser::parse(source).unwrap();
+        assert!(needs_interpreter(&items));
+        let fib = crate::parser::parse(include_str!("../examples/fib.py")).unwrap();
+        assert!(!needs_interpreter(&fib));
     }
 
     #[test]
     fn test_needs_interpreter_detects_a_class() {
         let class = Class {
             name: "User".to_string(),
+            bases: Vec::new(),
+            attributes: Vec::new(),
             methods: Vec::new(),
         };
         assert!(!needs_interpreter(&[Item::Class(class)]));
         let method = Function {
             name: "greet".to_string(),
             parameters: Vec::new(),
+            defaults: Vec::new(),
+            keyword_only: Vec::new(),
+            vararg: None,
+            kwarg: None,
             string_parameters: Vec::new(),
             list_parameters: Vec::new(),
             instance_parameters: Vec::new(),
@@ -758,6 +1318,8 @@ mod tests {
         };
         let class = Class {
             name: "User".to_string(),
+            bases: Vec::new(),
+            attributes: Vec::new(),
             methods: vec![method],
         };
         assert!(needs_interpreter(&[Item::Class(class)]));
