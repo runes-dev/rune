@@ -3419,6 +3419,22 @@ impl Generator {
                 pointer: format!("%{call}"),
             };
         }
+        // `len(x)` returns the length of a string or list literal as an i64.
+        if name == "len" {
+            let Some((_, value)) = evaluated.first() else {
+                panic!("len() takes exactly one argument");
+            };
+            match value {
+                CgValue::IntList { len, .. } => {
+                    return CgValue::Int(len.to_string());
+                }
+                CgValue::Str(global) => {
+                    let len = self.string_len(global) - 1; // exclude the NUL terminator
+                    return CgValue::Int(len.to_string());
+                }
+                _ => panic!("len() not supported for this type"),
+            }
+        }
         // Resolve a lambda stored in a variable to its synthetic function name.
         let resolved_name = if let Some(CgValue::Fn { name: fn_name, .. }) = env.get(name) {
             fn_name.as_str()

@@ -848,6 +848,17 @@ impl Checker<'_> {
                         .iter()
                         .any(|argument| !matches!(&argument.value, Expr::String(_)));
                 }
+                if name == "len" {
+                    // `len(x)` est compilé nativement quand `x` est une liste
+                    // littérale, une chaîne littérale, ou un nom lié à une
+                    // liste/chaîne connue. Retourne `true` (besoin
+                    // de l'interpréteur) dans les autres cas.
+                    return args.iter().any(|argument| match &argument.value {
+                        Expr::List(_) | Expr::String(_) => false,
+                        Expr::Name(n) => !self.lists.contains(n) && !self.strings.contains(n),
+                        _ => true,
+                    });
+                }
                 self.call(name, args)
             }
             Expr::FString(parts) => parts.iter().any(|part| match part {

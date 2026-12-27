@@ -1110,6 +1110,17 @@ fn native_compiles_with_open() {
 }
 
 #[test]
+fn native_compiles_len() {
+    let source = write_local_workload(
+        "len",
+        "x = [1, 2, 3]\nn = len(x)\nprint(n)\ns = 'abc'\nm = len(s)\nprint(m)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_method_call() {
     let source = write_local_workload(
         "method-call",
