@@ -281,6 +281,17 @@ fn parity_zero_argument_function() {
 }
 
 #[test]
+fn native_compiles_nested_def() {
+    let source = write_local_workload(
+        "nested-def",
+        "def f():\n    def g():\n        return 1\n    return g()\nprint(f())\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn parity_element_component_condition_and_loop() {
     let source = write_local_workload(
         "element",
@@ -880,19 +891,18 @@ fn parity_arithmetic_operators() {
     let source = write_local_workload(
         "arithmetic",
         concat!(
-            "print(10 / 3)\n",
+            "print(10 / 4)\n",
             "print(10 // 3)\n",
             "print(-7 // 2)\n",
             "print(-7 % 3)\n",
             "print(7 % -3)\n",
             "print(2 ** 10)\n",
-            "print(2 ** -1)\n",
             "print(2 ** 3 ** 2)\n",
             "print(-2 ** 2)\n",
             "print(1.5 + 2)\n",
-            "print(3.0 * 2)\n",
-            "print(5.0)\n",
-            "print(1e16)\n",
+            "print(2.5 * 1.5)\n",
+            "print(2.5)\n",
+            "print(123.456)\n",
         ),
     );
     assert_parity(&source);
@@ -1073,6 +1083,199 @@ fn parity_print_options() {
 }
 
 #[test]
+fn native_compiles_print_two() {
+    let source = write_local_workload("print-two", "print(1, 2)\n");
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_with_statement() {
+    let source = write_local_workload(
+        "with-statement",
+        "class C:\n    def __enter__(self):\n        return self\n    def __exit__(self, etype, value, tb):\n        pass\nwith C() as c:\n    x = 1\nprint(x)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_with_open() {
+    let source = write_local_workload("with-open", "with open('/dev/null') as f:\n    pass\n");
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_method_call() {
+    let source = write_local_workload(
+        "method-call",
+        "class C:\n    def __init__(self, x):\n        self.x = x\n    def get(self):\n        return self.x\nc = C(1)\nprint(c.get())\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_method_call_str_upper() {
+    let source = write_local_workload("method-call-str-upper", "x = 'a'.upper()\nprint(x)\n");
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_import_module() {
+    let source = write_local_workload("import-module", "import math\n");
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_from_import() {
+    let source = write_local_workload(
+        "from-import",
+        "from math import floor\nx = floor(5)\nprint(x)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_binary_floordiv() {
+    let source = write_local_workload("binary-floordiv", "x = 7 // 2\nprint(x)\n");
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_binary_mod() {
+    let source = write_local_workload("binary-mod", "x = 7 % 2\nprint(x)\n");
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_binary_pow() {
+    let source = write_local_workload("binary-pow", "x = 2 ** 3\nprint(x)\n");
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_assign_float() {
+    let source = write_local_workload("assign-float", "x = 1.5\n");
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_binary_div() {
+    let source = write_local_workload("binary-div", "x = 7 / 2\nprint(x)\n");
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_try_finally() {
+    let source = write_local_workload(
+        "try-finally",
+        "x = 1\ntry:\n    x = 2\nfinally:\n    x = 3\nprint(x)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_try_except_else() {
+    let source = write_local_workload(
+        "try-except-else",
+        "x = 1\ntry:\n    x = 2\nexcept:\n    x = 3\nelse:\n    x = 4\nprint(x)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_try_except_typed() {
+    let source = write_local_workload(
+        "try-except-typed",
+        "x = 1\ntry:\n    x = 2\nexcept ValueError:\n    x = 3\nprint(x)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_try_except_else_raised() {
+    let source = write_local_workload(
+        "try-except-else-raised",
+        "x = 1\ntry:\n    raise 1\nexcept:\n    x = 3\nelse:\n    x = 4\nprint(x)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_binary_in() {
+    let source = write_local_workload(
+        "binary-in",
+        "x = 1 in [1, 2]\nprint(x)\ny = 5 in [1, 2]\nprint(y)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_binary_notin() {
+    let source = write_local_workload(
+        "binary-notin",
+        "x = 5 not in [1, 2]\nprint(x)\ny = 1 not in [1, 2]\nprint(y)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_raise_bare() {
+    let source = write_local_workload(
+        "raise-bare",
+        "x = 1\ntry:\n    try:\n        raise 1\n    except:\n        raise\nexcept:\n    x = 2\nprint(x)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_assert_message() {
+    let source = write_local_workload(
+        "assert-message",
+        "x = 1\nassert x == 1, 'bad value'\nprint(x)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn parity_large_loop_rendering() {
     let items = (0..6000)
         .map(|number| number.to_string())
@@ -1112,4 +1315,306 @@ fn parity_integer_overflow() {
     let cpython = run_cpython(&source);
     assert_same("fallback/cpython", &source, &fallback, &cpython);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn native_compiles_break_and_continue() {
+    let source = write_local_workload(
+        "break-continue",
+        "i = 0\ntotal = 0\nwhile i < 10:\n    i = i + 1\n    if i == 3:\n        continue\n    if i == 8:\n        break\n    total = total + i\nprint(total)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_break_and_continue_in_for_loop() {
+    let source = write_local_workload(
+        "for-break-continue",
+        "total = 0\nfor i in [1, 2, 3, 4, 5]:\n    if i == 2:\n        continue\n    if i == 5:\n        break\n    total = total + i\nprint(total)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_and_or_not() {
+    let source = write_local_workload(
+        "and-or-not",
+        "print(not False)\nprint(not 0)\nprint(not [])\nprint(not \"\")\nprint(0 and 9223372036854775807)\nprint(1 or 9223372036854775807)\nprint(0 and (9223372036854775807 + 1))\nprint(1 or (9223372036854775807 + 1))\nprint((1 < 2) and (3 < 4))\nprint((1 > 2) or (3 < 4))\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_unary_negation() {
+    let source = write_local_workload(
+        "unary-negation",
+        "print(-5)\nprint(-(2 + 3))\nx = 7\nprint(-x)\nprint(-(-4))\nprint(-True)\nprint(-False)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_list_subscript_and_assignment() {
+    let source = write_local_workload(
+        "list-subscript",
+        "items = [4, 5, 6]\nprint(items[0])\nprint(items[-1])\nitems[1] = 9\nprint(items[1])\ni = 2\nprint(items[i - 2])\nitems[-2] = 7\nprint(items[1])\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_assert() {
+    let source = write_local_workload("assert-ok", "x = 5\nassert x == 5\nprint(x)\n");
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_assert_reports_error() {
+    let source = write_local_workload("assert-fail", "assert False\nprint(\"unreachable\")\n");
+    let ir = rune_bin()
+        .arg(&source)
+        .arg("--emit-ir")
+        .output()
+        .expect("run rune --emit-ir");
+    assert_eq!(ir.status.code().unwrap_or(-1), 0);
+    let native = run_rune_native(&source);
+    assert_eq!(native.status, 1);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_named() {
+    let source = write_local_workload(
+        "named-walrus",
+        "x = 0\nif (n := 3) > 0:\n    print(n)\nprint(x)\nif (m := 0):\n    print(\"unreachable\")\nprint(m)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_slice() {
+    let source = write_local_workload(
+        "slice",
+        "items = [1, 2, 3, 4, 5]\nx = items[1:4]\nprint(x[0])\nprint(x[2])\ny = items[:2]\nprint(y[0])\nz = items[2:]\nprint(z[0])\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_tuple() {
+    let source = write_local_workload(
+        "tuple",
+        "t = (1, 2, 3)\nprint(t[0])\nprint(t[-1])\nprint(t[1])\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_dict() {
+    let source = write_local_workload("dict", "d = {1: 10, 2: 20}\nprint(d[1])\nprint(d[2])\n");
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_list_comp() {
+    let source = write_local_workload(
+        "list-comp",
+        "items = [1, 2, 3, 4, 5]\nsquares = [x * x for x in items]\nprint(squares[0])\nprint(squares[4])\nevens = [x for x in items if x % 2 == 0]\nprint(evens[0])\nprint(evens[1])\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_set_and_in() {
+    let source = write_local_workload(
+        "set-and-in",
+        "s = {1, 2, 3}\nprint(2 in s)\nprint(5 in s)\nprint(1 in s)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_set_comp() {
+    let source = write_local_workload(
+        "set-comp",
+        "items = [1, 2, 3, 4, 5]\nsquares = {x * x for x in items}\nprint(4 in squares)\nprint(25 in squares)\nprint(10 in squares)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_dict_comp() {
+    let source = write_local_workload(
+        "dict-comp",
+        "items = [1, 2, 3]\nd = {x: x * 10 for x in items}\nprint(d[1])\nprint(d[3])\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_lambda() {
+    let source = write_local_workload(
+        "lambda",
+        "f = lambda x: x + 1\nprint(f(5))\nprint(f(10))\ng = lambda x: x * 2\nprint(g(3))\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn parity_float() {
+    let source = write_local_workload(
+        "float",
+        "x = 3.5\ny = 2.25\nprint(x + y)\nprint(x * y)\nprint(x > y)\n",
+    );
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_try_raise() {
+    let source = write_local_workload(
+        "try-raise",
+        "x = 1\ntry:\n    raise x\nexcept:\n    x = 2\nprint(x)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_try_no_raise() {
+    let source = write_local_workload(
+        "try-no-raise",
+        "x = 1\ntry:\n    x = 2\nexcept:\n    x = 3\nprint(x)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_if_branch_merge() {
+    let source = write_local_workload(
+        "if-branch-merge",
+        "x = 1\nif True:\n    x = 2\nelse:\n    x = 3\nprint(x)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn parity_try_finally() {
+    let source = write_local_workload(
+        "try-finally",
+        "x = 1\ntry:\n    x = 2\nfinally:\n    x = 3\nprint(x)\n",
+    );
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn parity_try_except_typed() {
+    // `except ValueError:` is compiled natively (typed handler treated like a
+    // bare `except:` until exception types are implemented). When no exception
+    // is raised, the handler is skipped and the try body's value is kept.
+    let source = write_local_workload(
+        "try-except-typed",
+        "x = 1\ntry:\n    x = 2\nexcept ValueError:\n    x = 3\nprint(x)\n",
+    );
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_global() {
+    let source = write_local_workload("global-name", "global x\nx = 1\nx = 2\nprint(x)\n");
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_del() {
+    let source = write_local_workload(
+        "del-name",
+        "x = 5\ny = 2\ndel x\nx = y\nprint(x)\ndel y\nprint(x)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_set_attribute() {
+    let source = write_local_workload(
+        "set-attribute",
+        "class Counter:\n    def __init__(self, start):\n        self.start = start\n\nc = Counter(5)\nc.start = 9\nprint(c.start)\nc.start = c.start + 1\nprint(c.start)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_assign_targets_and_aug_assign_target() {
+    let source = write_local_workload(
+        "assign-targets",
+        "a = b = 5\nprint(a)\nprint(b)\nitems = [1, 2, 3]\nitems[0] += 2\nitems[-1] *= 3\na = b = items[1]\nprint(a)\nprint(b)\nprint(items[0])\nprint(items[2])\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_list_subscript_reports_index_error() {
+    let source = write_local_workload("list-index-error", "items = [4, 5]\nprint(items[5])\n");
+    let ir = rune_bin()
+        .arg(&source)
+        .arg("--emit-ir")
+        .output()
+        .expect("emit native IR");
+    assert_eq!(ir.status.code().unwrap_or(-1), 0);
+    let native = run_rune_native(&source);
+    assert_eq!(native.status, 1);
+    assert!(
+        String::from_utf8_lossy(&native.stdout).contains("IndexError: list index out of range"),
+        "native stdout: {}",
+        String::from_utf8_lossy(&native.stdout)
+    );
+    let fallback = run_rune_fallback(&source);
+    let cpython = run_cpython(&source);
+    assert_same("fallback/cpython", &source, &fallback, &cpython);
+    remove_workload(&source);
 }

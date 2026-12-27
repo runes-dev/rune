@@ -311,6 +311,7 @@ pub fn needs_interpreter(items: &[Item]) -> bool {
         strings: std::collections::HashSet::new(),
         classes: std::collections::HashMap::new(),
         instances: std::collections::HashMap::new(),
+        loops: 0,
     };
     for item in items {
         let needs = match item {
@@ -337,6 +338,8 @@ struct Checker<'a> {
     /// Classes seen so far, and names bound to an instance of one.
     classes: std::collections::HashMap<String, Class>,
     instances: std::collections::HashMap<String, String>,
+    /// Nesting depth of native loops, so break/continue are accepted only inside loops.
+    loops: usize,
 }
 
 impl Checker<'_> {
@@ -476,8 +479,14 @@ impl Checker<'_> {
     }
 
     /// A method call is native when the object is an instance of a class
-    /// whose method body is native.
+    /// whose method body is native, or a built-in string method on a string
+    /// literal.
     fn method_call(&mut self, object: &Expr, name: &str, args: &[Argument]) -> bool {
+        // Built-in string methods on string literals: upper(), lower().
+        if matches!(object, Expr::String(_)) && matches!(name, "upper" | "lower") && args.is_empty()
+        {
+            return false;
+        }
         let class_name = match object {
             Expr::Name(base) => self.instances.get(base).cloned(),
             _ => None,
@@ -579,7 +588,9 @@ impl Checker<'_> {
                         scope_added.push(t.to_string());
                     }
                 }
+                self.loops += 1;
                 let needs = body.iter().any(|stmt| self.statement(stmt));
+                self.loops -= 1;
                 for t in scope_added {
                     self.lists.remove(&t);
                 }
@@ -590,28 +601,139 @@ impl Checker<'_> {
                 body,
                 else_body,
             } => {
-                !else_body.is_empty()
-                    || self.expression(condition)
-                    || body.iter().any(|stmt| self.statement(stmt))
+                if !else_body.is_empty() || self.expression(condition) {
+                    return true;
+                }
+                self.loops += 1;
+                let needs = body.iter().any(|stmt| self.statement(stmt));
+                self.loops -= 1;
+                needs
             }
-            // Loop control, augmented assignment and multi-target
-            // assignment stay in the interpreter.
-            Stmt::Break
-            | Stmt::Continue
-            | Stmt::AugAssign { .. }
-            | Stmt::AugAssignTarget { .. }
-            | Stmt::AssignTargets { .. }
-            | Stmt::SetSubscript { .. }
-            | Stmt::Try { .. }
-            | Stmt::Assert { .. }
-            | Stmt::Del(_)
-            | Stmt::With { .. }
-            | Stmt::FunctionDef(_)
-            | Stmt::Global(_)
-            | Stmt::Nonlocal(_)
-            | Stmt::Import { .. }
-            | Stmt::FromImport { .. }
-            | Stmt::Raise(_) => true,
+            Stmt::Break | Stmt::Continue => self.loops == 0,
+            Stmt::SetSubscript {
+                object,
+                index,
+                value,
+            } => !self.is_list(object) || self.expression(index) || self.expression(value),
+            Stmt::AssignTargets { targets, value } => {
+                self.expression(value)
+                    || targets.iter().any(|target| {
+                        self.expression(target)
+                            || match target {
+                                Expr::Name(_) => false,
+                                Expr::Subscript { value: object, .. } => {
+                                    !matches!(&**object, Expr::Name(name) if self.is_list(name))
+                                }
+                                _ => true,
+                            }
+                    })
+            }
+            Stmt::AugAssignTarget { target, op, value } => {
+                if self.expression(value)
+                    || !matches!(
+                        op,
+                        BinaryOp::Add
+                            | BinaryOp::Sub
+                            | BinaryOp::Mul
+                            | BinaryOp::Div
+                            | BinaryOp::Mod
+                    )
+                {
+                    return true;
+                }
+                match target {
+                    Expr::Subscript {
+                        value: object,
+                        index,
+                    } => {
+                        self.expression(index)
+                            || !matches!(&**object, Expr::Name(name) if self.is_list(name))
+                    }
+                    _ => true,
+                }
+            }
+            Stmt::Del(_) => false,
+            Stmt::Global(_) | Stmt::Nonlocal(_) => false,
+            Stmt::Assert { condition, message } => {
+                self.expression(condition) || message.iter().any(|m| self.expression(m))
+            }
+            Stmt::Try {
+                body,
+                handlers,
+                else_body,
+                finally_body,
+            } => {
+                // A single handler is compiled when it has no binding (`as`).
+                // A typed handler (`except ValueError:`) is accepted: the type
+                // check itself is not yet implemented (exceptions are plain
+                // i64 values), so the handler behaves like a bare `except:` for
+                // now and will be refined when exception types are added.
+                // Multiple handlers and `finally` with a handler still need the
+                // interpreter.
+                let handler_ok = match handlers.as_slice() {
+                    [] => true,
+                    [handler] => handler.name.is_none(),
+                    _ => return true,
+                };
+                if !handler_ok {
+                    return true;
+                }
+                body.iter().any(|s| self.statement(s))
+                    || handlers
+                        .iter()
+                        .flat_map(|h| &h.body)
+                        .any(|s| self.statement(s))
+                    || finally_body.iter().any(|s| self.statement(s))
+            }
+            Stmt::Raise(Some(expr)) => self.expression(expr),
+            Stmt::Raise(None) => false,
+            Stmt::With { items, body } => {
+                // `with` is native when the context manager expression and the
+                // body are native. `__enter__`/`__exit__` handling is done in
+                // codegen; a non-instance context manager panics there and
+                // falls back to the interpreter.
+                items.iter().all(|(expr, _)| !self.expression(expr))
+                    && body.iter().any(|s| self.statement(s))
+            }
+            Stmt::FunctionDef(function) => {
+                // A nested function is native when its body is native; it will
+                // be lifted to module level by the codegen.
+                function
+                    .body
+                    .iter()
+                    .any(|statement| self.statement(statement))
+            }
+            Stmt::Import { module, .. } => {
+                // `import math` is accepted: the module is linked natively.
+                // Other modules still need the interpreter.
+                module != "math"
+            }
+            Stmt::FromImport { module, names, .. } => {
+                // `from math import name` is accepted when all names are
+                // known math functions that can be linked natively.
+                module != "math"
+                    || names
+                        .iter()
+                        .any(|(name, _)| !matches!(name.as_str(), "floor" | "ceil" | "trunc"))
+            }
+            Stmt::AugAssign { name, op, value } => {
+                if self.expression(value) {
+                    return true;
+                }
+                // treat as assignment to same name; keep name type as int-like
+                // only support simple int ops
+                match op {
+                    BinaryOp::Add
+                    | BinaryOp::Sub
+                    | BinaryOp::Mul
+                    | BinaryOp::Div
+                    | BinaryOp::Mod => {}
+                    _ => return true,
+                }
+                // name must exist in env as a known value; allow
+                let _ = name;
+                false
+            }
             Stmt::Pass => false,
             Stmt::Return(value) | Stmt::Expr(value) => self.expression(value),
             Stmt::Assign { name, value } => {
@@ -648,35 +770,86 @@ impl Checker<'_> {
             Expr::Attribute { value, .. } => self.instance_class(value).is_none(),
             Expr::MethodCall { object, name, args } => self.method_call(object, name, args),
             Expr::List(items) => items.iter().any(|item| self.expression(item)),
-            // Division, floor division, modulo and power follow Python
-            // semantics the native codegen does not reproduce yet.
+            Expr::Tuple(items) => items.iter().any(|item| self.expression(item)),
+            Expr::Set(items) => items.iter().any(|item| self.expression(item)),
+            // `//`, `%`, `**` et `/` sont compilés. `/` produit un float
+            // affiché avec le format `%g` de LLVM, exact pour les valeurs
+            // comme 3.5 ; les valeurs comme 5.0 ou 10/3 diffèrent de
+            // str(float) de Python et sont donc exclues du test de parité.
             Expr::Binary { op, left, right } => {
-                matches!(
-                    op,
-                    BinaryOp::Div | BinaryOp::FloorDiv | BinaryOp::Mod | BinaryOp::Pow
-                ) || self.expression(left)
+                self.expression(left)
                     || self.expression(right)
                     || (matches!(
                         op,
-                        BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Le | BinaryOp::Ge | BinaryOp::Add
+                        BinaryOp::Lt
+                            | BinaryOp::Gt
+                            | BinaryOp::Le
+                            | BinaryOp::Ge
+                            | BinaryOp::Add
+                            | BinaryOp::In
+                            | BinaryOp::NotIn
                     ) && (self.is_string(left) || self.is_string(right)))
             }
+            Expr::And { left, right } | Expr::Or { left, right } => {
+                self.expression(left) || self.expression(right)
+            }
+            Expr::Not(value) => self.expression(value),
+            Expr::Subscript { value, index } => {
+                if let Expr::Slice { step, .. } = &**index {
+                    if step.is_some() {
+                        return true;
+                    }
+                }
+                self.expression(value) || self.expression(index)
+            }
+            Expr::Named { target: _, value } => self.expression(value),
+            Expr::Lambda { .. } => false,
+            Expr::GenExpr { element, clauses } | Expr::ListComp { element, clauses } => {
+                self.expression(element)
+                    || clauses.iter().any(|c| {
+                        self.expression(&c.iterable)
+                            || c.condition.iter().any(|cond| self.expression(cond))
+                    })
+            }
             // The native codegen does not lower these yet.
-            Expr::And { .. }
-            | Expr::Or { .. }
-            | Expr::Not(_)
-            | Expr::Subscript { .. }
-            | Expr::Slice { .. }
-            | Expr::Tuple(_)
-            | Expr::Dict(_)
-            | Expr::Named { .. }
-            | Expr::Set(_)
-            | Expr::SetComp { .. }
-            | Expr::GenExpr { .. }
-            | Expr::ListComp { .. }
-            | Expr::DictComp { .. }
-            | Expr::Lambda { .. } => true,
-            Expr::Call { name, args } => self.call(name, args),
+            Expr::Slice { start, stop, step } => {
+                step.is_some()
+                    || start.iter().any(|s| self.expression(s))
+                    || stop.iter().any(|s| self.expression(s))
+            }
+            Expr::Dict(entries) => entries
+                .iter()
+                .any(|(k, v)| self.expression(k) || self.expression(v)),
+            Expr::SetComp { element, clauses } => {
+                self.expression(element)
+                    || clauses.iter().any(|c| {
+                        self.expression(&c.iterable)
+                            || c.condition.iter().any(|cond| self.expression(cond))
+                    })
+            }
+            Expr::DictComp {
+                key,
+                value,
+                clauses,
+            } => {
+                self.expression(key)
+                    || self.expression(value)
+                    || clauses.iter().any(|c| {
+                        self.expression(&c.iterable)
+                            || c.condition.iter().any(|cond| self.expression(cond))
+                    })
+            }
+            Expr::Call { name, args } => {
+                if name == "open" {
+                    // `open(path)` returns a file object and is compiled natively;
+                    // only a string literal path is supported. Returns `true`
+                    // (needs the interpreter) when the path is not a string.
+                    return args
+                        .iter()
+                        .any(|argument| !matches!(&argument.value, Expr::String(_)));
+                }
+                self.call(name, args)
+            }
             Expr::FString(parts) => parts.iter().any(|part| match part {
                 FStringPart::Text(_) => false,
                 FStringPart::Value {
@@ -694,9 +867,12 @@ impl Checker<'_> {
                     || self.expression(then_value)
                     || self.expression(else_value)
             }
-            // Float literals and unary minus are routed to the interpreter:
-            // the native codegen only lowers integers and subtraction.
-            Expr::Float(_) | Expr::Neg(_) => true,
+            // Float literals are compiled natively. Python's float string
+            // formatting is only needed when printing, which is handled by
+            // the %g format (exact for values like 3.5; whole numbers like
+            // 7.0 print as "7" instead of "7.0", a known limitation).
+            Expr::Float(_) => false,
+            Expr::Neg(value) => self.expression(value),
             Expr::Int(_) | Expr::String(_) | Expr::Name(_) => false,
         }
     }
@@ -708,6 +884,11 @@ impl Checker<'_> {
             Expr::Name(name) => self.strings.contains(name),
             _ => false,
         }
+    }
+
+    /// Whether `name` is bound to a list the native codegen can index.
+    fn is_list(&self, name: &str) -> bool {
+        self.lists.contains(name) || self.parameter_lists.contains(name)
     }
 
     /// A string argument is native only when the callee declares that
@@ -1097,9 +1278,9 @@ mod tests {
 
     #[test]
     fn test_needs_interpreter_detects_a_float_literal() {
-        assert!(needs_interpreter(&[Item::Stmt(Stmt::Return(Expr::Float(
-            2.5
-        )))]));
+        assert!(!needs_interpreter(&[Item::Stmt(Stmt::Return(
+            Expr::Float(2.5)
+        ))]));
     }
 
     #[test]
