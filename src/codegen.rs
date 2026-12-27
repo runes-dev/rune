@@ -327,6 +327,73 @@ impl Generator {
         self.pointer_signatures
             .insert("rune_str_upper".to_string(), Vec::new());
         function_lines.extend(self.str_upper());
+        // Built-in `open()` returns a file object (`rune_file` instance with
+        // `__enter__`/`__exit__`). `__exit__` is a no-op: the file is closed
+        // when the process exits.
+        let file_class = crate::ast::Class {
+            name: "rune_file".to_string(),
+            bases: Vec::new(),
+            attributes: Vec::new(),
+            methods: vec![
+                crate::ast::Function {
+                    name: "__enter__".to_string(),
+                    parameters: Vec::new(),
+                    defaults: Vec::new(),
+                    keyword_only: Vec::new(),
+                    vararg: None,
+                    kwarg: None,
+                    string_parameters: Vec::new(),
+                    list_parameters: Vec::new(),
+                    instance_parameters: vec![("self".to_string(), "rune_file".to_string())],
+                    body: vec![crate::ast::Stmt::Return(crate::ast::Expr::Name(
+                        "self".to_string(),
+                    ))],
+                },
+                crate::ast::Function {
+                    name: "__exit__".to_string(),
+                    parameters: vec!["etype".to_string(), "value".to_string(), "tb".to_string()],
+                    defaults: vec![None, None, None],
+                    keyword_only: Vec::new(),
+                    vararg: None,
+                    kwarg: None,
+                    string_parameters: Vec::new(),
+                    list_parameters: Vec::new(),
+                    instance_parameters: vec![("self".to_string(), "rune_file".to_string())],
+                    body: Vec::new(),
+                },
+            ],
+        };
+        for method in file_class.methods.iter() {
+            let synthetic = synthetic_method(&file_class, method);
+            self.methods.insert(
+                ("rune_file".to_string(), method.name.clone()),
+                synthetic.name.clone(),
+            );
+            self.signatures
+                .insert(synthetic.name.clone(), synthetic.parameters.clone());
+            let mut pointer_parameters = synthetic.string_parameters.clone();
+            pointer_parameters.extend(synthetic.list_parameters.clone());
+            pointer_parameters.extend(
+                synthetic
+                    .instance_parameters
+                    .iter()
+                    .map(|(parameter, _)| parameter.clone()),
+            );
+            self.pointer_signatures
+                .insert(synthetic.name.clone(), pointer_parameters);
+            if let Some(kind) = pointer_return(&synthetic) {
+                self.pointer_returns.insert(synthetic.name.clone(), kind);
+            }
+            function_lines.extend(self.function(&synthetic));
+        }
+        self.classes
+            .insert("rune_file".to_string(), class_info(&file_class));
+        // `rune_file_open(path) -> ptr` file handle.
+        self.signatures
+            .insert("rune_file_open".to_string(), vec!["path".to_string()]);
+        self.pointer_signatures
+            .insert("rune_file_open".to_string(), vec!["path".to_string()]);
+        function_lines.extend(self.file_open());
         let main_lines = self.main(&body);
         let lines = vec![
             "@rune_fmt = private constant [6 x i8] c\"%lld\\0A\\00\"".to_string(),
@@ -341,6 +408,8 @@ impl Generator {
             "declare i64 @strlen(ptr)".to_string(),
             "declare ptr @realloc(ptr, i64)".to_string(),
             "declare void @exit(i32)".to_string(),
+            "@rune_file_mode_r = private constant [2 x i8] c\"r\\00\"".to_string(),
+            "declare ptr @fopen(ptr, ptr)".to_string(),
         ];
         let mut output = self.str_globals.clone();
         output.extend(lines);
@@ -521,6 +590,38 @@ impl Generator {
         lines.push(format!("{done}:"));
         // store ptr %buf, ptr %retval
         lines.push(format!("store ptr %{buf}, ptr %retval"));
+        // br label %exit
+        lines.push(format!("br label %{exit}"));
+        // exit:
+        lines.push(format!("{exit}:"));
+        let result = self.temp("result");
+        lines.push(format!("%{result} = load ptr, ptr %retval"));
+        lines.push(format!("ret ptr %{result}"));
+        lines.push("}".to_string());
+        lines
+    }
+
+    /// Emits the built-in `rune_file_open(path) -> ptr`: opens the file in
+    /// read mode and returns its handle as an opaque pointer.
+    fn file_open(&mut self) -> Vec<String> {
+        self.overflow_used = false;
+        let exit = self.block("exit");
+        let mut lines = vec![
+            "define ptr @rune_file_open(ptr %path) {".to_string(),
+            "entry:".to_string(),
+            "%retval = alloca ptr".to_string(),
+            "store ptr null, ptr %retval".to_string(),
+        ];
+        // %mode = getelementptr @rune_file_mode_r
+        let mode = self.temp("mode");
+        lines.push(format!(
+            "%{mode} = getelementptr inbounds [2 x i8], ptr @rune_file_mode_r, i64 0, i64 0"
+        ));
+        // %file = call ptr @fopen(ptr %path, ptr %mode)
+        let call = self.temp("call");
+        lines.push(format!("%{call} = call ptr @fopen(ptr %path, ptr %{mode})"));
+        // store ptr %file, ptr %retval
+        lines.push(format!("store ptr %{call}, ptr %retval"));
         // br label %exit
         lines.push(format!("br label %{exit}"));
         // exit:
@@ -971,6 +1072,9 @@ impl Generator {
                     }
                     // Run the body, jumping to after_body when it falls through.
                     let terminated = self.statements(lines, body, env, &after_body);
+                    if !terminated {
+                        lines.push(format!("br label %{after_body}"));
+                    }
                     // Call __exit__(self, etype, value, traceback), then continue
                     // to the exit label. When no exception is active, etype,
                     // value and traceback are all 0 (None).
@@ -3300,6 +3404,21 @@ impl Generator {
         for arg in args {
             evaluated.push((arg.name.clone(), self.expression(lines, &arg.value, env)));
         }
+        // `open(path)` returns a file object (`rune_file` instance).
+        if name == "open" {
+            let Some((_, path_value)) = evaluated.first() else {
+                panic!("open() takes exactly one argument");
+            };
+            let path_ptr = self.as_ptr(lines, path_value.clone());
+            let call = self.temp("call");
+            lines.push(format!(
+                "%{call} = call ptr @rune_file_open(ptr {path_ptr})"
+            ));
+            return CgValue::Instance {
+                class: "rune_file".to_string(),
+                pointer: format!("%{call}"),
+            };
+        }
         // Resolve a lambda stored in a variable to its synthetic function name.
         let resolved_name = if let Some(CgValue::Fn { name: fn_name, .. }) = env.get(name) {
             fn_name.as_str()
@@ -3700,9 +3819,17 @@ fn synthetic_method(class: &Class, method: &Function) -> Function {
     if let Some(first) = method.parameters.first() {
         instance_parameters.push((first.clone(), class.name.clone()));
     }
+    // Every instance parameter (e.g. `self`) must also appear as a regular
+    // parameter so it is bound in the callee's environment.
+    let mut parameters = method.parameters.clone();
+    for (name, _) in &method.instance_parameters {
+        if !parameters.contains(name) {
+            parameters.push(name.clone());
+        }
+    }
     Function {
         name: format!("{}_{}", class.name, method.name),
-        parameters: method.parameters.clone(),
+        parameters,
         defaults: method.defaults.clone(),
         keyword_only: method.keyword_only.clone(),
         vararg: method.vararg.clone(),

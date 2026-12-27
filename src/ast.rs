@@ -839,7 +839,17 @@ impl Checker<'_> {
                             || c.condition.iter().any(|cond| self.expression(cond))
                     })
             }
-            Expr::Call { name, args } => self.call(name, args),
+            Expr::Call { name, args } => {
+                if name == "open" {
+                    // `open(path)` returns a file object and is compiled natively;
+                    // only a string literal path is supported. Returns `true`
+                    // (needs the interpreter) when the path is not a string.
+                    return args
+                        .iter()
+                        .any(|argument| !matches!(&argument.value, Expr::String(_)));
+                }
+                self.call(name, args)
+            }
             Expr::FString(parts) => parts.iter().any(|part| match part {
                 FStringPart::Text(_) => false,
                 FStringPart::Value {

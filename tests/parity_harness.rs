@@ -1102,6 +1102,14 @@ fn native_compiles_with_statement() {
 }
 
 #[test]
+fn native_compiles_with_open() {
+    let source = write_local_workload("with-open", "with open('/dev/null') as f:\n    pass\n");
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_method_call() {
     let source = write_local_workload(
         "method-call",
