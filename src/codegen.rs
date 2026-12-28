@@ -190,6 +190,9 @@ struct Generator {
     /// are reassigned inside loops. Their values live in memory so they remain
     /// accessible after the loop exits.
     allocs: HashMap<String, String>,
+    /// Maps a string literal value to its global name, for pointer equality
+    /// of identical string literals (needed for dict keys).
+    str_cache: HashMap<String, String>,
 }
 
 #[derive(Clone, Default)]
@@ -2693,6 +2696,11 @@ impl Generator {
     }
 
     fn string_global(&mut self, value: &str) -> String {
+        // Reuse an existing global for identical strings so that pointer
+        // equality works (needed for dict keys, etc.).
+        if let Some(name) = self.str_cache.get(value) {
+            return name.clone();
+        }
         let name = format!("rune_str_{}", self.next);
         self.next += 1;
         let bytes = value.as_bytes();
@@ -2705,6 +2713,7 @@ impl Generator {
         self.str_globals.push(format!(
             "@{name} = private constant [{len} x i8] c\"{encoded}\""
         ));
+        self.str_cache.insert(value.to_string(), name.clone());
         name
     }
 
@@ -2745,7 +2754,8 @@ impl Generator {
     }
 
     /// Builds a dict record: header = entry count, then key1, value1, key2,
-    /// value2, ... Keys and values must be ints.
+    /// value2, ... Keys and values are ints or string pointers (stored as
+    /// i64 via ptrtoint).
     fn dict(
         &mut self,
         lines: &mut Vec<String>,
@@ -2762,14 +2772,33 @@ impl Generator {
         ));
         lines.push(format!("store i64 {len}, ptr %{header}"));
         for (index, (key, value)) in entries.iter().enumerate() {
-            let key_val = self.expression(lines, key, env).as_int();
+            let key_val = match self.expression(lines, key, env) {
+                CgValue::Str(global) => {
+                    let ptr = self.as_ptr(lines, CgValue::Str(global.clone()));
+                    let key_int = self.temp("dict_key_int");
+                    lines.push(format!("%{key_int} = ptrtoint ptr {ptr} to i64"));
+                    format!("%{key_int}")
+                }
+                CgValue::Int(int_value) => int_value.clone(),
+                _ => panic!("dict key must be int or string"),
+            };
             let key_slot = self.temp("dict_key");
             lines.push(format!(
                 "%{key_slot} = getelementptr inbounds [{width} x i64], ptr %{ptr}, i64 0, i64 {}",
                 1 + 2 * index
             ));
             lines.push(format!("store i64 {key_val}, ptr %{key_slot}"));
-            let value_val = self.expression(lines, value, env).as_int();
+            let value_val = self.expression(lines, value, env);
+            let value_val = match value_val {
+                CgValue::Str(global) => {
+                    let ptr = self.as_ptr(lines, CgValue::Str(global.clone()));
+                    let val_int = self.temp("dict_val_int");
+                    lines.push(format!("%{val_int} = ptrtoint ptr {ptr} to i64"));
+                    format!("%{val_int}")
+                }
+                CgValue::Int(int_value) => int_value.clone(),
+                _ => panic!("dict value must be int or string"),
+            };
             let value_slot = self.temp("dict_val");
             lines.push(format!(
                 "%{value_slot} = getelementptr inbounds [{width} x i64], ptr %{ptr}, i64 0, i64 {}",
@@ -4659,10 +4688,11 @@ mod tests {
     }
 
     #[test]
-    fn test_try_emit_ir_declines_dict_non_int_key() {
+    fn test_try_emit_ir_compiles_dict_string_key() {
         let source = "d = {\"a\": 1}\n";
         let items = parser::parse(source).unwrap();
-        assert_eq!(try_emit_ir(&items), None);
+        let ir = try_emit_ir(&items).expect("dict with string key should be native-compilable");
+        assert!(ir.contains("define i64 @main"), "{ir}");
     }
 
     #[test]

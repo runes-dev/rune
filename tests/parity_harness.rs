@@ -1491,6 +1491,17 @@ fn native_compiles_dict() {
 }
 
 #[test]
+fn native_compiles_dict_str_keys() {
+    let source = write_local_workload(
+        "dict-str-keys",
+        "d = {'a': 1, 'b': 2}\nprint(d['a'])\nprint(d['b'])\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_list_comp() {
     let source = write_local_workload(
         "list-comp",
