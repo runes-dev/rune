@@ -394,6 +394,12 @@ impl Generator {
         self.pointer_signatures
             .insert("rune_file_open".to_string(), vec!["path".to_string()]);
         function_lines.extend(self.file_open());
+        // `rune_str_from_int(i64) -> ptr` stringifies an integer.
+        self.signatures
+            .insert("rune_str_from_int".to_string(), vec!["x".to_string()]);
+        self.pointer_signatures
+            .insert("rune_str_from_int".to_string(), Vec::new());
+        function_lines.extend(self.str_from_int());
         let main_lines = self.main(&body);
         let lines = vec![
             "@rune_fmt = private constant [6 x i8] c\"%lld\\0A\\00\"".to_string(),
@@ -622,6 +628,54 @@ impl Generator {
         lines.push(format!("%{call} = call ptr @fopen(ptr %path, ptr %{mode})"));
         // store ptr %file, ptr %retval
         lines.push(format!("store ptr %{call}, ptr %retval"));
+        // br label %exit
+        lines.push(format!("br label %{exit}"));
+        // exit:
+        lines.push(format!("{exit}:"));
+        let result = self.temp("result");
+        lines.push(format!("%{result} = load ptr, ptr %retval"));
+        lines.push(format!("ret ptr %{result}"));
+        lines.push("}".to_string());
+        lines
+    }
+
+    /// Emits `rune_str_from_int(i64 %x) -> ptr`: converts an integer to its
+    /// decimal string representation using `snprintf`.
+    fn str_from_int(&mut self) -> Vec<String> {
+        self.overflow_used = false;
+        let exit = self.block("exit");
+        let mut lines = vec![
+            "define ptr @rune_str_from_int(i64 %x) {".to_string(),
+            "entry:".to_string(),
+            "%retval = alloca ptr".to_string(),
+            "store ptr null, ptr %retval".to_string(),
+        ];
+        // %buf = alloca [32 x i8]  (enough for any i64 decimal string)
+        let buf = self.temp("buf");
+        lines.push(format!("%{} = alloca [32 x i8]", buf));
+        // %ptr = getelementptr inbounds [32 x i8], ptr %buf, i64 0, i64 0
+        let ptr = self.temp("ptr");
+        lines.push(format!(
+            "%{} = getelementptr inbounds [32 x i8], ptr %{buf}, i64 0, i64 0",
+            ptr,
+            buf = buf
+        ));
+        // %fmt = getelementptr @rune_fmt_raw
+        let fmt = self.temp("fmt");
+        lines.push(format!(
+            "%{} = getelementptr inbounds [5 x i8], ptr @rune_fmt_raw, i64 0, i64 0",
+            fmt
+        ));
+        // %n = call i32 @snprintf(ptr %ptr, i64 32, ptr %fmt, i64 %x)
+        let n = self.temp("n");
+        lines.push(format!(
+            "%{} = call i32 @snprintf(ptr %{ptr}, i64 32, ptr %{fmt}, i64 %x)",
+            n,
+            ptr = ptr,
+            fmt = fmt
+        ));
+        // store ptr %ptr, ptr %retval
+        lines.push(format!("store ptr %{ptr}, ptr %retval"));
         // br label %exit
         lines.push(format!("br label %{exit}"));
         // exit:
@@ -3433,6 +3487,26 @@ impl Generator {
                     return CgValue::Int(len.to_string());
                 }
                 _ => panic!("len() not supported for this type"),
+            }
+        }
+        // `str(x)` returns a string pointer. `str(int)` uses rune_str_from_int;
+        // `str(string)` returns the same pointer.
+        if name == "str" {
+            let Some((_, value)) = evaluated.first() else {
+                panic!("str() takes exactly one argument");
+            };
+            match value {
+                CgValue::Str(global) => {
+                    return CgValue::Str(global.clone());
+                }
+                CgValue::Int(int_value) => {
+                    let call = self.temp("call");
+                    lines.push(format!(
+                        "%{call} = call ptr @rune_str_from_int(i64 {int_value})"
+                    ));
+                    return CgValue::StrPtr(format!("%{call}"));
+                }
+                _ => panic!("str() not supported for this type"),
             }
         }
         // Resolve a lambda stored in a variable to its synthetic function name.

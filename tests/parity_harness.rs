@@ -1121,6 +1121,17 @@ fn native_compiles_len() {
 }
 
 #[test]
+fn native_compiles_str() {
+    let source = write_local_workload(
+        "str",
+        "n = 42\ns = str(n)\nprint(s)\nt = str('hi')\nprint(t)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_method_call() {
     let source = write_local_workload(
         "method-call",

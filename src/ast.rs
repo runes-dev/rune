@@ -859,6 +859,16 @@ impl Checker<'_> {
                         _ => true,
                     });
                 }
+                if name == "str" {
+                    // `str(x)` est compilé nativement quand x est un littéral
+                    // entier ou chaîne. Retourne `true` (besoin de
+                    // l'interpréteur) dans les autres cas (notamment un nom
+                    // de variable, dont le type n'est pas encore suivi par le
+                    // gating).
+                    return args.iter().any(|argument| {
+                        !matches!(&argument.value, Expr::Int(_) | Expr::String(_))
+                    });
+                }
                 self.call(name, args)
             }
             Expr::FString(parts) => parts.iter().any(|part| match part {
