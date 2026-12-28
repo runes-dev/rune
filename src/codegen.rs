@@ -3533,6 +3533,24 @@ impl Generator {
                 _ => panic!("int() not supported for this type"),
             }
         }
+        // `abs(x)` returns the absolute value of an integer literal.
+        if name == "abs" {
+            let Some((_, value)) = evaluated.first() else {
+                panic!("abs() takes exactly one argument");
+            };
+            let CgValue::Int(int_value) = value else {
+                panic!("abs() not supported for this type");
+            };
+            let neg = self.temp("neg");
+            lines.push(format!("%{neg} = sub i64 0, {int_value}"));
+            let cond = self.temp("cond");
+            lines.push(format!("%{cond} = icmp sge i64 {int_value}, 0"));
+            let call = self.temp("call");
+            lines.push(format!(
+                "%{call} = select i1 %{cond}, i64 {int_value}, i64 %{neg}"
+            ));
+            return CgValue::Int(format!("%{call}"));
+        }
         // Resolve a lambda stored in a variable to its synthetic function name.
         let resolved_name = if let Some(CgValue::Fn { name: fn_name, .. }) = env.get(name) {
             fn_name.as_str()

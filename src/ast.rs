@@ -878,6 +878,14 @@ impl Checker<'_> {
                         !matches!(&argument.value, Expr::Int(_) | Expr::String(_))
                     });
                 }
+                if name == "abs" {
+                    // `abs(x)` est compilé nativement quand x est un littéral
+                    // entier. Retourne `true` (besoin de l'interpréteur)
+                    // dans les autres cas.
+                    return args
+                        .iter()
+                        .any(|argument| !matches!(&argument.value, Expr::Int(_)));
+                }
                 self.call(name, args)
             }
             Expr::FString(parts) => parts.iter().any(|part| match part {

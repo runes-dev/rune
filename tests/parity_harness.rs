@@ -1143,6 +1143,17 @@ fn native_compiles_int() {
 }
 
 #[test]
+fn native_compiles_abs() {
+    let source = write_local_workload(
+        "abs",
+        "n = -42\nm = abs(n)\nprint(m)\np = abs(7)\nprint(p)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_method_call() {
     let source = write_local_workload(
         "method-call",
