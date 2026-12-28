@@ -6,7 +6,7 @@ from scripts.release import runtime
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CARGO = ROOT / "Cargo.toml"
-CACHE = ROOT / "src" / "cache.rs"
+CACHE = ROOT / "src" / "helpers" / "cache" / "mod.rs"
 SHELL_INSTALLER = ROOT / "scripts" / "install.sh"
 POWERSHELL_INSTALLER = ROOT / "scripts" / "install.ps1"
 README = ROOT / "README.md"
