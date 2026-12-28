@@ -3551,6 +3551,32 @@ impl Generator {
             ));
             return CgValue::Int(format!("%{call}"));
         }
+        // `max`/`min` return the largest/smallest integer literal argument.
+        if name == "max" || name == "min" {
+            let is_max = name == "max";
+            let cmp_op = if is_max { "sgt" } else { "slt" };
+            let Some((_, first)) = evaluated.first() else {
+                panic!("max()/min() takes at least one argument");
+            };
+            // First argument becomes the running result.
+            let CgValue::Int(first_value) = first else {
+                panic!("max()/min() not supported for this type");
+            };
+            let mut current = first_value.clone();
+            for (_, value) in evaluated.iter().skip(1) {
+                let CgValue::Int(other) = value else {
+                    panic!("max()/min() not supported for this type");
+                };
+                let cond = self.temp("cmp");
+                lines.push(format!("%{cond} = icmp {cmp_op} i64 {other}, {current}"));
+                let call = self.temp("call");
+                lines.push(format!(
+                    "%{call} = select i1 %{cond}, i64 {other}, i64 {current}"
+                ));
+                current = format!("%{call}");
+            }
+            return CgValue::Int(current);
+        }
         // Resolve a lambda stored in a variable to its synthetic function name.
         let resolved_name = if let Some(CgValue::Fn { name: fn_name, .. }) = env.get(name) {
             fn_name.as_str()

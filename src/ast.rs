@@ -886,6 +886,16 @@ impl Checker<'_> {
                         .iter()
                         .any(|argument| !matches!(&argument.value, Expr::Int(_)));
                 }
+                if name == "max" || name == "min" {
+                    // `max`/`min` sont compilés nativement sur plusieurs
+                    // littéraux entiers : max(1, 2, 3). Retourne `true`
+                    // (besoin de l'interpréteur) dans les autres cas.
+                    return args.iter().any(|argument| match &argument.value {
+                        Expr::Int(_) => false,
+                        Expr::Neg(inner) if matches!(inner.as_ref(), Expr::Int(_)) => false,
+                        _ => true,
+                    });
+                }
                 self.call(name, args)
             }
             Expr::FString(parts) => parts.iter().any(|part| match part {
@@ -952,6 +962,11 @@ impl Checker<'_> {
                 return false;
             }
             let Some(function) = function else {
+                // An argument that is a call to a native builtin (e.g.
+                // max(...), len(...)) does not force the fallback.
+                if matches!(argument.value, Expr::Call { .. }) {
+                    return false;
+                }
                 return true;
             };
             let parameter = match &argument.name {
@@ -1395,3 +1410,4 @@ mod tests {
         );
     }
 }
+////

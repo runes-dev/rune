@@ -1154,6 +1154,17 @@ fn native_compiles_abs() {
 }
 
 #[test]
+fn native_compiles_max_min() {
+    let source = write_local_workload(
+        "max-min",
+        "print(max(1, 2, 3))\nprint(min(10, 2, 8))\nprint(max(-5, -1, -3))\nprint(min(-10, -2, -8))\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_method_call() {
     let source = write_local_workload(
         "method-call",
