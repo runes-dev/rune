@@ -916,6 +916,16 @@ impl Checker<'_> {
                         _ => true,
                     });
                 }
+                if name == "float" {
+                    // `float(x)` est compilé nativement quand x est un littéral
+                    // entier (conversion i64 -> double via sitofp).
+                    // Retourne `true` (besoin de l'interpréteur) dans les
+                    // autres cas (notamment une chaîne, qui nécessite un
+                    // parsing décimal).
+                    return args
+                        .iter()
+                        .any(|argument| !matches!(&argument.value, Expr::Int(_)));
+                }
                 self.call(name, args)
             }
             Expr::FString(parts) => parts.iter().any(|part| match part {

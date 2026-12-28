@@ -3605,6 +3605,18 @@ impl Generator {
                 "0".to_string()
             });
         }
+        // `float(x)` converts an integer literal to a double via sitofp.
+        if name == "float" {
+            let Some((_, value)) = evaluated.first() else {
+                panic!("float() takes exactly one argument");
+            };
+            let CgValue::Int(int_value) = value else {
+                panic!("float() not supported for this type");
+            };
+            let call = self.temp("call");
+            lines.push(format!("%{call} = sitofp i64 {int_value} to double"));
+            return CgValue::Float(format!("%{call}"));
+        }
         // Resolve a lambda stored in a variable to its synthetic function name.
         let resolved_name = if let Some(CgValue::Fn { name: fn_name, .. }) = env.get(name) {
             fn_name.as_str()

@@ -1675,6 +1675,14 @@ fn native_compiles_bool() {
 }
 
 #[test]
+fn native_compiles_float() {
+    let source = write_local_workload("float", "x = float(3)\nprint(x)\ny = float(7)\nprint(y)\n");
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_list_subscript_reports_index_error() {
     let source = write_local_workload("list-index-error", "items = [4, 5]\nprint(items[5])\n");
     let ir = rune_bin()
