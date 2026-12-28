@@ -848,6 +848,64 @@ impl Checker<'_> {
                         .iter()
                         .any(|argument| !matches!(&argument.value, Expr::String(_)));
                 }
+                if name == "len" {
+                    // `len(x)` est compilé nativement quand `x` est une liste
+                    // littérale, une chaîne littérale, ou un nom lié à une
+                    // liste/chaîne connue. Retourne `true` (besoin
+                    // de l'interpréteur) dans les autres cas.
+                    return args.iter().any(|argument| match &argument.value {
+                        Expr::List(_) | Expr::String(_) => false,
+                        Expr::Name(n) => !self.lists.contains(n) && !self.strings.contains(n),
+                        _ => true,
+                    });
+                }
+                if name == "str" {
+                    // `str(x)` est compilé nativement quand x est un littéral
+                    // entier ou chaîne. Retourne `true` (besoin de
+                    // l'interpréteur) dans les autres cas (notamment un nom
+                    // de variable, dont le type n'est pas encore suivi par le
+                    // gating).
+                    return args.iter().any(|argument| {
+                        !matches!(&argument.value, Expr::Int(_) | Expr::String(_))
+                    });
+                }
+                if name == "int" {
+                    // `int(x)` est compilé nativement quand x est un littéral
+                    // entier (identity) ou une chaîne littérale (parsing
+                    // décimal). Retourne `true` (besoin de l'interpréteur)
+                    // dans les autres cas.
+                    return args.iter().any(|argument| {
+                        !matches!(&argument.value, Expr::Int(_) | Expr::String(_))
+                    });
+                }
+                if name == "abs" {
+                    // `abs(x)` est compilé nativement quand x est un littéral
+                    // entier. Retourne `true` (besoin de l'interpréteur)
+                    // dans les autres cas.
+                    return args
+                        .iter()
+                        .any(|argument| !matches!(&argument.value, Expr::Int(_)));
+                }
+                if name == "max" || name == "min" {
+                    // `max`/`min` sont compilés nativement sur plusieurs
+                    // littéraux entiers : max(1, 2, 3). Retourne `true`
+                    // (besoin de l'interpréteur) dans les autres cas.
+                    return args.iter().any(|argument| match &argument.value {
+                        Expr::Int(_) => false,
+                        Expr::Neg(inner) if matches!(inner.as_ref(), Expr::Int(_)) => false,
+                        _ => true,
+                    });
+                }
+                if name == "ord" {
+                    // `ord(c)` est compilé nativement quand c est une chaîne
+                    // littérale de longueur 1. Retourne le code point du
+                    // caractère (i64). Retourne `true` (besoin de
+                    // l'interpréteur) dans les autres cas.
+                    return args.iter().any(|argument| match &argument.value {
+                        Expr::String(s) => s.len() != 1,
+                        _ => true,
+                    });
+                }
                 self.call(name, args)
             }
             Expr::FString(parts) => parts.iter().any(|part| match part {
@@ -914,6 +972,11 @@ impl Checker<'_> {
                 return false;
             }
             let Some(function) = function else {
+                // An argument that is a call to a native builtin (e.g.
+                // max(...), len(...)) does not force the fallback.
+                if matches!(argument.value, Expr::Call { .. }) {
+                    return false;
+                }
                 return true;
             };
             let parameter = match &argument.name {
@@ -1357,3 +1420,4 @@ mod tests {
         );
     }
 }
+////

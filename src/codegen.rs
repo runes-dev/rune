@@ -394,6 +394,12 @@ impl Generator {
         self.pointer_signatures
             .insert("rune_file_open".to_string(), vec!["path".to_string()]);
         function_lines.extend(self.file_open());
+        // `rune_str_from_int(i64) -> ptr` stringifies an integer.
+        self.signatures
+            .insert("rune_str_from_int".to_string(), vec!["x".to_string()]);
+        self.pointer_signatures
+            .insert("rune_str_from_int".to_string(), Vec::new());
+        function_lines.extend(self.str_from_int());
         let main_lines = self.main(&body);
         let lines = vec![
             "@rune_fmt = private constant [6 x i8] c\"%lld\\0A\\00\"".to_string(),
@@ -406,6 +412,7 @@ impl Generator {
             "declare ptr @malloc(i64)".to_string(),
             "declare ptr @strcat(ptr, ptr)".to_string(),
             "declare i64 @strlen(ptr)".to_string(),
+            "declare i64 @strtoll(ptr, ptr, i32)".to_string(),
             "declare ptr @realloc(ptr, i64)".to_string(),
             "declare void @exit(i32)".to_string(),
             "@rune_file_mode_r = private constant [2 x i8] c\"r\\00\"".to_string(),
@@ -622,6 +629,54 @@ impl Generator {
         lines.push(format!("%{call} = call ptr @fopen(ptr %path, ptr %{mode})"));
         // store ptr %file, ptr %retval
         lines.push(format!("store ptr %{call}, ptr %retval"));
+        // br label %exit
+        lines.push(format!("br label %{exit}"));
+        // exit:
+        lines.push(format!("{exit}:"));
+        let result = self.temp("result");
+        lines.push(format!("%{result} = load ptr, ptr %retval"));
+        lines.push(format!("ret ptr %{result}"));
+        lines.push("}".to_string());
+        lines
+    }
+
+    /// Emits `rune_str_from_int(i64 %x) -> ptr`: converts an integer to its
+    /// decimal string representation using `snprintf`.
+    fn str_from_int(&mut self) -> Vec<String> {
+        self.overflow_used = false;
+        let exit = self.block("exit");
+        let mut lines = vec![
+            "define ptr @rune_str_from_int(i64 %x) {".to_string(),
+            "entry:".to_string(),
+            "%retval = alloca ptr".to_string(),
+            "store ptr null, ptr %retval".to_string(),
+        ];
+        // %buf = alloca [32 x i8]  (enough for any i64 decimal string)
+        let buf = self.temp("buf");
+        lines.push(format!("%{} = alloca [32 x i8]", buf));
+        // %ptr = getelementptr inbounds [32 x i8], ptr %buf, i64 0, i64 0
+        let ptr = self.temp("ptr");
+        lines.push(format!(
+            "%{} = getelementptr inbounds [32 x i8], ptr %{buf}, i64 0, i64 0",
+            ptr,
+            buf = buf
+        ));
+        // %fmt = getelementptr @rune_fmt_raw
+        let fmt = self.temp("fmt");
+        lines.push(format!(
+            "%{} = getelementptr inbounds [5 x i8], ptr @rune_fmt_raw, i64 0, i64 0",
+            fmt
+        ));
+        // %n = call i32 @snprintf(ptr %ptr, i64 32, ptr %fmt, i64 %x)
+        let n = self.temp("n");
+        lines.push(format!(
+            "%{} = call i32 @snprintf(ptr %{ptr}, i64 32, ptr %{fmt}, i64 %x)",
+            n,
+            ptr = ptr,
+            fmt = fmt
+        ));
+        // store ptr %ptr, ptr %retval
+        lines.push(format!("store ptr %{ptr}, ptr %retval"));
         // br label %exit
         lines.push(format!("br label %{exit}"));
         // exit:
@@ -3419,6 +3474,120 @@ impl Generator {
                 pointer: format!("%{call}"),
             };
         }
+        // `len(x)` returns the length of a string or list literal as an i64.
+        if name == "len" {
+            let Some((_, value)) = evaluated.first() else {
+                panic!("len() takes exactly one argument");
+            };
+            match value {
+                CgValue::IntList { len, .. } => {
+                    return CgValue::Int(len.to_string());
+                }
+                CgValue::Str(global) => {
+                    let len = self.string_len(global) - 1; // exclude the NUL terminator
+                    return CgValue::Int(len.to_string());
+                }
+                _ => panic!("len() not supported for this type"),
+            }
+        }
+        // `str(x)` returns a string pointer. `str(int)` uses rune_str_from_int;
+        // `str(string)` returns the same pointer.
+        if name == "str" {
+            let Some((_, value)) = evaluated.first() else {
+                panic!("str() takes exactly one argument");
+            };
+            match value {
+                CgValue::Str(global) => {
+                    return CgValue::Str(global.clone());
+                }
+                CgValue::Int(int_value) => {
+                    let call = self.temp("call");
+                    lines.push(format!(
+                        "%{call} = call ptr @rune_str_from_int(i64 {int_value})"
+                    ));
+                    return CgValue::StrPtr(format!("%{call}"));
+                }
+                _ => panic!("str() not supported for this type"),
+            }
+        }
+        // `int(x)` returns an i64. `int(int)` is identity; `int(string)`
+        // parses a decimal string via strtoll.
+        if name == "int" {
+            let Some((_, value)) = evaluated.first() else {
+                panic!("int() takes exactly one argument");
+            };
+            match value {
+                CgValue::Int(int_value) => {
+                    return CgValue::Int(int_value.clone());
+                }
+                CgValue::Str(global) => {
+                    let null_ptr = self.temp("null");
+                    lines.push(format!("%{null_ptr} = ptrtoint i64 0 to ptr"));
+                    let path_ptr = self.as_ptr(lines, CgValue::Str(global.clone()));
+                    let call = self.temp("call");
+                    lines.push(format!(
+                        "%{call} = call i64 @strtoll(ptr {path_ptr}, ptr %{null_ptr}, i32 10)"
+                    ));
+                    return CgValue::Int(format!("%{call}"));
+                }
+                _ => panic!("int() not supported for this type"),
+            }
+        }
+        // `abs(x)` returns the absolute value of an integer literal.
+        if name == "abs" {
+            let Some((_, value)) = evaluated.first() else {
+                panic!("abs() takes exactly one argument");
+            };
+            let CgValue::Int(int_value) = value else {
+                panic!("abs() not supported for this type");
+            };
+            let neg = self.temp("neg");
+            lines.push(format!("%{neg} = sub i64 0, {int_value}"));
+            let cond = self.temp("cond");
+            lines.push(format!("%{cond} = icmp sge i64 {int_value}, 0"));
+            let call = self.temp("call");
+            lines.push(format!(
+                "%{call} = select i1 %{cond}, i64 {int_value}, i64 %{neg}"
+            ));
+            return CgValue::Int(format!("%{call}"));
+        }
+        // `max`/`min` return the largest/smallest integer literal argument.
+        if name == "max" || name == "min" {
+            let is_max = name == "max";
+            let cmp_op = if is_max { "sgt" } else { "slt" };
+            let Some((_, first)) = evaluated.first() else {
+                panic!("max()/min() takes at least one argument");
+            };
+            // First argument becomes the running result.
+            let CgValue::Int(first_value) = first else {
+                panic!("max()/min() not supported for this type");
+            };
+            let mut current = first_value.clone();
+            for (_, value) in evaluated.iter().skip(1) {
+                let CgValue::Int(other) = value else {
+                    panic!("max()/min() not supported for this type");
+                };
+                let cond = self.temp("cmp");
+                lines.push(format!("%{cond} = icmp {cmp_op} i64 {other}, {current}"));
+                let call = self.temp("call");
+                lines.push(format!(
+                    "%{call} = select i1 %{cond}, i64 {other}, i64 {current}"
+                ));
+                current = format!("%{call}");
+            }
+            return CgValue::Int(current);
+        }
+        // `ord(c)` returns the Unicode code point of a single-character
+        // string literal as an i64.
+        if name == "ord" {
+            let Some((_, value)) = evaluated.first() else {
+                panic!("ord() takes exactly one argument");
+            };
+            let CgValue::Str(global) = value else {
+                panic!("ord() not supported for this type");
+            };
+            return CgValue::Int(self.string_code_point(global).to_string());
+        }
         // Resolve a lambda stored in a variable to its synthetic function name.
         let resolved_name = if let Some(CgValue::Fn { name: fn_name, .. }) = env.get(name) {
             fn_name.as_str()
@@ -3748,6 +3917,25 @@ impl Generator {
                     if let Some(end) = line[start..].find(" x i8]") {
                         if let Ok(len) = line[start + 1..start + end].parse::<usize>() {
                             return len;
+                        }
+                    }
+                }
+            }
+        }
+        panic!("unknown string global: {global}")
+    }
+
+    /// Returns the integer code point of the first character of a string
+    /// global, used by `ord()` on a single-character string literal.
+    fn string_code_point(&self, global: &str) -> i64 {
+        for line in &self.str_globals {
+            if line.starts_with(&format!("@{global} = private constant [")) {
+                if let Some(c_start) = line.find("c\"\\") {
+                    let after_c = &line[c_start + 3..];
+                    if let Some(hex_end) = after_c.find('\\') {
+                        let hex_str = &after_c[..hex_end];
+                        if let Ok(code) = i64::from_str_radix(hex_str, 16) {
+                            return code;
                         }
                     }
                 }

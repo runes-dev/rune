@@ -1110,6 +1110,61 @@ fn native_compiles_with_open() {
 }
 
 #[test]
+fn native_compiles_len() {
+    let source = write_local_workload(
+        "len",
+        "x = [1, 2, 3]\nn = len(x)\nprint(n)\ns = 'abc'\nm = len(s)\nprint(m)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_str() {
+    let source = write_local_workload(
+        "str",
+        "n = 42\ns = str(n)\nprint(s)\nt = str('hi')\nprint(t)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_int() {
+    let source = write_local_workload(
+        "int",
+        "s = '42'\nn = int(s)\nprint(n)\nm = int(7)\nprint(m)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_abs() {
+    let source = write_local_workload(
+        "abs",
+        "n = -42\nm = abs(n)\nprint(m)\np = abs(7)\nprint(p)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_max_min() {
+    let source = write_local_workload(
+        "max-min",
+        "print(max(1, 2, 3))\nprint(min(10, 2, 8))\nprint(max(-5, -1, -3))\nprint(min(-10, -2, -8))\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_method_call() {
     let source = write_local_workload(
         "method-call",
@@ -1591,6 +1646,17 @@ fn native_compiles_assign_targets_and_aug_assign_target() {
     let source = write_local_workload(
         "assign-targets",
         "a = b = 5\nprint(a)\nprint(b)\nitems = [1, 2, 3]\nitems[0] += 2\nitems[-1] *= 3\na = b = items[1]\nprint(a)\nprint(b)\nprint(items[0])\nprint(items[2])\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_ord() {
+    let source = write_local_workload(
+        "ord",
+        "c = ord('A')\nprint(c)\nprint(ord('a'))\nprint(ord('0'))\n",
     );
     assert_native_compiles(&source);
     assert_parity(&source);
