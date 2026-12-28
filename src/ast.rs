@@ -906,6 +906,16 @@ impl Checker<'_> {
                         _ => true,
                     });
                 }
+                if name == "bool" {
+                    // `bool(x)` est compilé nativement quand x est un littéral
+                    // entier, chaîne, booléen ou liste vide/non-vide.
+                    // Retourne `true` (besoin de l'interpréteur) dans les
+                    // autres cas.
+                    return args.iter().any(|argument| match &argument.value {
+                        Expr::Int(_) | Expr::String(_) | Expr::List(_) => false,
+                        _ => true,
+                    });
+                }
                 self.call(name, args)
             }
             Expr::FString(parts) => parts.iter().any(|part| match part {

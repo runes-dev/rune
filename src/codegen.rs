@@ -3588,6 +3588,23 @@ impl Generator {
             };
             return CgValue::Int(self.string_code_point(global).to_string());
         }
+        // `bool(x)` returns 1 (True) or 0 (False) for literal arguments.
+        if name == "bool" {
+            let Some((_, value)) = evaluated.first() else {
+                panic!("bool() takes exactly one argument");
+            };
+            let truthy = match value {
+                CgValue::Int(int_value) => int_value != "0",
+                CgValue::Str(global) => self.string_len(global) > 1, // > 1 because of NUL terminator
+                CgValue::IntList { len, .. } => *len > 0,
+                _ => panic!("bool() not supported for this type"),
+            };
+            return CgValue::Bool(if truthy {
+                "1".to_string()
+            } else {
+                "0".to_string()
+            });
+        }
         // Resolve a lambda stored in a variable to its synthetic function name.
         let resolved_name = if let Some(CgValue::Fn { name: fn_name, .. }) = env.get(name) {
             fn_name.as_str()

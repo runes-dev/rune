@@ -1664,6 +1664,17 @@ fn native_compiles_ord() {
 }
 
 #[test]
+fn native_compiles_bool() {
+    let source = write_local_workload(
+        "bool",
+        "print(bool(0))\nprint(bool(1))\nprint(bool(''))\nprint(bool('a'))\nprint(bool([]))\nprint(bool([1]))\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_list_subscript_reports_index_error() {
     let source = write_local_workload("list-index-error", "items = [4, 5]\nprint(items[5])\n");
     let ir = rune_bin()
