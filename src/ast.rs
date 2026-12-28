@@ -931,10 +931,9 @@ impl Checker<'_> {
                         _ => true,
                     });
                 }
-                if name == "zip" {
-                    // `zip(list1, list2, ...)` est compilé nativement quand
-                    // tous les arguments sont des listes (littérales ou
-                    // noms de listes connues).
+                if name == "enumerate" {
+                    // `enumerate(list)` est compilé nativement quand l'argument
+                    // est une liste (littérale ou nom de liste connue).
                     return args.iter().any(|argument| match &argument.value {
                         Expr::List(items) => items.iter().any(|item| self.expression(item)),
                         Expr::Name(n) => !self.lists.contains(n),

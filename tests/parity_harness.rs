@@ -1705,10 +1705,10 @@ fn native_compiles_range() {
 }
 
 #[test]
-fn native_compiles_zip() {
+fn native_compiles_enumerate() {
     let source = write_local_workload(
-        "zip",
-        "a = [1, 2, 3]\nb = [4, 5, 6]\ncount = 0\nfor _ in zip(a, b):\n    count = count + 1\nprint(count)\n",
+        "enumerate",
+        "a = [10, 20, 30]\ncount = 0\nfor _ in enumerate(a):\n    count = count + 1\nprint(count)\n",
     );
     assert_native_compiles(&source);
     assert_parity(&source);
