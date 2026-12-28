@@ -1132,6 +1132,17 @@ fn native_compiles_str() {
 }
 
 #[test]
+fn native_compiles_int() {
+    let source = write_local_workload(
+        "int",
+        "s = '42'\nn = int(s)\nprint(n)\nm = int(7)\nprint(m)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_method_call() {
     let source = write_local_workload(
         "method-call",

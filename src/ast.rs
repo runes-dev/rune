@@ -869,6 +869,15 @@ impl Checker<'_> {
                         !matches!(&argument.value, Expr::Int(_) | Expr::String(_))
                     });
                 }
+                if name == "int" {
+                    // `int(x)` est compilé nativement quand x est un littéral
+                    // entier (identity) ou une chaîne littérale (parsing
+                    // décimal). Retourne `true` (besoin de l'interpréteur)
+                    // dans les autres cas.
+                    return args.iter().any(|argument| {
+                        !matches!(&argument.value, Expr::Int(_) | Expr::String(_))
+                    });
+                }
                 self.call(name, args)
             }
             Expr::FString(parts) => parts.iter().any(|part| match part {

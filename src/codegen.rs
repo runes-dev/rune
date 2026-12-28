@@ -412,6 +412,7 @@ impl Generator {
             "declare ptr @malloc(i64)".to_string(),
             "declare ptr @strcat(ptr, ptr)".to_string(),
             "declare i64 @strlen(ptr)".to_string(),
+            "declare i64 @strtoll(ptr, ptr, i32)".to_string(),
             "declare ptr @realloc(ptr, i64)".to_string(),
             "declare void @exit(i32)".to_string(),
             "@rune_file_mode_r = private constant [2 x i8] c\"r\\00\"".to_string(),
@@ -3507,6 +3508,29 @@ impl Generator {
                     return CgValue::StrPtr(format!("%{call}"));
                 }
                 _ => panic!("str() not supported for this type"),
+            }
+        }
+        // `int(x)` returns an i64. `int(int)` is identity; `int(string)`
+        // parses a decimal string via strtoll.
+        if name == "int" {
+            let Some((_, value)) = evaluated.first() else {
+                panic!("int() takes exactly one argument");
+            };
+            match value {
+                CgValue::Int(int_value) => {
+                    return CgValue::Int(int_value.clone());
+                }
+                CgValue::Str(global) => {
+                    let null_ptr = self.temp("null");
+                    lines.push(format!("%{null_ptr} = ptrtoint i64 0 to ptr"));
+                    let path_ptr = self.as_ptr(lines, CgValue::Str(global.clone()));
+                    let call = self.temp("call");
+                    lines.push(format!(
+                        "%{call} = call i64 @strtoll(ptr {path_ptr}, ptr %{null_ptr}, i32 10)"
+                    ));
+                    return CgValue::Int(format!("%{call}"));
+                }
+                _ => panic!("int() not supported for this type"),
             }
         }
         // Resolve a lambda stored in a variable to its synthetic function name.
