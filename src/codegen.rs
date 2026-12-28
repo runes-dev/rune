@@ -3577,6 +3577,36 @@ impl Generator {
             }
             return CgValue::Int(current);
         }
+        // `chr(n)` returns the character with code point n as a pointer to
+        // a single-byte NUL-terminated string. n must be an i64 literal.
+        if name == "chr" {
+            let Some((_, value)) = evaluated.first() else {
+                panic!("chr() takes exactly one argument");
+            };
+            let CgValue::Int(int_value) = value else {
+                panic!("chr() not supported for this type");
+            };
+            // %buf = alloca [2 x i8]  (character + NUL terminator)
+            let buf = self.temp("buf");
+            lines.push(format!("%{} = alloca [2 x i8]", buf));
+            // %ptr = getelementptr inbounds [2 x i8], ptr %buf, i64 0, i64 0
+            let ptr = self.temp("ptr");
+            lines.push(format!(
+                "%{} = getelementptr inbounds [2 x i8], ptr %{buf}, i64 0, i64 0",
+                ptr,
+                buf = buf
+            ));
+            // store i8 {int_value}, ptr %ptr
+            lines.push(format!("store i8 {int_value}, ptr %{ptr}"));
+            // store i8 0, ptr %ptr+1
+            let end = self.temp("end");
+            lines.push(format!(
+                "%{} = getelementptr inbounds i8, ptr %{ptr}, i64 1",
+                end
+            ));
+            lines.push(format!("store i8 0, ptr %{end}"));
+            return CgValue::StrPtr(format!("%{ptr}"));
+        }
         // Resolve a lambda stored in a variable to its synthetic function name.
         let resolved_name = if let Some(CgValue::Fn { name: fn_name, .. }) = env.get(name) {
             fn_name.as_str()

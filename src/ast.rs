@@ -896,6 +896,14 @@ impl Checker<'_> {
                         _ => true,
                     });
                 }
+                if name == "chr" {
+                    // `chr(n)` est compilé nativement quand n est un littéral
+                    // entier. Retourne `true` (besoin de l'interpréteur)
+                    // dans les autres cas.
+                    return args
+                        .iter()
+                        .any(|argument| !matches!(&argument.value, Expr::Int(_)));
+                }
                 self.call(name, args)
             }
             Expr::FString(parts) => parts.iter().any(|part| match part {

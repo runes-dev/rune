@@ -1165,6 +1165,17 @@ fn native_compiles_max_min() {
 }
 
 #[test]
+fn native_compiles_chr() {
+    let source = write_local_workload(
+        "chr",
+        "c = chr(65)\nprint(c)\nprint(chr(97))\nprint(chr(48))\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_method_call() {
     let source = write_local_workload(
         "method-call",
