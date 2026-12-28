@@ -186,6 +186,10 @@ struct Generator {
     exception_slot: Option<String>,
     /// Nested functions lifted to module level: (synthetic name, function).
     nested_functions: Vec<(String, Function)>,
+    /// Variables that have been spilled to stack slots (alloca) because they
+    /// are reassigned inside loops. Their values live in memory so they remain
+    /// accessible after the loop exits.
+    allocs: HashMap<String, String>,
 }
 
 #[derive(Clone, Default)]
@@ -480,9 +484,91 @@ impl Generator {
         }
         let exit = self.block("exit");
         self.overflow_used = false;
+
+        // Pre-allocate stack slots for every variable assigned in the body.
+        // This keeps all stack slots in the entry block so they dominate every
+        // use, including uses after loops (where a register defined inside the
+        // loop would not dominate the post-loop block).
+        let mut assigned = Vec::new();
+        Self::collect_assigned_names(&function.body, &mut assigned);
+        for name in &assigned {
+            if !self.allocs.contains_key(name) {
+                let alloc = self.temp("alloc");
+                lines.push(format!("%{alloc} = alloca i64"));
+                self.allocs.insert(name.clone(), format!("%{alloc}"));
+            }
+        }
+
         let terminated = self.statements(&mut lines, &function.body, &mut env, &exit);
         self.close_function(&mut lines, terminated, &exit);
         lines
+    }
+
+    /// Collect the names of all variables assigned anywhere in a statement
+    /// body (recursively, including inside loops and conditions). Used to
+    /// pre-allocate stack slots in the entry block so they dominate every use.
+    fn collect_assigned_names(body: &[Stmt], names: &mut Vec<String>) {
+        for stmt in body {
+            Self::collect_assigned_names_stmt(stmt, names);
+        }
+    }
+
+    fn collect_assigned_names_stmt(stmt: &Stmt, names: &mut Vec<String>) {
+        match stmt {
+            Stmt::Assign { name, .. } => {
+                if !names.contains(name) {
+                    names.push(name.clone());
+                }
+            }
+            Stmt::AssignTargets { targets, .. } => {
+                for target in targets {
+                    if let Expr::Name(name) = target {
+                        if !names.contains(name) {
+                            names.push(name.clone());
+                        }
+                    }
+                }
+            }
+            Stmt::AugAssign { name, .. } => {
+                if !names.contains(name) {
+                    names.push(name.clone());
+                }
+            }
+            Stmt::For { target, body, .. } => {
+                for t in target.split(',') {
+                    let t = t.trim();
+                    if !t.is_empty() && !names.iter().any(|n| n == t) {
+                        names.push(t.to_string());
+                    }
+                }
+                Self::collect_assigned_names(body, names);
+            }
+            Stmt::While { body, .. } => Self::collect_assigned_names(body, names),
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                Self::collect_assigned_names(then_body, names);
+                Self::collect_assigned_names(else_body, names);
+            }
+            Stmt::Try {
+                body,
+                handlers,
+                else_body,
+                finally_body,
+            } => {
+                Self::collect_assigned_names(body, names);
+                for handler in handlers {
+                    Self::collect_assigned_names(&handler.body, names);
+                }
+                Self::collect_assigned_names(else_body, names);
+                Self::collect_assigned_names(finally_body, names);
+            }
+            Stmt::With { items: _, body } => Self::collect_assigned_names(body, names),
+            Stmt::FunctionDef(function) => Self::collect_assigned_names(&function.body, names),
+            _ => {}
+        }
     }
 
     /// Emits the built-in `math.floor` function: `floor(i64)` is the identity.
@@ -771,7 +857,32 @@ impl Generator {
                 }
                 Stmt::Assign { name, value } => {
                     let value = self.expression(lines, value, env);
-                    env.insert(name.clone(), value);
+                    let value_clone = value.clone();
+                    let has_alloc = self.allocs.contains_key(name);
+                    let existing = env.get(name).cloned();
+                    // Spill to stack when the new value is a register (e.g. the
+                    // result of an arithmetic operation inside a loop) and the
+                    // variable already exists, so the value survives after the
+                    // loop exits.
+                    let new_value_is_register = matches!(
+                        &value,
+                        CgValue::Int(s) if s.starts_with('%')
+                    );
+                    if has_alloc {
+                        let alloc = self.allocs.get(name).unwrap().clone();
+                        let value_str = self.as_i64(lines, value_clone.clone());
+                        lines.push(format!("store i64 {value_str}, ptr {alloc}"));
+                        env.insert(name.clone(), CgValue::Int(alloc));
+                    } else if existing.is_some() && new_value_is_register {
+                        let alloc = self.temp("alloc");
+                        lines.push(format!("%{alloc} = alloca i64"));
+                        let value_str = self.as_i64(lines, value_clone.clone());
+                        lines.push(format!("store i64 {value_str}, ptr %{alloc}"));
+                        self.allocs.insert(name.clone(), format!("%{alloc}"));
+                        env.insert(name.clone(), CgValue::Int(format!("%{alloc}")));
+                    } else {
+                        env.insert(name.clone(), value);
+                    }
                 }
                 Stmt::SetSubscript {
                     object,
@@ -1242,6 +1353,14 @@ impl Generator {
         env: &mut Env,
         exit: &str,
     ) {
+        // `range(n)` (or `range(start, stop)`, `range(start, stop, step)`)
+        // compiles to a counted loop instead of iterating over a list.
+        if let Expr::Call { name, args } = iterable {
+            if name == "range" {
+                return self.range_for_loop(lines, target, args, body, env, exit);
+            }
+        }
+
         let iterable_val = self.expression(lines, iterable, env);
         let (base_ptr, len) = match iterable_val {
             CgValue::IntList { ptr, len, .. } => (format!("%{ptr}"), len),
@@ -1308,6 +1427,101 @@ impl Generator {
         let cur2 = self.temp("cur_idx2");
         lines.push(format!("%{cur2} = load i64, ptr %{index_reg}"));
         lines.push(format!("%{next_idx} = add i64 %{cur2}, 1"));
+        lines.push(format!("store i64 %{next_idx}, ptr %{index_reg}"));
+        lines.push(format!("br label %{check_label}"));
+
+        lines.push(format!("{done_label}:"));
+        env.remove(target);
+    }
+
+    /// Compiles `for target in range(...): body` as a counted loop.
+    /// Supports `range(stop)`, `range(start, stop)` and `range(start, stop, step)`
+    /// with integer literal arguments. The index increment uses a plain `add`
+    /// (no overflow check) to keep the loop's SSA form simple.
+    fn range_for_loop(
+        &mut self,
+        lines: &mut Vec<String>,
+        target: &str,
+        args: &[crate::ast::Argument],
+        body: &[Stmt],
+        env: &mut Env,
+        exit: &str,
+    ) {
+        let (start, stop, step) = match args.len() {
+            1 => {
+                let Expr::Int(stop_val) = &args[0].value else {
+                    panic!("range() argument must be an integer literal");
+                };
+                (0, *stop_val, 1)
+            }
+            2 => {
+                let Expr::Int(start_val) = &args[0].value else {
+                    panic!("range() start must be an integer literal");
+                };
+                let Expr::Int(stop_val) = &args[1].value else {
+                    panic!("range() stop must be an integer literal");
+                };
+                (*start_val, *stop_val, 1)
+            }
+            3 => {
+                let Expr::Int(start_val) = &args[0].value else {
+                    panic!("range() start must be an integer literal");
+                };
+                let Expr::Int(stop_val) = &args[1].value else {
+                    panic!("range() stop must be an integer literal");
+                };
+                let Expr::Int(step_val) = &args[2].value else {
+                    panic!("range() step must be an integer literal");
+                };
+                if *step_val == 0 {
+                    panic!("range() step must not be zero");
+                }
+                (*start_val, *stop_val, *step_val)
+            }
+            _ => panic!("range() takes 1 to 3 arguments"),
+        };
+
+        let index_reg = self.temp("idx");
+        lines.push(format!("%{index_reg} = alloca i64"));
+        lines.push(format!("store i64 {start}, ptr %{index_reg}"));
+
+        let check_label = self.block("for_check");
+        let body_label = self.block("for_body");
+        let cont_label = self.block("for_cont");
+        let done_label = self.block("for_done");
+
+        lines.push(format!("br label %{check_label}"));
+        lines.push(format!("{check_label}:"));
+
+        let current_idx = self.temp("cur_idx");
+        lines.push(format!("%{current_idx} = load i64, ptr %{index_reg}"));
+
+        let cond = self.temp("cond");
+        let cond_op = if step > 0 { "slt" } else { "sgt" };
+        lines.push(format!(
+            "%{cond} = icmp {cond_op} i64 %{current_idx}, {stop}"
+        ));
+        lines.push(format!(
+            "br i1 %{cond}, label %{body_label}, label %{done_label}"
+        ));
+
+        lines.push(format!("{body_label}:"));
+
+        env.insert(target.to_string(), CgValue::Int(format!("%{current_idx}")));
+
+        self.loop_stack
+            .push((cont_label.clone(), done_label.clone()));
+        let terminated = self.statements(lines, body, env, exit);
+        self.loop_stack.pop();
+        if !terminated {
+            lines.push(format!("br label %{cont_label}"));
+        }
+
+        lines.push(format!("{cont_label}:"));
+        let next_idx = self.temp("next_idx");
+        let cur2 = self.temp("cur_idx2");
+        lines.push(format!("%{cur2} = load i64, ptr %{index_reg}"));
+        lines.push(format!("%{next_idx} = add i64 %{cur2}, {step}"));
         lines.push(format!("store i64 %{next_idx}, ptr %{index_reg}"));
         lines.push(format!("br label %{check_label}"));
 
@@ -1425,14 +1639,26 @@ impl Generator {
             Expr::Float(value) => CgValue::Float(float_literal(*value)),
             Expr::Neg(value) => self.neg(lines, value, env),
             Expr::String(value) => CgValue::Str(self.string_global(value)),
-            Expr::Name(name) => match env.get(name).cloned() {
-                Some(value) => value,
-                None => match name.as_str() {
-                    "True" => CgValue::Bool("1".to_string()),
-                    "False" => CgValue::Bool("0".to_string()),
-                    _ => panic!("unknown name in codegen: {name}"),
-                },
-            },
+            Expr::Name(name) => {
+                let value = env.get(name).cloned();
+                let alloc_clone = self.allocs.get(name).cloned();
+                match value {
+                    Some(v) => {
+                        if let Some(alloc) = alloc_clone {
+                            let loaded = self.temp("load");
+                            lines.push(format!("%{loaded} = load i64, ptr {alloc}"));
+                            CgValue::Int(format!("%{loaded}"))
+                        } else {
+                            v
+                        }
+                    }
+                    None => match name.as_str() {
+                        "True" => CgValue::Bool("1".to_string()),
+                        "False" => CgValue::Bool("0".to_string()),
+                        _ => panic!("unknown name in codegen: {name}"),
+                    },
+                }
+            }
             Expr::List(items) => self.list(lines, items, env),
             Expr::Binary { op, left, right } => self.binary(lines, *op, left, right, env),
             Expr::Call { name, args } => self.call(lines, name, args, env),

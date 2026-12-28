@@ -551,7 +551,8 @@ impl Checker<'_> {
                 if !else_body.is_empty() {
                     return true;
                 }
-                let iterable_ok = match iterable {
+                let mut iterable_ok = false;
+                match iterable {
                     Expr::List(items) => {
                         let mut ok = true;
                         for item in items {
@@ -560,19 +561,33 @@ impl Checker<'_> {
                                 break;
                             }
                         }
-                        ok
+                        iterable_ok = ok;
                     }
-                    Expr::Name(name) => self.lists.contains(name),
+                    Expr::Name(name) => iterable_ok = self.lists.contains(name),
                     Expr::Call { name, args } => {
-                        let arguments_ok =
-                            !args.iter().any(|argument| self.expression(&argument.value));
-                        let list_return = match self.functions.get(name) {
-                            Some(function) => returns_list(function),
-                            None => false,
-                        };
-                        arguments_ok && list_return
+                        // `range(n)` (or `range(start, stop)`, `range(start, stop, step)`)
+                        // with integer literal arguments is native: it compiles
+                        // to a counted loop, not a list iteration.
+                        if name == "range" {
+                            iterable_ok = args.iter().all(|argument| {
+                                matches!(&argument.value, Expr::Int(_))
+                                    || matches!(
+                                        &argument.value,
+                                        Expr::Neg(inner)
+                                            if matches!(inner.as_ref(), Expr::Int(_))
+                                    )
+                            });
+                        } else {
+                            let arguments_ok =
+                                !args.iter().any(|argument| self.expression(&argument.value));
+                            let list_return = match self.functions.get(name) {
+                                Some(function) => returns_list(function),
+                                None => false,
+                            };
+                            iterable_ok = arguments_ok && list_return;
+                        }
                     }
-                    _ => false,
+                    _ => iterable_ok = false,
                 };
                 if !iterable_ok {
                     return true;

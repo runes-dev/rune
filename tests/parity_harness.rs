@@ -1683,6 +1683,17 @@ fn native_compiles_float() {
 }
 
 #[test]
+fn native_compiles_range() {
+    let source = write_local_workload(
+        "range",
+        "total = 0\nfor i in range(5):\n    total = total + i\nprint(total)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_list_subscript_reports_index_error() {
     let source = write_local_workload("list-index-error", "items = [4, 5]\nprint(items[5])\n");
     let ir = rune_bin()
