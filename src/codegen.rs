@@ -3832,79 +3832,106 @@ impl Generator {
             }
             return CgValue::Int(current);
         }
-        // `any`/`all` return a bool over a list of ints/bools.
-        if name == "any" || name == "all" {
-            let is_any = name == "any";
-            let Some((_, first)) = evaluated.first() else {
-                panic!("any()/all() takes exactly one argument");
-            };
-            let CgValue::IntList { ptr, .. } = first else {
-                panic!("any()/all() not supported for this type");
-            };
-            let result_reg = self.temp("anyall_result");
-            let next_block = self.temp("anyall_next_block");
-            lines.push(format!("%{result_reg} = alloca i64"));
-            // Default: any -> false (0), all -> true (1).
-            let default = if is_any { "0" } else { "1" };
-            lines.push(format!("store i64 {default}, ptr %{result_reg}"));
-            let count = self.temp("anyall_count");
-            lines.push(format!("%{count} = load i64, ptr %{ptr}"));
-            let i_reg = self.temp("anyall_i");
-            lines.push(format!("%{i_reg} = alloca i64"));
-            lines.push(format!("store i64 0, ptr %{i_reg}"));
-            let check = self.temp("anyall_check");
-            let body = self.temp("anyall_body");
-            let done = self.temp("anyall_done");
-            let found = self.temp("anyall_found");
-            lines.push(format!("br label %{check}"));
-            lines.push(format!("{check}:"));
-            let i = self.temp("anyall_i_load");
-            lines.push(format!("%{i} = load i64, ptr %{i_reg}"));
-            let cond = self.temp("anyall_cond");
-            lines.push(format!("%{cond} = icmp slt i64 %{i}, %{count}"));
-            lines.push(format!("br i1 %{cond}, label %{body}, label %{done}"));
-            lines.push(format!("{body}:"));
-            let elem_idx = self.temp("anyall_elem_idx");
-            lines.push(format!("%{elem_idx} = add i64 %{i}, 1"));
-            let elem_gep = self.temp("anyall_elem_gep");
-            lines.push(format!(
-                "%{elem_gep} = getelementptr inbounds i64, ptr %{ptr}, i64 %{elem_idx}"
-            ));
-            let stored = self.temp("anyall_stored");
-            lines.push(format!("%{stored} = load i64, ptr %{elem_gep}"));
-            // For any: true if any element is truthy (non-zero).
-            // For all: true if all elements are truthy (non-zero).
-            let is_truthy = self.temp("anyall_is_truthy");
-            lines.push(format!("%{is_truthy} = icmp ne i64 %{stored}, 0"));
-            let should_set = self.temp("anyall_should_set");
-            if is_any {
-                lines.push(format!("%{should_set} = i1 %{is_truthy}"));
-            } else {
-                let cur = self.temp("anyall_cur");
-                lines.push(format!("%{cur} = load i64, ptr %{result_reg}"));
-                let cur_truthy = self.temp("anyall_cur_truthy");
-                lines.push(format!("%{cur_truthy} = icmp ne i64 %{cur}, 0"));
-                lines.push(format!(
-                    "%{should_set} = and i1 %{cur_truthy}, %{is_truthy}"
-                ));
+        // `zip(list1, list2, ...)` returns a list of lists, one per index,
+        // stopping at the shortest input list. Each element is a pointer to
+        // a freshly allocated IntList (stored as i64 via ptrtoint).
+        // `zip(list1, list2, ...)` returns a list of lists, one per index,
+        // stopping at the shortest input list. Each element is a pointer to
+        // a freshly allocated IntList (stored as i64 via ptrtoint).
+        if name == "zip" {
+            let lists: Vec<&CgValue> = evaluated.iter().map(|(_, v)| v).collect();
+            let list_refs: Vec<&CgValue> = lists
+                .iter()
+                .copied()
+                .filter_map(|v| match v {
+                    CgValue::IntList { .. } => Some(v),
+                    _ => None,
+                })
+                .collect();
+            if list_refs.len() != lists.len() {
+                panic!("zip() arguments must be lists");
             }
+            let n_args = list_refs.len();
+            if n_args == 0 {
+                panic!("zip() takes at least one argument");
+            }
+            // min length
+            let min_len = list_refs
+                .iter()
+                .copied()
+                .map(|l| match l {
+                    CgValue::IntList { len, .. } => *len,
+                    _ => unreachable!(),
+                })
+                .min()
+                .unwrap_or(0);
+            // Outer list: header + min_len pointers.
+            let outer_ptr = self.temp("zip_outer");
             lines.push(format!(
-                "br i1 %{should_set}, label %{found}, label %{next_block}"
+                "%{outer_ptr} = call ptr @malloc(i64 {})",
+                (min_len + 1) * 8
             ));
-            lines.push(format!("{found}:"));
-            let set_val = if is_any { "1" } else { "1" };
-            lines.push(format!("store i64 {set_val}, ptr %{result_reg}"));
-            lines.push(format!("br label %{done}"));
-            lines.push(format!("{next_block}:"));
-            let next_i = self.temp("anyall_next_i");
-            lines.push(format!("%{next_i} = add i64 %{i}, 1"));
-            lines.push(format!("store i64 %{next_i}, ptr %{i_reg}"));
-            lines.push(format!("br label %{check}"));
-            lines.push(format!("{done}:"));
-            let loaded = self.temp("anyall_loaded");
-            lines.push(format!("%{loaded} = load i64, ptr %{result_reg}"));
-            return CgValue::Bool(format!("%{loaded}"));
+            let outer_header = self.temp("zip_outer_header");
+            lines.push(format!(
+                "%{outer_header} = getelementptr inbounds [{width} x i64], ptr {outer_ptr}, i64 0, i64 0",
+                width = min_len + 1,
+                outer_ptr = format!("%{}", outer_ptr)
+            ));
+            lines.push(format!("store i64 {min_len}, ptr %{outer_header}"));
+            // For each index i, build an inner list and store its pointer.
+            for i in 0..min_len {
+                let inner_ptr = self.temp("zip_inner");
+                lines.push(format!(
+                    "%{inner_ptr} = call ptr @malloc(i64 {})",
+                    (n_args + 1) * 8
+                ));
+                let inner_header = self.temp("zip_inner_header");
+                lines.push(format!(
+                    "%{inner_header} = getelementptr inbounds [{width} x i64], ptr {inner_ptr}, i64 0, i64 0",
+                    width = n_args + 1,
+                    inner_ptr = format!("%{}", inner_ptr)
+                ));
+                lines.push(format!("store i64 {n_args}, ptr %{inner_header}"));
+                for (j, list_val) in list_refs.iter().enumerate() {
+                    let list_ptr = match list_val {
+                        CgValue::IntList { ptr, .. } => ptr,
+                        _ => unreachable!(),
+                    };
+                    let elem_slot = self.temp("zip_elem");
+                    lines.push(format!(
+                        "%{elem_slot} = getelementptr inbounds i64, ptr {list_ptr}, i64 {idx}",
+                        idx = i + 1
+                    ));
+                    let elem_val = self.temp("zip_elem_val");
+                    lines.push(format!("%{elem_val} = load i64, ptr %{elem_slot}"));
+                    let inner_slot = self.temp("zip_inner_slot");
+                    lines.push(format!(
+                        "%{inner_slot} = getelementptr inbounds i64, ptr {inner_ptr}, i64 {jdx}",
+                        inner_ptr = format!("%{}", inner_ptr),
+                        jdx = j + 1
+                    ));
+                    lines.push(format!("store i64 %{elem_val}, ptr %{inner_slot}"));
+                }
+                let outer_slot = self.temp("zip_outer_slot");
+                lines.push(format!(
+                    "%{outer_slot} = getelementptr inbounds i64, ptr {outer_ptr}, i64 {idx}",
+                    outer_ptr = format!("%{}", outer_ptr),
+                    idx = i + 1
+                ));
+                let inner_ptr_int = self.temp("zip_inner_ptr_int");
+                lines.push(format!(
+                    "%{inner_ptr_int} = ptrtoint ptr %{inner_ptr} to i64"
+                ));
+                lines.push(format!("store i64 %{inner_ptr_int}, ptr %{outer_slot}"));
+            }
+            return CgValue::IntList {
+                ptr: format!("%{}", outer_ptr),
+                len: min_len,
+                element: Some("list".to_string()),
+                bools: false,
+            };
         }
+
         // `ord(c)` returns the Unicode code point of a single-character
         // string literal as an i64.
         if name == "ord" {

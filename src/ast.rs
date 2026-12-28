@@ -911,22 +911,6 @@ impl Checker<'_> {
                         _ => true,
                     });
                 }
-                if name == "any" || name == "all" {
-                    // `any`/`all` sont compilés nativement sur une liste
-                    // littérale d'entiers/booléens. Retourne `true`
-                    // (besoin de l'interpréteur) dans les autres cas.
-                    return args.iter().any(|argument| match &argument.value {
-                        Expr::List(items) => items.iter().any(|item| {
-                            !matches!(item, Expr::Int(_))
-                                && !matches!(
-                                    item,
-                                    Expr::Neg(inner)
-                                        if matches!(inner.as_ref(), Expr::Int(_))
-                                )
-                        }),
-                        _ => true,
-                    });
-                }
                 if name == "ord" {
                     // `ord(c)` est compilé nativement quand c est une chaîne
                     // littérale de longueur 1. Retourne le code point du
@@ -944,6 +928,16 @@ impl Checker<'_> {
                     // autres cas.
                     return args.iter().any(|argument| match &argument.value {
                         Expr::Int(_) | Expr::String(_) | Expr::List(_) => false,
+                        _ => true,
+                    });
+                }
+                if name == "zip" {
+                    // `zip(list1, list2, ...)` est compilé nativement quand
+                    // tous les arguments sont des listes (littérales ou
+                    // noms de listes connues).
+                    return args.iter().any(|argument| match &argument.value {
+                        Expr::List(items) => items.iter().any(|item| self.expression(item)),
+                        Expr::Name(n) => !self.lists.contains(n),
                         _ => true,
                     });
                 }
