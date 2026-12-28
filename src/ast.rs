@@ -911,6 +911,22 @@ impl Checker<'_> {
                         _ => true,
                     });
                 }
+                if name == "any" || name == "all" {
+                    // `any`/`all` sont compilés nativement sur une liste
+                    // littérale d'entiers/booléens. Retourne `true`
+                    // (besoin de l'interpréteur) dans les autres cas.
+                    return args.iter().any(|argument| match &argument.value {
+                        Expr::List(items) => items.iter().any(|item| {
+                            !matches!(item, Expr::Int(_))
+                                && !matches!(
+                                    item,
+                                    Expr::Neg(inner)
+                                        if matches!(inner.as_ref(), Expr::Int(_))
+                                )
+                        }),
+                        _ => true,
+                    });
+                }
                 if name == "ord" {
                     // `ord(c)` est compilé nativement quand c est une chaîne
                     // littérale de longueur 1. Retourne le code point du

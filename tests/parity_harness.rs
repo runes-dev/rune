@@ -1524,6 +1524,17 @@ fn native_compiles_set_and_in() {
 }
 
 #[test]
+fn native_compiles_set_str() {
+    let source = write_local_workload(
+        "set-str",
+        "s = {'a', 'b', 'c'}\nprint('a' in s)\nprint('z' in s)\nprint('b' in s)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_set_comp() {
     let source = write_local_workload(
         "set-comp",
@@ -1539,6 +1550,28 @@ fn native_compiles_dict_comp() {
     let source = write_local_workload(
         "dict-comp",
         "items = [1, 2, 3]\nd = {x: x * 10 for x in items}\nprint(d[1])\nprint(d[3])\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_any() {
+    let source = write_local_workload(
+        "any",
+        "print(any([False, False]))\nprint(any([False, True]))\nprint(any([]))\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_all() {
+    let source = write_local_workload(
+        "all",
+        "print(all([True, True]))\nprint(all([True, False]))\nprint(all([]))\n",
     );
     assert_native_compiles(&source);
     assert_parity(&source);

@@ -3832,6 +3832,79 @@ impl Generator {
             }
             return CgValue::Int(current);
         }
+        // `any`/`all` return a bool over a list of ints/bools.
+        if name == "any" || name == "all" {
+            let is_any = name == "any";
+            let Some((_, first)) = evaluated.first() else {
+                panic!("any()/all() takes exactly one argument");
+            };
+            let CgValue::IntList { ptr, .. } = first else {
+                panic!("any()/all() not supported for this type");
+            };
+            let result_reg = self.temp("anyall_result");
+            let next_block = self.temp("anyall_next_block");
+            lines.push(format!("%{result_reg} = alloca i64"));
+            // Default: any -> false (0), all -> true (1).
+            let default = if is_any { "0" } else { "1" };
+            lines.push(format!("store i64 {default}, ptr %{result_reg}"));
+            let count = self.temp("anyall_count");
+            lines.push(format!("%{count} = load i64, ptr %{ptr}"));
+            let i_reg = self.temp("anyall_i");
+            lines.push(format!("%{i_reg} = alloca i64"));
+            lines.push(format!("store i64 0, ptr %{i_reg}"));
+            let check = self.temp("anyall_check");
+            let body = self.temp("anyall_body");
+            let done = self.temp("anyall_done");
+            let found = self.temp("anyall_found");
+            lines.push(format!("br label %{check}"));
+            lines.push(format!("{check}:"));
+            let i = self.temp("anyall_i_load");
+            lines.push(format!("%{i} = load i64, ptr %{i_reg}"));
+            let cond = self.temp("anyall_cond");
+            lines.push(format!("%{cond} = icmp slt i64 %{i}, %{count}"));
+            lines.push(format!("br i1 %{cond}, label %{body}, label %{done}"));
+            lines.push(format!("{body}:"));
+            let elem_idx = self.temp("anyall_elem_idx");
+            lines.push(format!("%{elem_idx} = add i64 %{i}, 1"));
+            let elem_gep = self.temp("anyall_elem_gep");
+            lines.push(format!(
+                "%{elem_gep} = getelementptr inbounds i64, ptr %{ptr}, i64 %{elem_idx}"
+            ));
+            let stored = self.temp("anyall_stored");
+            lines.push(format!("%{stored} = load i64, ptr %{elem_gep}"));
+            // For any: true if any element is truthy (non-zero).
+            // For all: true if all elements are truthy (non-zero).
+            let is_truthy = self.temp("anyall_is_truthy");
+            lines.push(format!("%{is_truthy} = icmp ne i64 %{stored}, 0"));
+            let should_set = self.temp("anyall_should_set");
+            if is_any {
+                lines.push(format!("%{should_set} = i1 %{is_truthy}"));
+            } else {
+                let cur = self.temp("anyall_cur");
+                lines.push(format!("%{cur} = load i64, ptr %{result_reg}"));
+                let cur_truthy = self.temp("anyall_cur_truthy");
+                lines.push(format!("%{cur_truthy} = icmp ne i64 %{cur}, 0"));
+                lines.push(format!(
+                    "%{should_set} = and i1 %{cur_truthy}, %{is_truthy}"
+                ));
+            }
+            lines.push(format!(
+                "br i1 %{should_set}, label %{found}, label %{next_block}"
+            ));
+            lines.push(format!("{found}:"));
+            let set_val = if is_any { "1" } else { "1" };
+            lines.push(format!("store i64 {set_val}, ptr %{result_reg}"));
+            lines.push(format!("br label %{done}"));
+            lines.push(format!("{next_block}:"));
+            let next_i = self.temp("anyall_next_i");
+            lines.push(format!("%{next_i} = add i64 %{i}, 1"));
+            lines.push(format!("store i64 %{next_i}, ptr %{i_reg}"));
+            lines.push(format!("br label %{check}"));
+            lines.push(format!("{done}:"));
+            let loaded = self.temp("anyall_loaded");
+            lines.push(format!("%{loaded} = load i64, ptr %{result_reg}"));
+            return CgValue::Bool(format!("%{loaded}"));
+        }
         // `ord(c)` returns the Unicode code point of a single-character
         // string literal as an i64.
         if name == "ord" {
