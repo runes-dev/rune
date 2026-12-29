@@ -62,6 +62,34 @@ No performance improvement is claimed; this run verifies parity after a correctn
 
 Command: `./benchmarks/run.sh`. The `n/a` fields match the script output. The `fib.py` `Rune/fallback wall` column is `fallback wall`, and `CPython wall`, `rustc -O`, cache columns are shown when printed. Bridge is `n/a` because `RUNE_BRIDGE` is not set, tracked in #98.
 
+## Re-run after mutable integer local slots (2026-12-29, 3 runs, median)
+
+No performance improvement or regression is claimed. This run verifies parity after the mutable integer and boolean local slots change (#167). `fib.py` stays on the native compiled path and reports parity ok. The wall times are within run-to-run variance of the 2026-12-08 run.
+
+### Machine and toolchain
+
+| Item | Value |
+| --- | --- |
+| Date | 2026-12-29 |
+| CPU | AMD Ryzen 5 4500U with Radeon Graphics |
+| Logical CPUs | 6 |
+| System | Linux 7.0.0-56-generic x86_64 |
+| Rust | rustc 1.100.0, cargo 1.100.0 |
+| C compiler | clang version 21.0.0 (swiftlang llvm-project fb5f84d9) |
+| Python | Python 3.14.4 |
+| Pinning | `taskset -c 0` |
+
+### Results
+
+| Workload | Cold compile wall | Cache hit wall | Rune/fallback wall | CPython wall | `rustc -O` wall | Bridge | Parity |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| fib.py | 0.14 s | 0.08 s | 22.60 s | 1.43 s | 0.03 s | n/a | ok |
+| plain.py | n/a | n/a | 0.00 s | 0.01 s | n/a | n/a | ok |
+| http-loopback.py | n/a | n/a | 0.08 s | 0.05 s | n/a | n/a | ok |
+| stream-scan.py | n/a | n/a | 0.73 s | 0.64 s | n/a | n/a | ok |
+
+Command: `TMPDIR=$PWD/tmp/tmpdir ./benchmarks/run.sh`. The `fib.py` `Rune/fallback wall` column is `fallback wall`. `plain.py`, `http-loopback.py` and `stream-scan.py` run on the interpreter fallback because they are outside the compiled subset; `print` with a string argument is one such form, tracked separately from #167. Bridge is `n/a` because `RUNE_BRIDGE` is not set, tracked in #98.
+
 ## Parity
 
 The script compares stdout from the native binary and CPython for each workload. For fib, it also compares the interpreter fallback. The 2026-12-03 run reported parity ok for all four workloads.
