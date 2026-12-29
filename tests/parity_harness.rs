@@ -156,16 +156,12 @@ fn parity_plain_python_workload() {
 
 #[test]
 fn native_compiles_plain_python_workload() {
-    let dir = std::env::temp_dir().join(format!("rune-native-plain-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let source = dir.join("plain.py");
-    std::fs::write(
-        &source,
+    let source = write_local_workload(
+        "native-plain",
         "values = [1, 2, 3, 4, 5]\nprint(sum(values))\nprint('ok')\n",
-    )
-    .unwrap();
+    );
     assert_native_compiles(&source);
+    remove_workload(&source);
 }
 
 fn write_workload(name: &str, content: &str) -> PathBuf {
@@ -256,6 +252,96 @@ fn remove_workload(source: &Path) {
     if let Some(directory) = source.parent() {
         let _ = std::fs::remove_dir_all(directory);
     }
+}
+
+/// Builds `content` natively through `rune::cache::build` (checks, emits IR,
+/// compiles with clang) and runs the produced binary, comparing its stdout and
+/// exit status to CPython. Panics when the source cannot be compiled natively.
+fn assert_native_output_matches_cpython(name: &str, content: &str) {
+    let source = write_local_workload(name, content);
+    let cpython = run_cpython(&source);
+    assert_eq!(
+        cpython.status,
+        0,
+        "cpython failed for {name}:\n{}",
+        String::from_utf8_lossy(&cpython.stderr)
+    );
+
+    let source_content =
+        std::fs::read_to_string(&source).unwrap_or_else(|e| panic!("read source: {e}"));
+    let cache_dir = tmp_parity_cache_dir(name);
+    let build = rune::cache::build(&source_content, &cache_dir, true, "3.14.4")
+        .unwrap_or_else(|e| panic!("native build should succeed for {name}: {e}"));
+    let output = Command::new(&build.binary)
+        .output()
+        .unwrap_or_else(|e| panic!("cannot run native binary for {name}: {e}"));
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs for {name}"
+    );
+    assert_eq!(
+        output.stdout, cpython.stdout,
+        "native stdout differs for {name}"
+    );
+    assert_eq!(
+        output.stderr, cpython.stderr,
+        "native stderr differs for {name}"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+/// Creates a unique cache directory under the project `tmp/` so native build
+/// artifacts never leave the repository tree.
+fn tmp_parity_cache_dir(name: &str) -> PathBuf {
+    let dir = repo_root()
+        .join("tmp")
+        .join("rune-parity-native")
+        .join(format!("{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn test_native_while_accumulator_matches_cpython() {
+    assert_native_output_matches_cpython(
+        "native-while-accumulator",
+        "total = 0\ni = 0\nwhile i < 10:\n    total = total + i\n    i = i + 1\nprint(total)\n",
+    );
+}
+
+#[test]
+fn test_native_for_accumulator_matches_cpython() {
+    assert_native_output_matches_cpython(
+        "native-for-accumulator",
+        "total = 0\nfor item in [1, 2, 3]:\n    total = total + item\nprint(total)\n",
+    );
+}
+
+#[test]
+fn test_native_conditional_assignment_matches_cpython() {
+    assert_native_output_matches_cpython(
+        "native-conditional-assignment",
+        "flag = False\nif 2 > 1:\n    flag = True\n    total = 7\nelse:\n    total = 9\nprint(flag)\nprint(total)\n",
+    );
+}
+
+#[test]
+fn test_native_chained_assignment_matches_cpython() {
+    assert_native_output_matches_cpython(
+        "native-chained-assignment",
+        "x = 0\ny = 0\nx = y = 5\nprint(x)\nprint(y)\n",
+    );
+}
+
+#[test]
+fn test_native_walrus_reassign_matches_cpython() {
+    assert_native_output_matches_cpython(
+        "native-walrus-reassign",
+        "x = 0\nif (x := 5) > 0:\n    print(x)\nprint(x)\n",
+    );
 }
 
 #[test]

@@ -165,6 +165,16 @@ impl CgValue {
     }
 }
 
+/// A stack slot (alloca in the entry block) for a mutable integer or boolean
+/// local. Reads and writes go through the slot so LLVM's mem2reg pass can
+/// rebuild SSA at -O2, which correctly handles loop back-edges and branch
+/// merges without manually emitted phi nodes.
+#[derive(Clone)]
+struct IntSlot {
+    ptr: String,
+    is_bool: bool,
+}
+
 #[derive(Default)]
 struct Generator {
     next: usize,
@@ -174,6 +184,12 @@ struct Generator {
     pointer_returns: HashMap<String, PointerReturn>,
     classes: HashMap<String, ClassInfo>,
     methods: HashMap<(String, String), String>,
+    /// Stack slots for mutable integer and boolean locals, keyed by source
+    /// name. Allocated once in the entry block of the current function.
+    slots: HashMap<String, IntSlot>,
+    /// Entry-block allocas collected while emitting the current function,
+    /// inserted right after `entry:` by `finish_function`.
+    allocas: Vec<String>,
     /// Whether the current function emitted an overflow branch.
     overflow_used: bool,
     /// Active loop targets: (continue_label, break_label).
@@ -451,31 +467,34 @@ impl Generator {
         lines.push(format!("store i64 0, ptr %{}", exc_slot));
         self.exception_slot = Some(format!("%{}", exc_slot));
         let mut env = Env::new();
+        self.slots.clear();
+        self.allocas.clear();
         for parameter in &function.parameters {
             let value = format!("%{}", sanitize(parameter));
             let instance = function
                 .instance_parameters
                 .iter()
                 .find(|(name, class)| name == parameter && self.classes.contains_key(class));
-            let value = if function.string_parameters.contains(parameter) {
-                CgValue::StrPtr(value)
+            if function.string_parameters.contains(parameter) {
+                env.insert(parameter.clone(), CgValue::StrPtr(value));
             } else if function.list_parameters.contains(parameter) {
-                CgValue::ListPtr(value)
+                env.insert(parameter.clone(), CgValue::ListPtr(value));
             } else if let Some((_, class)) = instance {
-                CgValue::Instance {
-                    class: class.clone(),
-                    pointer: value,
-                }
+                env.insert(
+                    parameter.clone(),
+                    CgValue::Instance {
+                        class: class.clone(),
+                        pointer: value,
+                    },
+                );
             } else {
-                CgValue::Int(value)
-            };
-            env.insert(parameter.clone(), value);
+                self.store_int(parameter, &mut lines, &value, false);
+            }
         }
         let exit = self.block("exit");
         self.overflow_used = false;
         let terminated = self.statements(&mut lines, &function.body, &mut env, &exit);
-        self.close_function(&mut lines, terminated, &exit);
-        lines
+        self.finish_function(lines, terminated, &exit)
     }
 
     /// Emits the built-in `math.floor` function: `floor(i64)` is the identity.
@@ -646,10 +665,11 @@ impl Generator {
         lines.push(format!("store i64 0, ptr %{}", exc_slot));
         self.exception_slot = Some(format!("%{}", exc_slot));
         let exit = self.block("exit");
+        self.slots.clear();
+        self.allocas.clear();
         self.overflow_used = false;
         let terminated = self.statements(&mut lines, body, &mut Env::new(), &exit);
-        self.close_function(&mut lines, terminated, &exit);
-        lines
+        self.finish_function(lines, terminated, &exit)
     }
 
     /// Appends the shared overflow block of the current function. Integer
@@ -679,6 +699,47 @@ impl Generator {
         lines.push("}".to_string());
     }
 
+    /// Returns the entry-block stack slot of an integer or boolean local,
+    /// allocating it on first use.
+    fn int_slot(&mut self, name: &str, is_bool: bool) -> String {
+        if let Some(slot) = self.slots.get(name) {
+            if slot.is_bool != is_bool {
+                panic!("variable changes between int and bool in codegen");
+            }
+            return slot.ptr.clone();
+        }
+        let ptr = self.temp("var");
+        self.allocas.push(format!("%{ptr} = alloca i64"));
+        self.slots.insert(
+            name.to_string(),
+            IntSlot {
+                ptr: ptr.clone(),
+                is_bool,
+            },
+        );
+        ptr
+    }
+
+    /// Stores an i64 value into the stack slot of an integer or boolean local.
+    fn store_int(&mut self, name: &str, lines: &mut Vec<String>, value: &str, is_bool: bool) {
+        let ptr = self.int_slot(name, is_bool);
+        lines.push(format!("store i64 {value}, ptr %{ptr}"));
+    }
+
+    /// Emits the function epilogue: inserts entry-block allocas, then closes
+    /// with the shared `overflow_block`.
+    fn finish_function(
+        &mut self,
+        mut lines: Vec<String>,
+        terminated: bool,
+        exit: &str,
+    ) -> Vec<String> {
+        let allocas = std::mem::take(&mut self.allocas);
+        lines.splice(2..2, allocas);
+        self.close_function(&mut lines, terminated, exit);
+        lines
+    }
+
     fn statements(
         &mut self,
         lines: &mut Vec<String>,
@@ -696,6 +757,12 @@ impl Generator {
                     self.next += 1;
                     self.nested_functions
                         .push((synth_name.clone(), function.clone()));
+                    // Register the signature so `call` can resolve the
+                    // synthetic symbol while codegen of the enclosing function
+                    // is still in progress (the function is emitted later in
+                    // `module`).
+                    self.signatures
+                        .insert(synth_name.clone(), function.parameters.clone());
                     env.insert(
                         function.name.clone(),
                         CgValue::Fn {
@@ -716,7 +783,14 @@ impl Generator {
                 }
                 Stmt::Assign { name, value } => {
                     let value = self.expression(lines, value, env);
-                    env.insert(name.clone(), value);
+                    if matches!(value, CgValue::Int(_) | CgValue::Bool(_)) {
+                        let is_bool = matches!(value, CgValue::Bool(_));
+                        self.store_int(name, lines, &value.as_int(), is_bool);
+                        env.remove(name);
+                    } else {
+                        self.slots.remove(name);
+                        env.insert(name.clone(), value);
+                    }
                 }
                 Stmt::SetSubscript {
                     object,
@@ -727,23 +801,28 @@ impl Generator {
                     self.set_slot(lines, object, index, value, env);
                 }
                 Stmt::AugAssign { name, op, value } => {
-                    let left = env
-                        .get(name)
-                        .cloned()
-                        .unwrap_or_else(|| panic!("unknown name in codegen: {name}"));
+                    let left = self.expression(lines, &crate::ast::Expr::Name(name.clone()), env);
                     let right = self.expression(lines, value, env);
                     let left_i = self.as_i64(lines, left);
                     let right_i = self.as_i64(lines, right);
                     let temp = self.temp("aug");
                     let result = self.arith(lines, *op, &left_i, &right_i, &temp);
-                    env.insert(name.clone(), result);
+                    // `arith` yields an integer; store it back into the slot.
+                    self.store_int(name, lines, &result.as_int(), false);
                 }
                 Stmt::AssignTargets { targets, value } => {
                     let value = self.expression(lines, value, env);
                     for target in targets {
                         match target {
                             Expr::Name(name) => {
-                                env.insert(name.clone(), value.clone());
+                                if matches!(value, CgValue::Int(_) | CgValue::Bool(_)) {
+                                    let is_bool = matches!(value, CgValue::Bool(_));
+                                    self.store_int(name, lines, &value.as_int(), is_bool);
+                                    env.remove(name);
+                                } else {
+                                    self.slots.remove(name);
+                                    env.insert(name.clone(), value.clone());
+                                }
                             }
                             Expr::Subscript {
                                 value: object,
@@ -807,7 +886,7 @@ impl Generator {
                     return true;
                 }
                 Stmt::Del(name) => {
-                    if env.remove(name).is_none() {
+                    if env.remove(name).is_none() && self.slots.remove(name).is_none() {
                         panic!("del of an undefined name is not compiled");
                     }
                 }
@@ -1238,7 +1317,8 @@ impl Generator {
         let elem_val = self.temp("elem_val");
         lines.push(format!("%{elem_val} = load i64, ptr %{elem_ptr}"));
 
-        env.insert(target.to_string(), CgValue::Int(format!("%{elem_val}")));
+        self.store_int(target, lines, &format!("%{elem_val}"), false);
+        env.remove(target);
 
         self.loop_stack
             .push((cont_label.clone(), done_label.clone()));
@@ -1370,14 +1450,29 @@ impl Generator {
             Expr::Float(value) => CgValue::Float(float_literal(*value)),
             Expr::Neg(value) => self.neg(lines, value, env),
             Expr::String(value) => CgValue::Str(self.string_global(value)),
-            Expr::Name(name) => match env.get(name).cloned() {
-                Some(value) => value,
-                None => match name.as_str() {
-                    "True" => CgValue::Bool("1".to_string()),
-                    "False" => CgValue::Bool("0".to_string()),
-                    _ => panic!("unknown name in codegen: {name}"),
-                },
-            },
+            Expr::Name(name) => {
+                // Mutable locals live in entry-block stack slots; load from the
+                // slot so loop back-edges and branch merges see the latest
+                // stored value (LLVM mem2reg rebuilds SSA at -O2).
+                let slot = self.slots.get(name).cloned();
+                if let Some(slot) = slot {
+                    let load = self.temp("load");
+                    lines.push(format!("%{load} = load i64, ptr %{}", slot.ptr));
+                    return if slot.is_bool {
+                        CgValue::Bool(format!("%{load}"))
+                    } else {
+                        CgValue::Int(format!("%{load}"))
+                    };
+                }
+                match env.get(name).cloned() {
+                    Some(value) => value,
+                    None => match name.as_str() {
+                        "True" => CgValue::Bool("1".to_string()),
+                        "False" => CgValue::Bool("0".to_string()),
+                        _ => panic!("unknown name in codegen: {name}"),
+                    },
+                }
+            }
             Expr::List(items) => self.list(lines, items, env),
             Expr::Binary { op, left, right } => self.binary(lines, *op, left, right, env),
             Expr::Call { name, args } => self.call(lines, name, args, env),
@@ -1461,7 +1556,14 @@ impl Generator {
             }
             Expr::Named { target, value } => {
                 let value = self.expression(lines, value, env);
-                env.insert(target.clone(), value.clone());
+                if matches!(value, CgValue::Int(_) | CgValue::Bool(_)) {
+                    let is_bool = matches!(value, CgValue::Bool(_));
+                    self.store_int(target, lines, &value.as_int(), is_bool);
+                    env.remove(target);
+                } else {
+                    self.slots.remove(target);
+                    env.insert(target.clone(), value.clone());
+                }
                 value
             }
             Expr::Lambda {
@@ -1506,6 +1608,10 @@ impl Generator {
                 lambda_lines.push("}".to_string());
 
                 self.lambdas.push((lambda_name.clone(), lambda_lines));
+                // Register the signature so `call` can resolve the lambda
+                // symbol while codegen of the enclosing function is still in
+                // progress (the lambda is emitted later in `module`).
+                self.signatures.insert(lambda_name.clone(), Vec::new());
 
                 CgValue::Fn {
                     name: lambda_name.clone(),
@@ -3578,6 +3684,13 @@ impl Generator {
                 class: name.to_string(),
                 pointer: format!("%{object}"),
             };
+        }
+        let known_symbol = symbol(resolved_name);
+        if !self.classes.contains_key(name)
+            && !self.signatures.contains_key(&known_symbol)
+            && !self.signatures.contains_key(resolved_name)
+        {
+            panic!("call to an unknown function is not compiled");
         }
         let temp = self.temp("call");
         lines.push(format!(

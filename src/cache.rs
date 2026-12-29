@@ -244,12 +244,12 @@ mod tests {
     }
 
     #[test]
-    fn test_build_reports_a_native_build_error() {
-        let dir = temporary_dir("native-error");
+    fn test_build_declines_unknown_function_calls() {
+        let dir = temporary_dir("unknown-call");
         let Err(error) = build("pint(1)\n", &dir, false, "3.12.7") else {
-            panic!("expected a native build error");
+            panic!("expected a decline");
         };
-        assert!(error.starts_with("native build failed"));
+        assert!(error.contains("runs in the interpreter"), "{error}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
