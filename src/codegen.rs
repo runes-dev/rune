@@ -3998,6 +3998,36 @@ impl Generator {
                     bools: false,
                 };
             }
+            // `sum([x1, x2, ...])` returns x1 + x2 + ....
+            if name == "sum" {
+                let Some((_, list_value)) = evaluated.first() else {
+                    panic!("sum() takes exactly one argument");
+                };
+                let CgValue::IntList {
+                    ptr: list_ptr, len, ..
+                } = list_value
+                else {
+                    panic!("sum() argument must be a list");
+                };
+                let len_val = *len;
+                // Accumulator chains in SSA: acc_0 = 0, acc_{k+1} = acc_k + elem_k.
+                let mut acc_var = self.temp("sum_acc");
+                lines.push(format!("%{acc_var} = add i64 0, 0"));
+                for i in 0..len_val {
+                    let elem_slot = self.temp("sum_elem_slot");
+                    lines.push(format!(
+                        "%{elem_slot} = getelementptr inbounds i64, ptr {list_ptr}, i64 {idx}",
+                        list_ptr = format!("%{}", list_ptr),
+                        idx = i + 1
+                    ));
+                    let elem_val = self.temp("sum_elem_val");
+                    lines.push(format!("%{elem_val} = load i64, ptr %{elem_slot}"));
+                    let new_acc = self.temp("sum_acc");
+                    lines.push(format!("%{new_acc} = add i64 %{acc_var}, %{elem_val}"));
+                    acc_var = new_acc;
+                }
+                return CgValue::Int(format!("%{}", acc_var));
+            }
         } // `float(x)` converts an integer literal to a double via sitofp.
         if name == "float" {
             let Some((_, value)) = evaluated.first() else {

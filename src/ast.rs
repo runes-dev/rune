@@ -952,6 +952,15 @@ impl Checker<'_> {
                         None => true,
                     };
                 }
+                if name == "sum" {
+                    // `sum(list)` est compilé nativement quand l'argument est
+                    // une liste (littérale ou nom de liste connue).
+                    return args.iter().any(|argument| match &argument.value {
+                        Expr::List(items) => items.iter().any(|item| self.expression(item)),
+                        Expr::Name(n) => !self.lists.contains(n),
+                        _ => true,
+                    });
+                }
 
                 if name == "float" {
                     // `float(x)` est compilé nativement quand x est un littéral
