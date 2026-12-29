@@ -940,6 +940,19 @@ impl Checker<'_> {
                         _ => true,
                     });
                 }
+                if name == "map" {
+                    // `map(func, list)` est compilé nativement quand la liste
+                    // est une liste (littérale ou nom de liste connue).
+                    return match args.iter().nth(1) {
+                        Some(argument) => match &argument.value {
+                            Expr::List(items) => items.iter().any(|item| self.expression(item)),
+                            Expr::Name(n) => !self.lists.contains(n),
+                            _ => true,
+                        },
+                        None => true,
+                    };
+                }
+
                 if name == "float" {
                     // `float(x)` est compilé nativement quand x est un littéral
                     // entier (conversion i64 -> double via sitofp).

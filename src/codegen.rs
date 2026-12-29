@@ -3939,6 +3939,65 @@ impl Generator {
                 element: Some("list".to_string()),
                 bools: false,
             };
+            // `map(abs, [x1, x2, ...])` returns [abs(x1), abs(x2), ...].
+            if name == "map" {
+                let Some((_, list_value)) = evaluated.iter().nth(1) else {
+                    panic!("map() takes exactly two arguments");
+                };
+                let CgValue::IntList {
+                    ptr: list_ptr, len, ..
+                } = list_value
+                else {
+                    panic!("map() second argument must be a list");
+                };
+                let len_val = *len;
+                // Outer list: header + len pointers (one per element).
+                let outer_ptr = self.temp("map_outer");
+                lines.push(format!(
+                    "%{outer_ptr} = call ptr @malloc(i64 {})",
+                    (len_val + 1) * 8
+                ));
+                let outer_header = self.temp("map_outer_header");
+                lines.push(format!(
+                "%{outer_header} = getelementptr inbounds [{width} x i64], ptr {outer_ptr}, i64 0, i64 0",
+                width = len_val + 1,
+                outer_ptr = format!("%{}", outer_ptr)
+            ));
+                lines.push(format!("store i64 {len_val}, ptr %{outer_header}"));
+                // For each index i, apply abs() and store the result.
+                for i in 0..len_val {
+                    let elem_slot = self.temp("map_elem_slot");
+                    lines.push(format!(
+                        "%{elem_slot} = getelementptr inbounds i64, ptr {list_ptr}, i64 {idx}",
+                        list_ptr = format!("%{}", list_ptr),
+                        idx = i + 1
+                    ));
+                    let elem_val = self.temp("map_elem_val");
+                    lines.push(format!("%{elem_val} = load i64, ptr %{elem_slot}"));
+                    // abs(x) = select i1 (x >= 0), x, -x
+                    let neg = self.temp("map_neg");
+                    lines.push(format!(" %{neg} = sub i64 0, %{elem_val}"));
+                    let cond = self.temp("map_cond");
+                    lines.push(format!(" %{cond} = icmp sge i64 %{elem_val}, 0"));
+                    let abs_val = self.temp("map_abs_val");
+                    lines.push(format!(
+                        "%{abs_val} = select i1 %{cond}, i64 %{elem_val}, i64 %{neg}"
+                    ));
+                    let outer_slot = self.temp("map_outer_slot");
+                    lines.push(format!(
+                        "%{outer_slot} = getelementptr inbounds i64, ptr {outer_ptr}, i64 {idx}",
+                        outer_ptr = format!("%{}", outer_ptr),
+                        idx = i + 1
+                    ));
+                    lines.push(format!("store i64 %{abs_val}, ptr %{outer_slot}"));
+                }
+                return CgValue::IntList {
+                    ptr: format!("%{}", outer_ptr),
+                    len: len_val,
+                    element: Some("int".to_string()),
+                    bools: false,
+                };
+            }
         } // `float(x)` converts an integer literal to a double via sitofp.
         if name == "float" {
             let Some((_, value)) = evaluated.first() else {
