@@ -419,7 +419,6 @@ impl Generator {
         let lines = vec![
             "@rune_fmt = private constant [6 x i8] c\"%lld\\0A\\00\"".to_string(),
             "@rune_fmt_raw = private constant [5 x i8] c\"%lld\\00\"".to_string(),
-            "@rune_fmt_f = private constant [3 x i8] c\"%g\\00\"".to_string(),
             "@rune_str_fmt = private constant [4 x i8] c\"%s\\0A\\00\"".to_string(),
             "@rune_str_raw = private constant [3 x i8] c\"%s\\00\"".to_string(),
             "declare i32 @printf(ptr, ...)".to_string(),
@@ -3628,26 +3627,12 @@ impl Generator {
                             "%{temp} = call i32 (ptr, ...) @printf(ptr @rune_str_raw, ptr {pointer})"
                         ));
                     }
-                    CgValue::Float(value) => {
-                        let buf = self.temp("float_buf");
-                        lines.push(format!("%{} = alloca i64, i64 16", buf));
-                        let fmt = self.temp("float_fmt");
-                        lines.push(format!(
-                            "%{} = getelementptr inbounds [4 x i8], ptr @rune_fmt_f, i64 0, i64 0",
-                            fmt
-                        ));
-                        let temp = self.temp("float_call");
-                        let operand = self.float_operand(value);
-                        lines.push(format!(
-                            "%{} = call i32 (i8*, i64, i8*, ...) @snprintf(i8* %{}, i64 128, i8* %{}, double {})",
-                            temp, buf, fmt, operand
-                        ));
-                        let ptr = self.temp("float_ptr");
-                        lines.push(format!(
-                            "%{} = call i32 (ptr, ...) @printf(ptr @rune_str_raw, ptr %{})",
-                            ptr, buf
-                        ));
-                    }
+                    // Printing a float needs Python's shortest round-trip
+                    // repr; the C `%g` format is not faithful (2.0 prints as
+                    // "2", 10 / 3 as "3.33333"), so decline to the interpreter
+                    // rather than emit a wrong value. Native float repr is
+                    // stage 2 of #150, tracked by #175.
+                    CgValue::Float(_) => panic!("float printing is not compiled natively"),
                     CgValue::IntList { .. }
                     | CgValue::ListPtr(_)
                     | CgValue::Dict { .. }
@@ -3815,9 +3800,9 @@ impl Generator {
         }
     }
 
-    /// Formate une valeur `CgValue::Float` comme opérande LLVM `double`.
-    /// Les constantes littérales (ex. `3.5`, `-2`) sont retournées telles
-    /// quelles ; les registres (ex. `fadd2`) reçoivent un préfixe `%`.
+    /// Formats a `CgValue::Float` value as an LLVM `double` operand. Literal
+    /// constants (e.g. `3.5`, `-2`) are returned as-is; registers (e.g.
+    /// `fadd2`) get a `%` prefix.
     fn float_operand(&self, value: &str) -> String {
         match value.chars().next() {
             Some(c) if c.is_ascii_digit() || c == '.' || c == '-' => value.to_string(),
@@ -4440,10 +4425,22 @@ mod tests {
 
     #[test]
     fn test_try_emit_ir_compiles_float() {
-        let source = "x = 3.5\ny = 2.0\nprint(x + y)\nprint(x * y)\nprint(x > y)\n";
+        // Float assignment and comparison compile natively. Float-to-string
+        // declines (#175), so a float value is observed through a comparison
+        // here rather than printed.
+        let source = "x = 3.5\ny = 2.0\nprint(x > y)\n";
         let items = parser::parse(source).unwrap();
         let ir = try_emit_ir(&items).expect("float should be native-compilable");
         assert!(ir.contains("define i64 @main"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_float_print() {
+        // Printing a float needs Python's shortest round-trip repr, which the
+        // native path lacks, so it declines to the interpreter (#175).
+        let source = "print(3.5)\n";
+        let items = parser::parse(source).unwrap();
+        assert_eq!(try_emit_ir(&items), None);
     }
 
     #[test]
