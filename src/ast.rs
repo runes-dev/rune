@@ -961,6 +961,44 @@ impl Checker<'_> {
                         _ => true,
                     });
                 }
+                if name == "pow" {
+                    // `pow(x, y)` est compilé nativement quand x et y sont des
+                    // littéraux entiers connus (constant folding x**y).
+                    // Retourne `true` (besoin de l'interpréteur) dans les
+                    // autres cas.
+                    return match (args.first(), args.iter().nth(1)) {
+                        (Some(a), Some(b)) => {
+                            matches!(&a.value, Expr::Int(_)) && matches!(&b.value, Expr::Int(_))
+                        }
+                        _ => true,
+                    };
+                }
+
+                if name == "sorted" {
+                    // `sorted(list)` est compilé nativement quand la liste
+                    // est une liste (littérale ou nom de liste connue).
+                    return args
+                        .first()
+                        .map(|argument| match &argument.value {
+                            Expr::List(items) => items.iter().any(|item| self.expression(item)),
+                            Expr::Name(n) => !self.lists.contains(n),
+                            _ => true,
+                        })
+                        .unwrap_or(true);
+                }
+
+                if name == "reversed" {
+                    // `reversed(list)` est compilé nativement quand la liste
+                    // est une liste (littérale ou nom de liste connue).
+                    return args
+                        .first()
+                        .map(|argument| match &argument.value {
+                            Expr::List(items) => items.iter().any(|item| self.expression(item)),
+                            Expr::Name(n) => !self.lists.contains(n),
+                            _ => true,
+                        })
+                        .unwrap_or(true);
+                }
 
                 if name == "float" {
                     // `float(x)` est compilé nativement quand x est un littéral
@@ -971,6 +1009,30 @@ impl Checker<'_> {
                     return args
                         .iter()
                         .any(|argument| !matches!(&argument.value, Expr::Int(_)));
+                }
+                if name == "sorted" {
+                    // `sorted(list)` est compilé nativement quand la liste
+                    // est une liste (littérale ou nom de liste connue).
+                    return args
+                        .first()
+                        .map(|argument| match &argument.value {
+                            Expr::List(items) => items.iter().any(|item| self.expression(item)),
+                            Expr::Name(n) => !self.lists.contains(n),
+                            _ => true,
+                        })
+                        .unwrap_or(true);
+                }
+                if name == "reversed" {
+                    // `reversed(list)` est compilé nativement quand la liste
+                    // est une liste (littérale ou nom de liste connue).
+                    return args
+                        .first()
+                        .map(|argument| match &argument.value {
+                            Expr::List(items) => items.iter().any(|item| self.expression(item)),
+                            Expr::Name(n) => !self.lists.contains(n),
+                            _ => true,
+                        })
+                        .unwrap_or(true);
                 }
                 self.call(name, args)
             }
