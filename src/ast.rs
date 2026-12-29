@@ -914,7 +914,13 @@ impl Checker<'_> {
                 return false;
             }
             let Some(function) = function else {
-                return true;
+                // `print` renders positional values natively, string and
+                // f-string arguments included, lowering them to `CgValue::Str`
+                // and `CgValue::StrPtr`. Its `sep` and `end` keyword options
+                // are not compiled, so a string keyword argument still needs
+                // the interpreter, as does a string argument to any other
+                // unknown callee whose expected type codegen cannot know.
+                return !(name == "print" && argument.name.is_none());
             };
             let parameter = match &argument.name {
                 Some(keyword) => function
@@ -1281,6 +1287,24 @@ mod tests {
         assert!(!needs_interpreter(&[Item::Stmt(Stmt::Return(
             Expr::Float(2.5)
         ))]));
+    }
+
+    #[test]
+    fn test_needs_interpreter_allows_print_with_a_string_argument() {
+        let items = crate::parser::parse("print(\"ok\")\n").unwrap();
+        assert!(!needs_interpreter(&items));
+    }
+
+    #[test]
+    fn test_needs_interpreter_gates_a_string_argument_to_an_unknown_function() {
+        let items = crate::parser::parse("pint(\"1\")\n").unwrap();
+        assert!(needs_interpreter(&items));
+    }
+
+    #[test]
+    fn test_needs_interpreter_gates_print_keyword_string_options() {
+        let items = crate::parser::parse("print(1, sep=\"-\")\n").unwrap();
+        assert!(needs_interpreter(&items));
     }
 
     #[test]
