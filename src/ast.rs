@@ -793,13 +793,16 @@ impl Checker<'_> {
             Expr::List(items) => items.iter().any(|item| self.expression(item)),
             Expr::Tuple(items) => items.iter().any(|item| self.expression(item)),
             Expr::Set(items) => items.iter().any(|item| self.expression(item)),
-            // `//`, `%`, `**` et `/` sont compilés. `/` produit un float
-            // affiché avec le format `%g` de LLVM, exact pour les valeurs
-            // comme 3.5 ; les valeurs comme 5.0 ou 10/3 diffèrent de
-            // str(float) de Python et sont donc exclues du test de parité.
+            // `**` compiles natively only with a non-negative integer literal
+            // exponent. A negative or non-integer exponent yields a float the
+            // native path cannot produce, and a dynamic exponent's sign is
+            // unknown, so those forms decline (#175). `/` yields a float that
+            // the print path declines because `%g` is not Python's repr.
             Expr::Binary { op, left, right } => {
                 self.expression(left)
                     || self.expression(right)
+                    || (matches!(op, BinaryOp::Pow)
+                        && !matches!(&**right, Expr::Int(power) if *power >= 0))
                     || (matches!(
                         op,
                         BinaryOp::Lt

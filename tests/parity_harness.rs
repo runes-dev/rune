@@ -1558,7 +1558,9 @@ fn native_compiles_assign_float() {
 
 #[test]
 fn native_compiles_binary_div() {
-    let source = write_local_workload("binary-div", "x = 7 / 2\nprint(x)\n");
+    // Float printing declines (#175/#176), so the division result is observed
+    // through a comparison rather than printed.
+    let source = write_local_workload("binary-div", "x = 7 / 2\nprint(x > 3)\n");
     assert_native_compiles(&source);
     assert_parity(&source);
     remove_workload(&source);
@@ -2147,5 +2149,71 @@ fn len_of_no_args_declines() {
     let rune = run_rune_native(&source);
     let cpython = run_cpython(&source);
     assert_eq!(rune.status, cpython.status, "fallback status differs");
+    remove_workload(&source);
+}
+
+#[test]
+fn test_whole_float_print_matches_cpython_or_declines() {
+    assert_matches_cpython_or_declines("float-whole", "print(2.0)\n");
+}
+
+#[test]
+fn test_true_division_float_print_matches_cpython_or_declines() {
+    assert_matches_cpython_or_declines("float-div", "print(10 / 3)\n");
+}
+
+#[test]
+fn test_negative_power_matches_cpython_or_declines() {
+    assert_matches_cpython_or_declines("pow-neg", "print(2 ** -1)\n");
+}
+
+fn assert_matches_cpython_or_declines(name: &str, content: &str) {
+    let source = write_local_workload(name, content);
+    let cpython = run_cpython(&source);
+    assert_eq!(
+        cpython.status,
+        0,
+        "cpython failed for {name}: {}",
+        String::from_utf8_lossy(&cpython.stderr)
+    );
+
+    let source_content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-decline-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let outcome = rune::cache::build(&source_content, &cache_dir, true, "3.14.4");
+    let _ = std::fs::remove_dir_all(&cache_dir);
+
+    match outcome {
+        Ok(build) => {
+            let output = Command::new(&build.binary)
+                .output()
+                .expect("run native binary");
+            assert_eq!(
+                output.status.code().unwrap_or(-1),
+                cpython.status,
+                "native exit status differs for {name}"
+            );
+            assert_eq!(
+                output.stdout, cpython.stdout,
+                "native stdout differs for {name}"
+            );
+        }
+        Err(_) => {
+            // Declined to the interpreter: the observable run must fall back
+            // and match CPython.
+            let rune = run_rune_native(&source);
+            assert_eq!(
+                rune.status, cpython.status,
+                "fallback exit status differs for {name}"
+            );
+            assert_eq!(
+                rune.stdout, cpython.stdout,
+                "fallback stdout differs for {name}"
+            );
+        }
+    }
     remove_workload(&source);
 }
