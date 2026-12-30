@@ -573,6 +573,17 @@ impl Checker<'_> {
                         ok
                     }
                     Expr::Name(name) => self.lists.contains(name),
+                    // `for i in range(...)`: 1 to 3 positional arguments with
+                    // checkable sub-expressions; the codegen lowers it to a
+                    // counter loop. A user-defined `range` keeps the list path
+                    // below.
+                    Expr::Call { name, args }
+                        if name == "range" && !self.functions.contains_key("range") =>
+                    {
+                        (1..=3).contains(&args.len())
+                            && args.iter().all(|argument| argument.name.is_none())
+                            && !args.iter().any(|argument| self.expression(&argument.value))
+                    }
                     Expr::Call { name, args } => {
                         let arguments_ok =
                             !args.iter().any(|argument| self.expression(&argument.value));
