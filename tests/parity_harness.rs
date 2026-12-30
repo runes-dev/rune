@@ -3620,3 +3620,153 @@ fn string_concat_with_int_declines() {
     assert_eq!(rune.status, cpython.status, "fallback status differs");
     remove_workload(&source);
 }
+
+#[test]
+fn floor_div_zero_raises_division_error() {
+    // `7 // 0` compiled to a poison value with exit 0; the honest outcome is
+    // the ZeroDivisionError convention (message on stdout, exit 1) like every
+    // other documented error (#213). CPython raises on stderr, so this test
+    // asserts the native build plus the error convention, not CPython parity.
+    let source = write_local_workload("div-zero-lit", "print(7 // 0)\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-divzero-lit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("7 // 0 should build natively and fail at run time");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        1,
+        "the division by zero must exit 1"
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("ZeroDivisionError: division by zero"),
+        "the division by zero must report ZeroDivisionError, got: {stdout}"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn mod_zero_raises_division_error() {
+    // `7 % 0` shares the sites (#213).
+    let source = write_local_workload("mod-zero-lit", "print(7 % 0)\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-modzero-lit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("7 % 0 should build natively and fail at run time");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        1,
+        "the modulo by zero must exit 1"
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("ZeroDivisionError: division by zero"),
+        "the modulo by zero must report ZeroDivisionError, got: {stdout}"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn floor_div_zero_variable_raises_division_error() {
+    // A runtime zero divisor branches to the same error (#213).
+    let source = write_local_workload("div-zero-var", "x = 0\nprint(7 // x)\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-divzero-var-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("a variable zero divisor should build natively and fail at run time");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        1,
+        "the division by zero must exit 1"
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("ZeroDivisionError: division by zero"),
+        "the division by zero must report ZeroDivisionError, got: {stdout}"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn aug_div_zero_raises_division_error() {
+    // `x /= 0` reaches the shared arith division, which declines the zero
+    // divisor through the same error (#213).
+    let source = write_local_workload("augdiv-zero", "x = 7\nx /= 0\nprint(x)\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-augdiv-zero-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("x /= 0 should build natively and fail at run time");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        1,
+        "the augmented division by zero must exit 1"
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("ZeroDivisionError: division by zero"),
+        "the augmented division by zero must report ZeroDivisionError, got: {stdout}"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn floor_div_and_mod_negative_regression() {
+    // The zero checks must not change the non-zero floor-division and modulo
+    // semantics, negative operands included (#213).
+    let source = write_local_workload(
+        "divmod-regression",
+        "print(7 // 2)\nprint(-7 // 2)\nprint(7 % 2)\nprint(7 % -2)\n",
+    );
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-divreg-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("floor division and modulo should compile natively");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    let cpython = run_cpython(&source);
+    assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
