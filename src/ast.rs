@@ -481,7 +481,13 @@ impl Checker<'_> {
     /// A method call is native when the object is an instance of a class
     /// whose method body is native, or a built-in string method on a string
     /// literal.
-    fn method_call(&mut self, object: &Expr, name: &str, args: &[Argument]) -> bool {
+    fn method_call(
+        &mut self,
+        object: &Expr,
+        name: &str,
+        args: &[Argument],
+        result_used: bool,
+    ) -> bool {
         // Built-in string methods on string literals: upper(), lower().
         if matches!(object, Expr::String(_)) && matches!(name, "upper" | "lower") && args.is_empty()
         {
@@ -505,7 +511,10 @@ impl Checker<'_> {
         else {
             return true;
         };
-        if !returns_a_value(&method) {
+        // A void method is only a problem when its result is used: the native
+        // path has no `None` (#156). A discarded result, as in a bare method
+        // call statement, compiles natively.
+        if result_used && !returns_a_value(&method) {
             return true;
         }
         if args.iter().any(|argument| self.expression(&argument.value)) {
@@ -778,7 +787,9 @@ impl Checker<'_> {
         match expression {
             Expr::Element(nodes) => self.template(nodes),
             Expr::Attribute { value, .. } => self.instance_class(value).is_none(),
-            Expr::MethodCall { object, name, args } => self.method_call(object, name, args),
+            Expr::MethodCall { object, name, args } => {
+                self.method_call(object, name, args, result_used)
+            }
             Expr::List(items) => items.iter().any(|item| self.expression(item)),
             Expr::Tuple(items) => items.iter().any(|item| self.expression(item)),
             Expr::Set(items) => items.iter().any(|item| self.expression(item)),
@@ -1039,7 +1050,7 @@ impl Checker<'_> {
                         targets.len() == 1
                             && arguments_ok
                             && list_return
-                            && !self.method_call(&object, &name, &args)
+                            && !self.method_call(&object, &name, &args, true)
                     }
                     _ => false,
                 };
@@ -1319,6 +1330,24 @@ mod tests {
         // `x = f()` with void `f` would yield 0 natively instead of None, so a
         // void call whose result is used still needs the interpreter.
         let items = crate::parser::parse("def f():\n    pass\n\n\nx = f()\n").unwrap();
+        assert!(needs_interpreter(&items));
+    }
+
+    #[test]
+    fn test_needs_interpreter_allows_a_void_method_call_statement() {
+        let items = crate::parser::parse(
+            "class C:\n    def m(self):\n        print(1)\n\n\nc = C()\n\nc.m()\n",
+        )
+        .unwrap();
+        assert!(!needs_interpreter(&items));
+    }
+
+    #[test]
+    fn test_needs_interpreter_gates_a_void_method_call_used_as_a_value() {
+        let items = crate::parser::parse(
+            "class C:\n    def m(self):\n        print(1)\n\n\nc = C()\n\nx = c.m()\n",
+        )
+        .unwrap();
         assert!(needs_interpreter(&items));
     }
 
