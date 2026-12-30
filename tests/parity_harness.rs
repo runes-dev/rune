@@ -4487,3 +4487,183 @@ fn none_arithmetic_declines() {
     assert_eq!(rune.status, cpython.status, "fallback status differs");
     remove_workload(&source);
 }
+
+#[test]
+fn native_compiles_print_of_int_list_literal() {
+    // `print([1, 2])` folds to its printed form once the codegen lowers
+    // literal int lists (#195).
+    let source = write_local_workload("listprint-literal", "print([1, 2])\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-listprint-lit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("print of an int list literal should compile natively");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    let cpython = run_cpython(&source);
+    assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_print_of_int_list_variable() {
+    // A list held in a variable keeps its folded printed form (#195).
+    let source = write_local_workload("listprint-variable", "x = [1, 2, 3]\nprint(x)\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-listprint-var-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("print of an int list variable should compile natively");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    let cpython = run_cpython(&source);
+    assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_print_of_empty_list() {
+    // An empty list prints as `[]` (#195).
+    let source = write_local_workload("listprint-empty", "print([])\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-listprint-empty-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("print of an empty list should compile natively");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    let cpython = run_cpython(&source);
+    assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_print_of_tuple() {
+    // Tuples print with parentheses and the one-element trailing comma
+    // (#195); two elements exercise the plain form.
+    let source = write_local_workload("listprint-tuple", "print((1, 2))\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-listprint-tuple-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("print of a tuple should compile natively");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    let cpython = run_cpython(&source);
+    assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn print_of_list_from_literal_variable_declines() {
+    // Integer locals live in runtime stack slots (#172), so the list fold
+    // cannot see the literal `a` holds; the list declines (#195) and the
+    // fallback matches CPython. Folding it natively would need constant
+    // propagation across branch merges and loop back-edges.
+    let source = write_local_workload("listprint-litvar", "a = 1\nx = [a]\nprint(x)\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-listprint-litvar-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "print of a list from a slot variable should decline, not compile natively"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.stdout, cpython.stdout, "fallback stdout differs");
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    remove_workload(&source);
+}
+
+#[test]
+fn print_of_runtime_list_elements_declines() {
+    // A list built from runtime registers has no compile-time printed form,
+    // so it declines (#195); the fallback matches CPython.
+    let source = write_local_workload("listprint-runtime", "a = 1\na = a + 1\nx = [a]\nprint(x)\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-listprint-runtime-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "print of a runtime-element list should decline, not compile natively"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.stdout, cpython.stdout, "fallback stdout differs");
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    remove_workload(&source);
+}
+
+#[test]
+fn print_of_negative_element_declines() {
+    // A negative element lowers to a runtime register, so the list declines
+    // (#195); the fallback matches CPython.
+    let source = write_local_workload("listprint-negative", "x = [1, -2]\nprint(x)\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-listprint-negative-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "print of a list with a negative element should decline, not compile natively"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.stdout, cpython.stdout, "fallback stdout differs");
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    remove_workload(&source);
+}

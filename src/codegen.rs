@@ -190,6 +190,9 @@ struct Generator {
     /// Source value of every string global, so codegen can read back a
     /// global's bytes (for `ord`) (#197).
     str_values: HashMap<String, String>,
+    /// Printed forms of literal int lists and tuples, keyed by the list
+    /// pointer temp (#195).
+    list_consts: HashMap<String, String>,
     signatures: HashMap<String, Vec<String>>,
     pointer_signatures: HashMap<String, Vec<String>>,
     pointer_returns: HashMap<String, PointerReturn>,
@@ -1684,7 +1687,7 @@ impl Generator {
                     },
                 }
             }
-            Expr::List(items) => self.list(lines, items, env),
+            Expr::List(items) => self.list(lines, items, env, Some(('[', ']'))),
             Expr::Binary { op, left, right } => self.binary(lines, *op, left, right, env),
             Expr::Call { name, args } => self.call(lines, name, args, env),
             Expr::Element(nodes) => {
@@ -1707,9 +1710,9 @@ impl Generator {
             Expr::Or { left, right } => self.short_circuit(lines, false, left, right, env),
             Expr::Not(value) => self.not_expr(lines, value, env),
             Expr::Subscript { value, index } => self.subscript(lines, value, index, env),
-            Expr::Tuple(items) => self.list(lines, items, env),
+            Expr::Tuple(items) => self.list(lines, items, env, Some(('(', ')'))),
             Expr::Set(items) => {
-                let mut value = self.list(lines, items, env);
+                let mut value = self.list(lines, items, env, None);
                 if let CgValue::IntList { element, .. } = &mut value {
                     *element = Some("set".to_string());
                 }
@@ -2814,7 +2817,18 @@ impl Generator {
         CgValue::StrPtr(format!("%{buffer}"))
     }
 
-    fn list(&mut self, lines: &mut Vec<String>, items: &[Expr], env: &mut Env) -> CgValue {
+    /// Builds an int list. `printable` selects the delimiters of the literal
+    /// printed form registered for `print`: lists use `[1, 2]`, tuples
+    /// `(1, 2)` (with a trailing comma for one element); sets pass `None`
+    /// because CPython's set print order is not stable. The form is only
+    /// registered when every element is an integer literal.
+    fn list(
+        &mut self,
+        lines: &mut Vec<String>,
+        items: &[Expr],
+        env: &mut Env,
+        printable: Option<(char, char)>,
+    ) -> CgValue {
         let len = items.len();
         let width = len + 1;
         let ptr = self.temp("list");
@@ -2826,6 +2840,7 @@ impl Generator {
         lines.push(format!("store i64 {len}, ptr %{header}"));
         let mut element = None;
         let mut bools = true;
+        let mut consts: Option<Vec<String>> = printable.map(|_| Vec::new());
         for (index, item) in items.iter().enumerate() {
             let value = self.expression(lines, item, env);
             if let CgValue::Instance { class, .. } = &value {
@@ -2834,6 +2849,14 @@ impl Generator {
             if !matches!(value, CgValue::Bool(_)) {
                 bools = false;
             }
+            match &value {
+                CgValue::Int(text) if text.parse::<i64>().is_ok() => {
+                    if let Some(values) = consts.as_mut() {
+                        values.push(text.clone());
+                    }
+                }
+                _ => consts = None,
+            }
             let value = self.as_i64(lines, value);
             let slot = self.temp("slot");
             lines.push(format!(
@@ -2841,6 +2864,17 @@ impl Generator {
                 index + 1
             ));
             lines.push(format!("store i64 {value}, ptr %{slot}"));
+        }
+        if let Some((open, close)) = printable {
+            if let Some(values) = consts {
+                let joined = values.join(", ");
+                let text = if open == '(' && values.len() == 1 {
+                    format!("({joined},)")
+                } else {
+                    format!("{open}{joined}{close}")
+                };
+                self.list_consts.insert(ptr.clone(), text);
+            }
         }
         CgValue::IntList {
             ptr,
@@ -4334,8 +4368,24 @@ impl Generator {
                             "%{temp} = call i32 (ptr, ...) @printf(ptr @{message})"
                         ));
                     }
-                    CgValue::IntList { .. }
-                    | CgValue::ListPtr(_)
+                    CgValue::IntList { ptr, .. } => {
+                        // A list or tuple of integer literals prints its
+                        // folded form; anything else declines (#195).
+                        let Some(text) = self.list_consts.get(ptr).cloned() else {
+                            panic!("print of this list is not supported in codegen");
+                        };
+                        let global = self.string_global(&text);
+                        let len = self.string_len(&global);
+                        let str_ptr = self.temp("str");
+                        lines.push(format!(
+                            "%{str_ptr} = getelementptr inbounds [{len} x i8], ptr @{global}, i64 0, i64 0"
+                        ));
+                        let temp = self.temp("call");
+                        lines.push(format!(
+                            "%{temp} = call i32 (ptr, ...) @printf(ptr @rune_str_raw, ptr %{str_ptr})"
+                        ));
+                    }
+                    CgValue::ListPtr(_)
                     | CgValue::Dict { .. }
                     | CgValue::Fn { .. }
                     | CgValue::Instance { .. } => {
