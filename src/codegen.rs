@@ -337,12 +337,17 @@ impl Generator {
         self.pointer_signatures
             .insert("rune_math_floor".to_string(), Vec::new());
         function_lines.extend(self.math_floor());
-        // Built-in string methods (linked by `'a'.upper()` etc.).
-        self.signatures
-            .insert("rune_str_upper".to_string(), vec!["s".to_string()]);
-        self.pointer_signatures
-            .insert("rune_str_upper".to_string(), Vec::new());
-        function_lines.extend(self.str_upper());
+        // Built-in string methods (linked by `'a'.upper()` and `'a'.lower()`).
+        for (case_name, lo, hi, delta) in [
+            ("rune_str_upper", 97, 122, 32),
+            ("rune_str_lower", 65, 90, -32),
+        ] {
+            self.signatures
+                .insert(case_name.to_string(), vec!["s".to_string()]);
+            self.pointer_signatures
+                .insert(case_name.to_string(), Vec::new());
+            function_lines.extend(self.str_case(case_name, lo, hi, delta));
+        }
         // Built-in `open()` returns a file object (`rune_file` instance with
         // `__enter__`/`__exit__`). `__exit__` is a no-op: the file is closed
         // when the process exits.
@@ -519,17 +524,19 @@ impl Generator {
         lines
     }
 
-    /// Emits the built-in `str.upper()` method: copies the input string to a
-    /// freshly allocated buffer and converts lowercase ASCII letters to
-    /// uppercase in place.
-    fn str_upper(&mut self) -> Vec<String> {
+    /// Emits a built-in string case-conversion method (`rune_str_upper` or
+    /// `rune_str_lower`): copies the input string to a freshly allocated
+    /// buffer and converts ASCII letters in `[lo, hi]` by `delta` in place.
+    /// The shift is emitted as `sub i8`, so `delta` is negative to raise
+    /// letters (`lower`).
+    fn str_case(&mut self, name: &str, lo: i32, hi: i32, delta: i32) -> Vec<String> {
         self.overflow_used = false;
         let exit = self.block("exit");
         let done = self.block("done");
         let loop_lbl = self.block("loop");
         let body = self.block("body");
         let mut lines = vec![
-            "define ptr @rune_str_upper(ptr %s) {".to_string(),
+            format!("define ptr @{name}(ptr %s) {{"),
             "entry:".to_string(),
             "%retval = alloca ptr".to_string(),
             "store ptr null, ptr %retval".to_string(),
@@ -577,24 +584,22 @@ impl Generator {
         // %char = load i8, ptr %char_ptr
         let char_v = self.temp("char");
         lines.push(format!("%{char_v} = load i8, ptr %{char_ptr}"));
-        // %is_lower = icmp sge i8 %char, 97   ('a')
-        let is_lower = self.temp("islower");
-        lines.push(format!("%{is_lower} = icmp sge i8 %{char_v}, 97"));
-        // %is_upper_bound = icmp sle i8 %char, 122  ('z')
-        let is_upper_b = self.temp("isupperb");
-        lines.push(format!("%{is_upper_b} = icmp sle i8 %{char_v}, 122"));
-        // %should_convert = and i1 %is_lower, %is_upper_b
-        let should_conv = self.temp("shouldconv");
+        // %lo_bound = icmp sge i8 %char, lo
+        let lo_bound = self.temp("lo_bound");
+        lines.push(format!("%{lo_bound} = icmp sge i8 %{char_v}, {lo}"));
+        // %hi_bound = icmp sle i8 %char, hi
+        let hi_bound = self.temp("hi_bound");
+        lines.push(format!("%{hi_bound} = icmp sle i8 %{char_v}, {hi}"));
+        // %should_conv = and i1 %lo_bound, %hi_bound
+        let should_conv = self.temp("should_conv");
+        lines.push(format!("%{should_conv} = and i1 %{lo_bound}, %{hi_bound}"));
+        // %shifted = sub i8 %char_v, delta
+        let shifted = self.temp("shifted");
+        lines.push(format!("%{shifted} = sub i8 %{char_v}, {delta}"));
+        // %new_char = select i1 %should_conv, i8 %shifted, i8 %char_v
+        let new_char = self.temp("new_char");
         lines.push(format!(
-            "%{should_conv} = and i1 %{is_lower}, %{is_upper_b}"
-        ));
-        // %tmp_sub = sub i8 %char_v, 32
-        let tmp_sub = self.temp("tmp_sub");
-        lines.push(format!("%{tmp_sub} = sub i8 %{char_v}, 32"));
-        // %new_char = select i1 %should_convert, i8 %tmp_sub, i8 %char_v
-        let new_char = self.temp("newchar");
-        lines.push(format!(
-            "%{new_char} = select i1 %{should_conv}, i8 %{tmp_sub}, i8 %{char_v}"
+            "%{new_char} = select i1 %{should_conv}, i8 %{shifted}, i8 %{char_v}"
         ));
         // store i8 %new_char, ptr %char_ptr
         lines.push(format!("store i8 %{new_char}, ptr %{char_ptr}"));
