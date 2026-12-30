@@ -4079,6 +4079,15 @@ impl Generator {
                     }
                     _ => panic!("float operation with non-numeric operand"),
                 };
+                // Float division by zero raises ZeroDivisionError in CPython
+                // too; the fdiv would otherwise yield an infinity. The check
+                // branches to the shared zerodiv block (#214).
+                let zero = self.temp("fdiv_zero");
+                lines.push(format!("%{zero} = fcmp oeq double {right_f}, 0.0"));
+                let ok = self.block("fdiv_ok");
+                lines.push(format!("br i1 %{zero}, label %zerodiv, label %{ok}"));
+                lines.push(format!("{ok}:"));
+                self.zerodiv_used = true;
                 let r = self.temp("fdiv");
                 lines.push(format!("%{} = fdiv double {}, {}", r, left_f, right_f));
                 return CgValue::Float(r);
