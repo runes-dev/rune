@@ -3769,6 +3769,27 @@ impl Generator {
                 _ => panic!("ord() of this value is not supported in codegen"),
             };
         }
+
+        // `pow(b, e)` on ints: the same run-time loop as `b ** e`, with the
+        // same restriction that the exponent is a non-negative integer
+        // literal (a negative exponent yields a float in CPython, which the
+        // int loop cannot render, and a runtime exponent declines like
+        // `**`). A user-defined pow keeps the generic call path.
+        if resolved_name == "pow" && !self.signatures.contains_key("pow") {
+            if evaluated.len() != 2 || evaluated.iter().any(|(arg_name, _)| arg_name.is_some()) {
+                panic!("pow() takes exactly two positional arguments");
+            }
+            let base = evaluated[0].1.as_int();
+            let exponent = match &evaluated[1].1 {
+                CgValue::Int(text) => text.parse::<i64>().ok(),
+                _ => None,
+            };
+            let Some(exp) = exponent else {
+                panic!("pow() exponent must be a non-negative integer literal");
+            };
+            let result = self.temp("pow_call");
+            return self.int_pow(lines, &base, &exp.to_string(), &result);
+        }
         if resolved_name == "print" {
             // Python's print separates arguments with a space and ends with a
             // newline. Print each value without a trailing newline, prefixing
