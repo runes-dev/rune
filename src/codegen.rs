@@ -4128,6 +4128,21 @@ impl Generator {
                     ));
                     return self.bool_value(lines, &result);
                 }
+                // None equality folds at emit time: None == None is True,
+                // None against any other value is False, and != inverts;
+                // CPython never raises for == / !=. Ordering with None
+                // keeps declining (the as_int panic below).
+                if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                    && (matches!(left_val, CgValue::None) || matches!(right_val, CgValue::None))
+                {
+                    let equal =
+                        matches!(left_val, CgValue::None) && matches!(right_val, CgValue::None);
+                    let constant = equal == matches!(op, BinaryOp::Eq);
+                    let test = self.temp("none_cmp");
+                    let opcode = if constant { "eq" } else { "ne" };
+                    lines.push(format!("%{test} = icmp {opcode} i64 0, 0"));
+                    return self.bool_value(lines, &test);
+                }
                 // String comparison compares the NUL-terminated contents
                 // with strcmp: equality and ordering alike, because UTF-8
                 // byte order matches code point order. Mixed types decline,
