@@ -815,7 +815,7 @@ impl Checker<'_> {
                     || self.expression(right)
                     || (matches!(op, BinaryOp::Pow)
                         && !matches!(&**right, Expr::Int(power) if *power >= 0))
-                    || (matches!(op, BinaryOp::Add | BinaryOp::In | BinaryOp::NotIn)
+                    || (matches!(op, BinaryOp::Add)
                         && (self.is_string(left) || self.is_string(right)))
             }
             Expr::And { left, right } | Expr::Or { left, right } => {

@@ -430,6 +430,7 @@ impl Generator {
             "declare ptr @strcat(ptr, ptr)".to_string(),
             "declare i64 @strlen(ptr)".to_string(),
             "declare i32 @strcmp(ptr, ptr)".to_string(),
+            "declare ptr @strstr(ptr, ptr)".to_string(),
             "declare ptr @realloc(ptr, i64)".to_string(),
             "declare void @exit(i32)".to_string(),
             "@rune_file_mode_r = private constant [2 x i8] c\"r\\00\"".to_string(),
@@ -3033,10 +3034,35 @@ impl Generator {
         key: &Expr,
         env: &mut Env,
     ) -> CgValue {
-        let CgValue::IntList { ptr, len, .. } = self.expression(lines, container, env) else {
+        let container_val = self.expression(lines, container, env);
+        if matches!(container_val, CgValue::Str(_) | CgValue::StrPtr(_)) {
+            // String membership: a substring search. UTF-8
+            // self-synchronization makes the byte-level search
+            // codepoint-exact, and the empty needle finds the container,
+            // like CPython's `"" in s`.
+            let key_val = self.expression(lines, key, env);
+            if !matches!(key_val, CgValue::Str(_) | CgValue::StrPtr(_)) {
+                panic!("string membership needs a string needle");
+            }
+            let hay = self.as_ptr(lines, container_val.clone());
+            let needle = self.as_ptr(lines, key_val.clone());
+            let found_ptr = self.temp("strstr_res");
+            lines.push(format!(
+                "%{found_ptr} = call ptr @strstr(ptr {hay}, ptr {needle})"
+            ));
+            let found = self.temp("strstr_found");
+            lines.push(format!("%{found} = icmp ne ptr %{found_ptr}, null"));
+            let found_i = self.temp("strstr_found_i");
+            lines.push(format!("%{found_i} = zext i1 %{found} to i64"));
+            return CgValue::Int(found_i);
+        }
+        let CgValue::IntList { ptr, len, .. } = container_val else {
             panic!("set membership needs a set in codegen");
         };
         let key = self.expression(lines, key, env);
+        if !matches!(key, CgValue::Int(_) | CgValue::Bool(_)) {
+            panic!("list membership needs an int key");
+        }
         let key_val = self.as_i64(lines, key);
 
         let result_reg = self.temp("set_result");

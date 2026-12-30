@@ -3311,30 +3311,6 @@ fn native_compiles_string_ordering_fstring() {
 }
 
 #[test]
-fn string_membership_declines() {
-    // Membership (`in`) keeps declining on this unit (#206); the fallback
-    // matches CPython.
-    let source = write_local_workload("strin", "s = \"ab\"\nprint(\"a\" in s)\n");
-    let content = std::fs::read_to_string(&source).expect("read source");
-    let cache_dir = repo_root()
-        .join("tmp")
-        .join(format!("rune-strin-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&cache_dir);
-    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
-    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
-    assert!(
-        build.is_err(),
-        "string membership should decline, not compile natively"
-    );
-    let _ = std::fs::remove_dir_all(&cache_dir);
-    let rune = run_rune_native(&source);
-    let cpython = run_cpython(&source);
-    assert_eq!(rune.stdout, cpython.stdout, "fallback stdout differs");
-    assert_eq!(rune.status, cpython.status, "fallback status differs");
-    remove_workload(&source);
-}
-
-#[test]
 fn string_ordering_mixed_declines() {
     // `"a" < 1` is a CPython TypeError; the mixed ordering declines and the
     // fallback exits like CPython (#206).
@@ -3353,6 +3329,166 @@ fn string_ordering_mixed_declines() {
     let _ = std::fs::remove_dir_all(&cache_dir);
     let rune = run_rune_native(&source);
     let cpython = run_cpython(&source);
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_string_membership() {
+    // `"ell" in s` searches the container natively once strstr lowers it
+    // (#208); the result is a bool.
+    let source = write_local_workload(
+        "strmem",
+        "s = \"hello\"\nprint(\"ell\" in s)\nprint(\"xyz\" in s)\n",
+    );
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-strmem-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("string membership should compile natively");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    let cpython = run_cpython(&source);
+    assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_string_not_membership() {
+    // `not in` lowers the same way (#208).
+    let source = write_local_workload(
+        "strmemnotin",
+        "s = \"hello\"\nprint(\"ell\" not in s)\nprint(\"xyz\" not in s)\n",
+    );
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-strmemnotin-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("string not-membership should compile natively");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    let cpython = run_cpython(&source);
+    assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_string_membership_fstring() {
+    // An f-string container (a string pointer) searches through strstr
+    // (#208).
+    let source = write_local_workload("strmemfs", "s = f\"{12}\"\nprint(\"1\" in s)\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-strmemfs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("f-string membership should compile natively");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    let cpython = run_cpython(&source);
+    assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_string_membership_empty_needle() {
+    // The empty needle finds the container, like CPython's `"" in s`
+    // (#208).
+    let source = write_local_workload("strmemempty", "s = \"ab\"\nprint(\"\" in s)\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-strmemempty-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("empty-needle membership should compile natively");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    let cpython = run_cpython(&source);
+    assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn membership_int_needle_declines() {
+    // `1 in "ab"` is a CPython TypeError; the int needle declines and the
+    // fallback exits like CPython (#208).
+    let source = write_local_workload("strmemint", "print(1 in \"ab\")\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-strmemint-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "an int needle in a string should decline, not compile natively"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    remove_workload(&source);
+}
+
+#[test]
+fn membership_string_needle_int_list_declines() {
+    // `"a" in [1, 2]` is False in CPython; the string needle in an int list
+    // declines and the fallback renders it (#208).
+    let source = write_local_workload("strmemlist", "print(\"a\" in [1, 2])\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-strmemlist-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "a string needle in an int list should decline, not compile natively"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.stdout, cpython.stdout, "fallback stdout differs");
     assert_eq!(rune.status, cpython.status, "fallback status differs");
     remove_workload(&source);
 }
