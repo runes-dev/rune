@@ -3670,6 +3670,48 @@ impl Generator {
             };
             return value;
         }
+
+        // `min(...)`/`max(...)` over ints and bools: fold the arguments
+        // pairwise with a comparison and a select, which preserves CPython's
+        // first-occurrence-on-ties. All-bool arguments fold to a bool result
+        // (so `max(True, False)` prints `True`); mixed int/bool declines,
+        // because CPython returns the winning argument's own type. CPython
+        // requires two or more positional arguments (a single argument must
+        // be an iterable, which does not lower yet), so anything else
+        // declines; a user-defined min/max keeps the generic path.
+        if (resolved_name == "min" || resolved_name == "max")
+            && !self.signatures.contains_key(resolved_name)
+        {
+            if evaluated.len() < 2 || evaluated.iter().any(|(arg_name, _)| arg_name.is_some()) {
+                panic!("min/max take two or more positional arguments");
+            }
+            let all_int = evaluated
+                .iter()
+                .all(|(_, value)| matches!(value, CgValue::Int(_)));
+            let all_bool = evaluated
+                .iter()
+                .all(|(_, value)| matches!(value, CgValue::Bool(_)));
+            if !all_int && !all_bool {
+                panic!("min/max of mixed int and bool values is not supported");
+            }
+            let values: Vec<String> = evaluated.iter().map(|(_, value)| value.as_int()).collect();
+            let is_min = resolved_name == "min";
+            let mut acc = values[0].clone();
+            for next in &values[1..] {
+                let cond = self.temp("minmax_cond");
+                let op = if is_min { "sle" } else { "sge" };
+                lines.push(format!("%{cond} = icmp {op} i64 {acc}, {next}"));
+                let chosen = self.temp("minmax_sel");
+                lines.push(format!(
+                    "%{chosen} = select i1 %{cond}, i64 {acc}, i64 {next}"
+                ));
+                acc = format!("%{chosen}");
+            }
+            if all_bool {
+                return CgValue::Bool(acc);
+            }
+            return CgValue::Int(acc);
+        }
         if resolved_name == "print" {
             // Python's print separates arguments with a space and ends with a
             // newline. Print each value without a trailing newline, prefixing
