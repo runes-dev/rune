@@ -2511,3 +2511,259 @@ fn range_as_value_declines() {
     assert_eq!(rune.status, cpython.status, "fallback status differs");
     remove_workload(&source);
 }
+
+#[test]
+fn native_compiles_min_max_of_int_literals() {
+    // `min`/`max` over int literals compile natively once the codegen lowers
+    // them (#193); before that the calls emitted undefined references.
+    let source = write_local_workload(
+        "minmax-literals",
+        "print(min(3, 1, 2))\nprint(max(3, 1, 2))\n",
+    );
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-minmax-lit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("min/max of int literals should compile natively");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    let cpython = run_cpython(&source);
+    assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn min_with_single_int_declines() {
+    // CPython rejects `min(5)` (a single argument must be an iterable), so
+    // the single-int form declines (#193); the fallback exits like CPython
+    // (TypeError) and only the status is compared, since rune reports errors
+    // on stdout.
+    let source = write_local_workload("minmax-single", "print(min(5))\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-minmax-single-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "min() of a single int should decline, not compile natively"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_min_max_with_negatives() {
+    // Negative arguments compare signed (#193).
+    let source = write_local_workload(
+        "minmax-negatives",
+        "print(min(-1, -3, 2))\nprint(max(-1, -3, 2))\n",
+    );
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-minmax-neg-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("min/max with negatives should compile natively");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    let cpython = run_cpython(&source);
+    assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_min_max_of_bools() {
+    // All-bool arguments fold to a bool result, so the winner prints as
+    // True/False like CPython (#193).
+    let source = write_local_workload(
+        "minmax-bools",
+        "print(min(True, False))\nprint(max(True, False))\n",
+    );
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-minmax-bools-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("min/max of bools should compile natively");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    let cpython = run_cpython(&source);
+    assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn min_max_of_mixed_bool_int_declines() {
+    // CPython returns the winning argument's own type (`max(True, 0)` prints
+    // `True`), which the int-only fold cannot represent, so mixed arguments
+    // decline (#193); the fallback matches CPython.
+    let source = write_local_workload("minmax-mixed", "print(max(True, 0))\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-minmax-mixed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "min/max of mixed bool and int should decline, not compile natively"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.stdout, cpython.stdout, "fallback stdout differs");
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_min_max_of_variables() {
+    // Arguments held in variables lower the same way (#193).
+    let source = write_local_workload(
+        "minmax-variables",
+        "a = 4\nb = 7\nprint(min(a, b))\nprint(max(a, b))\n",
+    );
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-minmax-var-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("min/max of variables should compile natively");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    let cpython = run_cpython(&source);
+    assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn user_defined_min_is_not_hijacked() {
+    // A user-defined `min` keeps the generic call path and returns the
+    // user's value, not the built-in lowering (#193).
+    let source = write_local_workload(
+        "minmax-user-defined",
+        "def min(a, b):\n    return a\n\n\nprint(min(3, 1))\n",
+    );
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-minmax-user-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let cpython = run_cpython(&source);
+    match rune::cache::build(&content, &cache_dir, true, "3.14.4") {
+        Ok(build) => {
+            let output = std::process::Command::new(&build.binary)
+                .output()
+                .expect("run native binary");
+            assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
+            assert_eq!(
+                output.status.code().unwrap_or(-1),
+                cpython.status,
+                "native exit status differs"
+            );
+        }
+        Err(_) => {
+            let rune = run_rune_native(&source);
+            assert_eq!(rune.stdout, cpython.stdout, "fallback stdout differs");
+            assert_eq!(rune.status, cpython.status, "fallback status differs");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn min_of_string_variables_declines() {
+    // `min` of string variables reaches the codegen, where the int-only
+    // lowering declines (#193); the fallback matches CPython.
+    let source = write_local_workload(
+        "minmax-string-guard",
+        "s = \"a\"\nt = \"b\"\nprint(min(s, t))\n",
+    );
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-minmax-str-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "min of strings should decline, not compile natively"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.stdout, cpython.stdout, "fallback stdout differs");
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    remove_workload(&source);
+}
+
+#[test]
+fn min_without_args_declines() {
+    // `min()` with no argument declines through the arity guard (#193); the
+    // fallback exits like CPython (TypeError) and only the status is
+    // compared, since rune reports errors on stdout.
+    let source = write_local_workload("minmax-noargs", "print(min())\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-minmax-noargs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "min() with no argument should decline, not compile natively"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    remove_workload(&source);
+}
