@@ -4376,6 +4376,93 @@ impl Generator {
             };
             return self.format_buffer(lines, "%lld", vec![format!("i64 {value}")]);
         }
+
+        // `divmod(a, b)` on ints: the floor-quotient and remainder pair, the
+        // quotient mirroring the FloorDiv arm's correction and the remainder
+        // `left - quotient * divisor` through the checked arithmetic. The
+        // divisor must be a non-zero integer literal on this unit: a runtime
+        // divisor would need the shared zerodiv block (PR #215), so a
+        // variable or zero divisor declines and the fallback raises the
+        // ZeroDivisionError like CPython. The result is a two-element int
+        // list, so the tuple unpacking binds it natively. A user-defined
+        // divmod keeps the generic call path.
+        if resolved_name == "divmod" && !self.signatures.contains_key("divmod") {
+            if evaluated.len() != 2 || evaluated.iter().any(|(arg_name, _)| arg_name.is_some()) {
+                panic!("divmod() takes exactly two positional arguments");
+            }
+            let left = evaluated[0].1.as_int();
+            let right = evaluated[1].1.as_int();
+            // The divisor must be a proven non-zero integer: a literal (or a
+            // negated literal) in the source, or an int the environment
+            // already holds as a literal. A runtime divisor would need the
+            // shared zerodiv block (PR #215), so it declines and the
+            // fallback raises the ZeroDivisionError like CPython.
+            let divisor = match &args[1].value {
+                Expr::Int(value) => Some(*value),
+                Expr::Neg(inner) => match &**inner {
+                    Expr::Int(value) => Some(value.wrapping_neg()),
+                    _ => None,
+                },
+                _ => right.parse::<i64>().ok(),
+            };
+            let Some(divisor) = divisor else {
+                panic!("divmod() divisor must be a non-zero integer literal");
+            };
+            if divisor == 0 {
+                panic!("divmod() divisor must be a non-zero integer literal");
+            }
+            let q = self.temp("divmod_q");
+            lines.push(format!("%{q} = sdiv i64 {left}, {right}"));
+            let r = self.temp("divmod_r");
+            lines.push(format!("%{r} = srem i64 {left}, {right}"));
+            let r_nonzero = self.temp("divmod_rnz");
+            lines.push(format!("%{r_nonzero} = icmp ne i64 %{r}, 0"));
+            let left_neg = self.temp("divmod_ln");
+            lines.push(format!("%{left_neg} = icmp slt i64 {left}, 0"));
+            let right_neg = self.temp("divmod_rn");
+            lines.push(format!("%{right_neg} = icmp slt i64 {right}, 0"));
+            let signs_differ = self.temp("divmod_sd");
+            lines.push(format!(
+                "%{signs_differ} = xor i1 %{left_neg}, %{right_neg}"
+            ));
+            let adjust = self.temp("divmod_adj");
+            lines.push(format!("%{adjust} = and i1 %{r_nonzero}, %{signs_differ}"));
+            let q_dec = self.temp("divmod_qdec");
+            lines.push(format!("%{q_dec} = sub i64 %{q}, 1"));
+            let quotient = self.temp("divmod_quot");
+            lines.push(format!(
+                "%{quotient} = select i1 %{adjust}, i64 %{q_dec}, i64 %{q}"
+            ));
+            let qb = self.temp("divmod_qb");
+            let quotient_reg = format!("%{quotient}");
+            self.checked_int(lines, "mul", &quotient_reg, &right, &qb);
+            let qb_reg = format!("%{qb}");
+            let rem = self.temp("divmod_rem");
+            self.checked_int(lines, "sub", &left, &qb_reg, &rem);
+            let ptr = self.temp("divmod_list");
+            lines.push(format!("%{ptr} = call ptr @malloc(i64 24)"));
+            let header = self.temp("divmod_header");
+            lines.push(format!(
+                "%{header} = getelementptr inbounds [3 x i64], ptr %{ptr}, i64 0, i64 0"
+            ));
+            lines.push(format!("store i64 2, ptr %{header}"));
+            let slot1 = self.temp("divmod_slot1");
+            lines.push(format!(
+                "%{slot1} = getelementptr inbounds [3 x i64], ptr %{ptr}, i64 0, i64 1"
+            ));
+            lines.push(format!("store i64 %{quotient}, ptr %{slot1}"));
+            let slot2 = self.temp("divmod_slot2");
+            lines.push(format!(
+                "%{slot2} = getelementptr inbounds [3 x i64], ptr %{ptr}, i64 0, i64 2"
+            ));
+            lines.push(format!("store i64 %{rem}, ptr %{slot2}"));
+            return CgValue::IntList {
+                ptr,
+                len: 2,
+                element: None,
+                bools: false,
+            };
+        }
         if resolved_name == "print" {
             // Python's print separates arguments with a space and ends with a
             // newline. Print each value without a trailing newline, prefixing

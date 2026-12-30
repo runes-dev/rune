@@ -4951,3 +4951,191 @@ fn native_compiles_tuple_unpacking_bools_variable() {
     let _ = std::fs::remove_dir_all(&cache_dir);
     remove_workload(&source);
 }
+
+#[test]
+fn divmod_unpacking_declines() {
+    // Unpacking a divmod call result declines: #247 requires a bools proof or
+    // literal-element source, and the divmod result carries neither yet.
+
+    let source = write_local_workload("divmod-unpack", "a, b = divmod(7, 2)\nprint(a)\nprint(b)\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-divmod-unpack-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "unpacking a divmod call result should decline until the element-kind proof lands"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.stdout, cpython.stdout, "fallback stdout differs");
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn divmod_negative_dividend_declines() {
+    // Unpacking a divmod call result declines: #247 requires a bools proof or
+    // literal-element source, and the divmod result carries neither yet.
+
+    let source = write_local_workload(
+        "divmod-negdiv",
+        "a, b = divmod(-7, 2)\nprint(a)\nprint(b)\n",
+    );
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-divmod-negdiv-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "unpacking a divmod call result should decline until the element-kind proof lands"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.stdout, cpython.stdout, "fallback stdout differs");
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn divmod_negative_divisor_declines() {
+    // Unpacking a divmod call result declines: #247 requires a bools proof or
+    // literal-element source, and the divmod result carries neither yet.
+    let source = write_local_workload("divmod-negdn", "a, b = divmod(7, -2)\nprint(a)\nprint(b)\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-divmod-negdn-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "unpacking a divmod call result should decline until the element-kind proof lands"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.stdout, cpython.stdout, "fallback stdout differs");
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn divmod_variable_dividend_declines() {
+    // Unpacking a divmod call result declines: #247 requires a bools proof or
+    // literal-element source, and the divmod result carries neither yet.
+    let source = write_local_workload(
+        "divmod-var",
+        "x = 7\na, b = divmod(x, 2)\nprint(a)\nprint(b)\n",
+    );
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-divmod-var-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "unpacking a divmod call result should decline until the element-kind proof lands"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.stdout, cpython.stdout, "fallback stdout differs");
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn divmod_zero_divisor_declines() {
+    // `divmod(7, 0)` is a CPython ZeroDivisionError; the zero divisor
+    // declines on this unit (the runtime zerodiv block lands with #215) and
+    // the fallback exits like CPython (#216).
+    let source = write_local_workload("divmod-zero", "a, b = divmod(7, 0)\nprint(a)\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-divmod-zero-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "divmod by zero should decline, not compile natively"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    remove_workload(&source);
+}
+
+#[test]
+fn divmod_env_literal_divisor_declines() {
+    // Integer locals live in runtime stack slots (#172), so the divisor
+    // `y = 2` is no longer visible to divmod's compile-time non-zero proof;
+    // the call declines (#216) and the fallback matches CPython. A literal
+    // divisor written in the call still lowers natively.
+    let source = write_local_workload(
+        "divmod-envdiv",
+        "x = 7\ny = 2\na, b = divmod(x, y)\nprint(a)\nprint(b)\n",
+    );
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-divmod-envdiv-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "divmod with a slot divisor should decline, not compile natively"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.stdout, cpython.stdout, "fallback stdout differs");
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    remove_workload(&source);
+}
+
+#[test]
+fn divmod_runtime_divisor_declines() {
+    // A runtime divisor would need the zerodiv block (PR #215), so it
+    // declines on this unit and the fallback matches CPython (#216).
+    let source = write_local_workload(
+        "divmod-vardiv",
+        "x = 7\ny = 1 + 1\na, b = divmod(x, y)\nprint(a)\n",
+    );
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-divmod-vardiv-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "divmod with a runtime divisor should decline, not compile natively"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.stdout, cpython.stdout, "fallback stdout differs");
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    remove_workload(&source);
+}
