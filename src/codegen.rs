@@ -1326,6 +1326,13 @@ impl Generator {
             self.for_string(lines, target, &iterable_val, body, env, exit);
             return;
         }
+        // A uniform nested list is tagged by fn list; multi-target loops and
+        // single targets need the tag to tell pointer slots from int slots
+        // (#240).
+        let nested_tagged = matches!(
+            &iterable_val,
+            CgValue::IntList { element: Some(tag), .. } if tag == "list"
+        );
         let (base_ptr, len) = match iterable_val {
             CgValue::IntList { ptr, len, .. } => (format!("%{ptr}"), len),
             CgValue::ListPtr(pointer) => {
@@ -1376,8 +1383,24 @@ impl Generator {
         let elem_val = self.temp("elem_val");
         lines.push(format!("%{elem_val} = load i64, ptr %{elem_ptr}"));
 
-        self.store_int(target, lines, &format!("%{elem_val}"), false);
-        env.remove(target);
+        if target.contains(',') {
+            // Multi-target loops unpack nested lists; an int element would
+            // be inttoptr-ed into a pointer read, so the nested tag is
+            // required (#240).
+            if !nested_tagged {
+                panic!("multi-target loops require nested lists");
+            }
+            bind_targets(lines, env, target, &elem_val);
+        } else if nested_tagged {
+            // A single target over a nested list binds the list view instead
+            // of the raw pointer bits (#240).
+            let inner = self.temp("loop_inner");
+            lines.push(format!("%{inner} = inttoptr i64 %{elem_val} to ptr"));
+            env.insert(target.to_string(), CgValue::ListPtr(format!("%{inner}")));
+        } else {
+            self.store_int(target, lines, &format!("%{elem_val}"), false);
+            env.remove(target);
+        }
 
         self.loop_stack
             .push((cont_label.clone(), done_label.clone()));
@@ -1396,7 +1419,9 @@ impl Generator {
         lines.push(format!("br label %{check_label}"));
 
         lines.push(format!("{done_label}:"));
-        env.remove(target);
+        for name in target.split(',') {
+            env.remove(name.trim());
+        }
     }
 
     /// Lowers `for target in range(...)` to a counter loop: the counter starts
