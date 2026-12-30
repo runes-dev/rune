@@ -1270,6 +1270,15 @@ impl Generator {
         env: &mut Env,
         exit: &str,
     ) {
+        // `for i in range(...)` lowers to a counter loop; the range call is
+        // never evaluated as a value, and a user-defined `range` keeps the
+        // list path.
+        if let Expr::Call { name, args } = iterable {
+            if name == "range" && !self.signatures.contains_key("range") {
+                self.for_range(lines, target, args, body, env, exit);
+                return;
+            }
+        }
         let iterable_val = self.expression(lines, iterable, env);
         let (base_ptr, len) = match iterable_val {
             CgValue::IntList { ptr, len, .. } => (format!("%{ptr}"), len),
@@ -1338,6 +1347,84 @@ impl Generator {
         lines.push(format!("%{cur2} = load i64, ptr %{index_reg}"));
         lines.push(format!("%{next_idx} = add i64 %{cur2}, 1"));
         lines.push(format!("store i64 %{next_idx}, ptr %{index_reg}"));
+        lines.push(format!("br label %{check_label}"));
+
+        lines.push(format!("{done_label}:"));
+        env.remove(target);
+    }
+
+    /// Lowers `for target in range(...)` to a counter loop: the counter starts
+    /// at `start` (default 0), the body runs while it is below `stop`, and the
+    /// increment goes through the shared overflow check. The step must be a
+    /// positive integer literal; anything else declines.
+    fn for_range(
+        &mut self,
+        lines: &mut Vec<String>,
+        target: &str,
+        args: &[crate::ast::Argument],
+        body: &[Stmt],
+        env: &mut Env,
+        exit: &str,
+    ) {
+        if args.len() < 1 || args.len() > 3 || args.iter().any(|argument| argument.name.is_some()) {
+            panic!("range() takes 1 to 3 positional arguments");
+        }
+        let step = if args.len() == 3 {
+            match &args[2].value {
+                Expr::Int(value) if *value > 0 => value.to_string(),
+                _ => panic!("range() step must be a positive integer literal"),
+            }
+        } else {
+            "1".to_string()
+        };
+        let (start, stop) = if args.len() == 1 {
+            (
+                "0".to_string(),
+                self.expression(lines, &args[0].value, env).as_int(),
+            )
+        } else {
+            (
+                self.expression(lines, &args[0].value, env).as_int(),
+                self.expression(lines, &args[1].value, env).as_int(),
+            )
+        };
+
+        let cur = self.temp("range_cur");
+        lines.push(format!("%{cur} = alloca i64"));
+        lines.push(format!("store i64 {start}, ptr %{cur}"));
+
+        let check_label = self.block("range_check");
+        let body_label = self.block("range_body");
+        let cont_label = self.block("range_cont");
+        let done_label = self.block("range_done");
+
+        lines.push(format!("br label %{check_label}"));
+        lines.push(format!("{check_label}:"));
+        let cur_val = self.temp("range_cur_val");
+        lines.push(format!("%{cur_val} = load i64, ptr %{cur}"));
+        let cond = self.temp("range_cond");
+        lines.push(format!("%{cond} = icmp slt i64 %{cur_val}, {stop}"));
+        lines.push(format!(
+            "br i1 %{cond}, label %{body_label}, label %{done_label}"
+        ));
+
+        lines.push(format!("{body_label}:"));
+        env.insert(target.to_string(), CgValue::Int(format!("%{cur_val}")));
+        self.loop_stack
+            .push((cont_label.clone(), done_label.clone()));
+        let terminated = self.statements(lines, body, env, exit);
+        self.loop_stack.pop();
+        if !terminated {
+            lines.push(format!("br label %{cont_label}"));
+        }
+
+        lines.push(format!("{cont_label}:"));
+        let cur_val2 = self.temp("range_cur_val2");
+        lines.push(format!("%{cur_val2} = load i64, ptr %{cur}"));
+        let cur_val2_reg = format!("%{cur_val2}");
+        let next = self.temp("range_next");
+        self.checked_int(lines, "add", &cur_val2_reg, &step, &next);
+        lines.push(format!("store i64 %{next}, ptr %{cur}"));
         lines.push(format!("br label %{check_label}"));
 
         lines.push(format!("{done_label}:"));
