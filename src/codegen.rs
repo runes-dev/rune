@@ -2881,6 +2881,24 @@ impl Generator {
                 if element.is_some() {
                     panic!("mixed list elements are not compiled");
                 }
+                if matches!(
+                    value,
+                    CgValue::IntList {
+                        element: Some(_),
+                        ..
+                    }
+                ) {
+                    // A tagged inner list (nested, mixed or instance
+                    // elements) has no safe read-back through a list view,
+                    // which carries neither the tag nor the bools flag, so
+                    // the outer list declines (#244).
+                    panic!("nested list elements must be plain int or bool lists");
+                }
+                if matches!(value, CgValue::IntList { bools: true, len, .. } if len > 0) {
+                    // Same for a non-empty all-bool inner list: the list
+                    // view would bind the raw bits for True/False (#244).
+                    panic!("nested lists of booleans are not compiled");
+                }
                 nested += 1;
             }
             if let CgValue::Instance { class, .. } = &value {

@@ -589,6 +589,15 @@ impl Checker<'_> {
                         FStringPart::Text(_) => false,
                         FStringPart::Value { expression, .. } => self.expression(expression),
                     }),
+                    Expr::Name(name) => self.lists.contains(name),
+                    // A subscript over a tracked list yields a list view
+                    // the loop can iterate; codegen declines the shapes
+                    // it cannot read back, so the Checker only checks
+                    // the container and the index (#244).
+                    Expr::Subscript { value, index } => {
+                        matches!(&**value, Expr::Name(name) if self.is_list(name))
+                            && !self.expression(index)
+                    }
                     Expr::Call { name, args } => {
                         let arguments_ok =
                             !args.iter().any(|argument| self.expression(&argument.value));

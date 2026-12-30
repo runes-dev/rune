@@ -5408,3 +5408,137 @@ fn native_compiles_allbool_list_subscript() {
     let _ = std::fs::remove_dir_all(&cache_dir);
     remove_workload(&source);
 }
+
+#[test]
+fn native_compiles_nested_iteration() {
+    // `for i in x[0]` iterates the rebuilt list view once the Checker's
+    // For arm accepts subscript iterables (#244).
+    let source = write_local_workload(
+        "nested-iter",
+        "x = [[1, 2], [3, 4]]\nfor i in x[0]:\n    print(i)\n",
+    );
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-nested-iter-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("iterating a nested list view should compile natively");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    let cpython = run_cpython(&source);
+    assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_nested_iteration_body() {
+    // A variable index and a computed body over the list view (#244).
+    let source = write_local_workload(
+        "nested-iter-body",
+        "x = [[1, 2], [3, 4]]\nfor i in x[1]:\n    print(i * 2)\n",
+    );
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-nested-iter-body-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("iterating a nested list view with a body should compile natively");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    let cpython = run_cpython(&source);
+    assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn nested_bool_list_declines() {
+    // A list view carries no bools flag: x = [[True, False]] with
+    // x[0][0] used to print the number for a True element (miscompile);
+    // fn list now declines the bool inner list and the fallback prints
+    // True (#244).
+    let source = write_local_workload("nested-bool", "x = [[True, False]]\nprint(x[0][0])\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-nested-bool-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "a nested list of booleans should decline, not compile natively"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.stdout, cpython.stdout, "fallback stdout differs");
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    remove_workload(&source);
+}
+
+#[test]
+fn nested_tagged_inner_declines() {
+    // A triple-nested list stores a tagged inner list; reading two levels
+    // used to print pointer bits (miscompile); fn list now declines the
+    // tagged inner list and the fallback renders it (#244).
+    let source = write_local_workload("nested-tagged", "x = [[[1, 2]]]\nprint(x[0][0])\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-nested-tagged-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "a triple-nested list should decline, not compile natively"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.stdout, cpython.stdout, "fallback stdout differs");
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    remove_workload(&source);
+}
+
+#[test]
+fn for_subscript_int_list_declines() {
+    // `for i in x[0]` over an int list is a CPython TypeError; the loop
+    // iterable panics in codegen and the fallback exits like CPython
+    // (#244).
+    let source = write_local_workload("for-sub-int", "x = [1, 2]\nfor i in x[0]:\n    print(i)\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-for-sub-int-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "iterating a non-list element should decline, not compile natively"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    remove_workload(&source);
+}
