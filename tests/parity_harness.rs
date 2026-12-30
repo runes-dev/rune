@@ -506,7 +506,7 @@ fn parity_element_component_condition_and_loop() {
             "    return <span>{ if active: <b>on</b> else: <i>off</i> }</span>\n\n\n",
             "def Items(items: list[int]):\n",
             "    return <ul>{ for item in items: <li>{item}</li> }</ul>\n\n\n",
-            "print(Button(\"primary\", [\"a\"]))\n",
+            "print(Button(\"primary\", [1]))\n",
             "print(<Tag value={2} name=\"n\" />)\n",
             "print(Badge(1))\n",
             "print(Badge(0))\n",
@@ -5849,6 +5849,56 @@ fn float_division_regression() {
     assert!(
         build.is_err(),
         "print of a float should decline until float printing compiles"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.stdout, cpython.stdout, "fallback stdout differs");
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    remove_workload(&source);
+}
+
+#[test]
+fn string_list_construction_declines() {
+    // A string list has no safe i64 element form, so it declines at
+    // construction instead of storing a pointer as an int (#211); the
+    // fallback matches CPython.
+    let source = write_local_workload("list-str", "x = [\"a\", \"b\"]\nprint(1)\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-list-str-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "a string list should decline at construction, not compile natively"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.stdout, cpython.stdout, "fallback stdout differs");
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    remove_workload(&source);
+}
+
+#[test]
+fn string_list_subscript_declines() {
+    // `x = ["a"]` with `print(x[0])` used to print the pointer bits as a
+    // number (a live miscompile); it declines now and the fallback prints
+    // the character (#211).
+    let source = write_local_workload("list-str-sub", "x = [\"a\"]\nprint(x[0])\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-list-str-sub-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "subscripting a string list should decline, not compile natively"
     );
     let _ = std::fs::remove_dir_all(&cache_dir);
     let rune = run_rune_native(&source);
