@@ -434,6 +434,7 @@ impl Generator {
             "declare i32 @strcmp(ptr, ptr)".to_string(),
             "declare ptr @strstr(ptr, ptr)".to_string(),
             "declare ptr @strcpy(ptr, ptr)".to_string(),
+            "declare void @memcpy(ptr, ptr, i64)".to_string(),
             "declare ptr @realloc(ptr, i64)".to_string(),
             "declare void @exit(i32)".to_string(),
             "@rune_file_mode_r = private constant [2 x i8] c\"r\\00\"".to_string(),
@@ -3371,6 +3372,121 @@ impl Generator {
         CgValue::StrPtr(format!("%{buffer}"))
     }
 
+    /// Slices a native string: `container[start:stop]` becomes a freshly
+    /// allocated substring. Negative bounds count from the end, out-of-range
+    /// bounds clamp into `[0, len]` and `stop < start` yields the empty
+    /// string: a slice never raises, unlike indexing. A string global knows
+    /// its length at compile time; a string pointer measures it with
+    /// `strlen`. The buffer holds `size + 1` bytes (the NUL included).
+    fn string_slice(
+        &mut self,
+        lines: &mut Vec<String>,
+        container: &CgValue,
+        start: &Option<Box<Expr>>,
+        stop: &Option<Box<Expr>>,
+        env: &mut Env,
+    ) -> CgValue {
+        let (global, size_arr, pointer, len) = match container {
+            CgValue::Str(global) => {
+                // The declared global size includes the NUL terminator.
+                let size = self.string_len(global);
+                (Some(global.as_str()), size, None, (size - 1).to_string())
+            }
+            CgValue::StrPtr(pointer) => {
+                let length = self.temp("sslice_len");
+                lines.push(format!("%{length} = call i64 @strlen(ptr {pointer})"));
+                (None, 0, Some(pointer.as_str()), format!("%{length}"))
+            }
+            _ => unreachable!("string slicing reached a non-string value"),
+        };
+        let start_reg = self.temp("sslice_start");
+        lines.push(format!("%{start_reg} = alloca i64"));
+        match start {
+            Some(expr) => {
+                let value = self.expression(lines, expr, env);
+                let val = self.as_i64(lines, value);
+                lines.push(format!("store i64 {val}, ptr %{start_reg}"));
+            }
+            None => lines.push(format!("store i64 0, ptr %{start_reg}")),
+        }
+        let stop_reg = self.temp("sslice_stop");
+        lines.push(format!("%{stop_reg} = alloca i64"));
+        match stop {
+            Some(expr) => {
+                let value = self.expression(lines, expr, env);
+                let val = self.as_i64(lines, value);
+                lines.push(format!("store i64 {val}, ptr %{stop_reg}"));
+            }
+            None => lines.push(format!("store i64 {len}, ptr %{stop_reg}")),
+        }
+        let s0 = self.temp("sslice_s0");
+        lines.push(format!("%{s0} = load i64, ptr %{start_reg}"));
+        let p0 = self.temp("sslice_p0");
+        lines.push(format!("%{p0} = load i64, ptr %{stop_reg}"));
+        // Negative bounds count from the end.
+        let s_neg = self.temp("sslice_sneg");
+        lines.push(format!("%{s_neg} = icmp slt i64 %{s0}, 0"));
+        let s_adj = self.temp("sslice_sadj");
+        lines.push(format!("%{s_adj} = add i64 %{s0}, {len}"));
+        let s1 = self.temp("sslice_s1");
+        lines.push(format!(
+            "%{s1} = select i1 %{s_neg}, i64 %{s_adj}, i64 %{s0}"
+        ));
+        let p_neg = self.temp("sslice_pneg");
+        lines.push(format!("%{p_neg} = icmp slt i64 %{p0}, 0"));
+        let p_adj = self.temp("sslice_padj");
+        lines.push(format!("%{p_adj} = add i64 %{p0}, {len}"));
+        let p1 = self.temp("sslice_p1");
+        lines.push(format!(
+            "%{p1} = select i1 %{p_neg}, i64 %{p_adj}, i64 %{p0}"
+        ));
+        // Clamp both bounds into [0, len].
+        let s_lo = self.temp("sslice_slo");
+        lines.push(format!("%{s_lo} = icmp slt i64 %{s1}, 0"));
+        let s2 = self.temp("sslice_s2");
+        lines.push(format!("%{s2} = select i1 %{s_lo}, i64 0, i64 %{s1}"));
+        let s_hi = self.temp("sslice_shi");
+        lines.push(format!("%{s_hi} = icmp sgt i64 %{s2}, {len}"));
+        let s3 = self.temp("sslice_s3");
+        lines.push(format!("%{s3} = select i1 %{s_hi}, i64 {len}, i64 %{s2}"));
+        let p_hi = self.temp("sslice_phi");
+        lines.push(format!("%{p_hi} = icmp sgt i64 %{p1}, {len}"));
+        let p2 = self.temp("sslice_p2");
+        lines.push(format!("%{p2} = select i1 %{p_hi}, i64 {len}, i64 %{p1}"));
+        // size = max(0, stop - start): stop < start yields the empty string.
+        let raw = self.temp("sslice_raw");
+        lines.push(format!("%{raw} = sub i64 %{p2}, %{s3}"));
+        let neg = self.temp("sslice_negsize");
+        lines.push(format!("%{neg} = icmp slt i64 %{raw}, 0"));
+        let size = self.temp("sslice_size");
+        lines.push(format!("%{size} = select i1 %{neg}, i64 0, i64 %{raw}"));
+        // The substring: a fresh buffer of size + 1 bytes, NUL included.
+        let cap = self.temp("sslice_cap");
+        lines.push(format!("%{cap} = add i64 %{size}, 1"));
+        let buffer = self.temp("sslice_buf");
+        lines.push(format!("%{buffer} = call ptr @malloc(i64 %{cap})"));
+        // The copy starts at the start offset, not at the string head.
+        let src_ptr = self.temp("sslice_src");
+        if let Some(global) = global {
+            lines.push(format!(
+                "%{src_ptr} = getelementptr inbounds [{size_arr} x i8], ptr @{global}, i64 0, i64 %{s3}"
+            ));
+        } else if let Some(pointer) = pointer {
+            lines.push(format!(
+                "%{src_ptr} = getelementptr inbounds i8, ptr {pointer}, i64 %{s3}"
+            ));
+        }
+        lines.push(format!(
+            "call void @memcpy(ptr %{buffer}, ptr %{src_ptr}, i64 %{size})"
+        ));
+        let nul = self.temp("sslice_nul");
+        lines.push(format!(
+            "%{nul} = getelementptr inbounds i8, ptr %{buffer}, i64 %{size}"
+        ));
+        lines.push(format!("store i8 0, ptr %{nul}"));
+        CgValue::StrPtr(format!("%{buffer}"))
+    }
+
     /// Produces a new list from `container[start:stop]` (no step). Elements
     /// are copied into a freshly allocated record, so the result is an
     /// independent `IntList`. Negative bounds follow Python semantics.
@@ -3382,9 +3498,14 @@ impl Generator {
         stop: &Option<Box<Expr>>,
         env: &mut Env,
     ) -> CgValue {
+        let container_value = self.expression(lines, container, env);
+        // String slicing: the substring is a fresh byte-range copy (#222).
+        if matches!(container_value, CgValue::Str(_) | CgValue::StrPtr(_)) {
+            return self.string_slice(lines, &container_value, start, stop, env);
+        }
         let CgValue::IntList {
             ptr, len, bools, ..
-        } = self.expression(lines, container, env)
+        } = container_value
         else {
             panic!("slice needs a list");
         };
