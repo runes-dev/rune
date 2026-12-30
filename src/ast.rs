@@ -488,9 +488,10 @@ impl Checker<'_> {
         args: &[Argument],
         result_used: bool,
     ) -> bool {
-        // Built-in string methods on string literals: upper(), lower().
-        if matches!(object, Expr::String(_)) && matches!(name, "upper" | "lower") && args.is_empty()
-        {
+        // Built-in string methods on strings: upper(), lower(). Tracked
+        // string variables and literals are both accepted; anything else
+        // declines below.
+        if self.is_string(object) && matches!(name, "upper" | "lower") && args.is_empty() {
             return false;
         }
         let class_name = match object {

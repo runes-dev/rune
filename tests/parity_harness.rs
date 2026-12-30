@@ -2217,3 +2217,107 @@ fn assert_matches_cpython_or_declines(name: &str, content: &str) {
     }
     remove_workload(&source);
 }
+
+#[test]
+fn native_compiles_upper_on_string_variable() {
+    // A string held in a variable compiles `.upper()` natively once the
+    // Checker accepts tracked string variables (#182). The result is a
+    // string pointer, which the native print path already renders.
+    let source = write_local_workload("upper-string-variable", "s = \"abc\"\nprint(s.upper())\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-upper-var-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("str.upper() on a string variable should compile natively");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    let cpython = run_cpython(&source);
+    assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_upper_on_fstring_variable() {
+    // A variable bound to an f-string holds a string pointer, so `.upper()`
+    // needs the pointer operand form too (#182).
+    let source = write_local_workload("upper-fstring-variable", "s = f\"{1}\"\nprint(s.upper())\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-upper-fstring-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("str.upper() on an f-string variable should compile natively");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    let cpython = run_cpython(&source);
+    assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn unknown_string_method_declines() {
+    // A method the native path does not implement must decline even on a
+    // string variable (#182), so the interpreter fallback handles it. The
+    // fallback exits like CPython (uncaught attribute error); error output
+    // goes to stdout in rune, so only the exit status is compared.
+    let source = write_local_workload("unknown-string-method", "s = \"abc\"\nprint(s.foo())\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-unknown-method-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "an unknown method on a string should decline, not compile natively"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    remove_workload(&source);
+}
+
+#[test]
+fn string_method_on_non_string_declines() {
+    // `.upper()` on a value the Checker does not track as a string must
+    // decline (#182). The fallback exits like CPython; only the status is
+    // compared because rune reports errors on stdout.
+    let source = write_local_workload("upper-non-string", "x = 1\nprint(x.upper())\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-upper-nonstring-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "a method call on a non-string should decline, not compile natively"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    remove_workload(&source);
+}
