@@ -1129,6 +1129,35 @@ fn native_compiles_method_call_str_upper() {
 }
 
 #[test]
+fn native_compiles_lower_on_string_literal() {
+    // `.lower()` compiles natively once the runtime emits `rune_str_lower`
+    // (#183). Before that the Checker accepted it but the native build failed
+    // at link time with an undefined reference, so the program silently fell
+    // back; `assert_native_compiles` cannot see that, hence the direct build.
+    let source = write_local_workload("method-call-str-lower", "x = \"abc\".lower()\nprint(x)\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-lower-lit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("str.lower() on a string literal should compile natively");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    let cpython = run_cpython(&source);
+    assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_import_module() {
     let source = write_local_workload("import-module", "import math\n");
     assert_native_compiles(&source);
