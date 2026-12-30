@@ -84,9 +84,28 @@ fn status_line(response: &str) -> &str {
     response.lines().next().unwrap_or("")
 }
 
-fn stop(mut child: Child) {
-    let _ = child.kill();
-    let _ = child.wait();
+/// Kills the server when the test ends or panics. `Child::drop` only
+/// detaches the process, so a failed step would otherwise leave an
+/// orphaned server running.
+struct ServeGuard {
+    child: Child,
+}
+
+impl ServeGuard {
+    fn new(child: Child) -> Self {
+        Self { child }
+    }
+
+    fn child(&mut self) -> &mut Child {
+        &mut self.child
+    }
+}
+
+impl Drop for ServeGuard {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 fn app_source() -> &'static str {
@@ -111,10 +130,10 @@ fn test_serve_handles_a_get_route() {
     let directory = project("get");
     write_app(&directory, app_source());
     let port = free_port();
-    let mut child = spawn_serve(&directory, port, &[]);
-    wait_for_port(port, &mut child);
+    let mut guard = ServeGuard::new(spawn_serve(&directory, port, &[]));
+    wait_for_port(port, guard.child());
     let response = http_request(port, "GET /hello HTTP/1.1\r\nHost: localhost\r\n\r\n");
-    stop(child);
+    drop(guard);
     assert!(status_line(&response).contains("200"));
     assert_eq!(body(&response), "hello");
 }
@@ -125,11 +144,11 @@ fn test_serve_handles_a_post_route() {
     let directory = project("post");
     write_app(&directory, app_source());
     let port = free_port();
-    let mut child = spawn_serve(&directory, port, &[]);
-    wait_for_port(port, &mut child);
+    let mut guard = ServeGuard::new(spawn_serve(&directory, port, &[]));
+    wait_for_port(port, guard.child());
     let request = "POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n\r\nworld";
     let response = http_request(port, request);
-    stop(child);
+    drop(guard);
     assert!(status_line(&response).contains("200"));
     assert_eq!(body(&response), "world");
 }
@@ -141,10 +160,10 @@ fn test_serve_serves_a_static_file() {
     write_app(&directory, app_source());
     std::fs::write(directory.join("public/hello.txt"), "from-public").unwrap();
     let port = free_port();
-    let mut child = spawn_serve(&directory, port, &[]);
-    wait_for_port(port, &mut child);
+    let mut guard = ServeGuard::new(spawn_serve(&directory, port, &[]));
+    wait_for_port(port, guard.child());
     let response = http_request(port, "GET /hello.txt HTTP/1.1\r\nHost: localhost\r\n\r\n");
-    stop(child);
+    drop(guard);
     assert!(status_line(&response).contains("200"));
     assert_eq!(body(&response), "from-public");
 }
@@ -164,8 +183,8 @@ routes = [("GET", "/hello", hello)]
 "#,
     );
     let port = free_port();
-    let mut child = spawn_serve(&directory, port, &["--watch"]);
-    wait_for_port(port, &mut child);
+    let mut guard = ServeGuard::new(spawn_serve(&directory, port, &["--watch"]));
+    wait_for_port(port, guard.child());
     let before = http_request(port, "GET /hello HTTP/1.1\r\nHost: localhost\r\n\r\n");
     assert_eq!(body(&before), "before");
     write_app(
@@ -188,7 +207,7 @@ routes = [("GET", "/hello", hello)]
         }
         thread::sleep(Duration::from_millis(50));
     }
-    stop(child);
+    drop(guard);
     assert_eq!(body(&after), "after");
 }
 
@@ -222,22 +241,23 @@ fn test_serve_matches_native_and_fallback_responses() {
     let directory = project("parity");
     write_app(&directory, app_source());
     let native_port = free_port();
-    let mut native = spawn_serve(&directory, native_port, &[]);
-    wait_for_port(native_port, &mut native);
+    let mut native_guard = ServeGuard::new(spawn_serve(&directory, native_port, &[]));
+    wait_for_port(native_port, native_guard.child());
     let native_response = http_request(
         native_port,
         "GET /hello HTTP/1.1\r\nHost: localhost\r\n\r\n",
     );
-    stop(native);
+    drop(native_guard);
 
     let fallback_port = free_port();
-    let mut fallback = spawn_serve(&directory, fallback_port, &["--fallback"]);
-    wait_for_port(fallback_port, &mut fallback);
+    let mut fallback_guard =
+        ServeGuard::new(spawn_serve(&directory, fallback_port, &["--fallback"]));
+    wait_for_port(fallback_port, fallback_guard.child());
     let fallback_response = http_request(
         fallback_port,
         "GET /hello HTTP/1.1\r\nHost: localhost\r\n\r\n",
     );
-    stop(fallback);
+    drop(fallback_guard);
 
     assert_eq!(
         status_line(&native_response),
