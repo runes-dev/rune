@@ -40,11 +40,38 @@ fn normalize_rune_stderr(stderr: &[u8]) -> Vec<u8> {
     }
 }
 
+/// CPython on Windows writes CRLF through its text layer while the native
+/// binary writes bare LF, so parity folds CRLF to LF on both sides before
+/// comparing; where output already uses LF this is a no-op.
+fn fold_crlf(output: &[u8]) -> Vec<u8> {
+    let mut folded = Vec::with_capacity(output.len());
+    let mut index = 0;
+    while index < output.len() {
+        if output[index] == b'\r' && output.get(index + 1) == Some(&b'\n') {
+            folded.push(b'\n');
+            index += 2;
+        } else {
+            folded.push(output[index]);
+            index += 1;
+        }
+    }
+    folded
+}
+
+#[test]
+fn fold_crlf_folds_windows_line_endings() {
+    assert_eq!(fold_crlf(b"a\r\nb\n"), b"a\nb\n");
+    assert_eq!(fold_crlf(b"\r\n"), b"\n");
+    assert_eq!(fold_crlf(b"a\rb"), b"a\rb");
+    assert_eq!(fold_crlf(b"\r"), b"\r");
+    assert_eq!(fold_crlf(b""), b"");
+}
+
 fn run_rune_native(source: &Path) -> Observed {
     let output = rune_bin().arg(source).output().expect("run rune native");
     Observed {
         status: output.status.code().unwrap_or(-1),
-        stdout: output.stdout,
+        stdout: fold_crlf(&output.stdout),
         stderr: normalize_rune_stderr(&output.stderr),
     }
 }
@@ -57,7 +84,7 @@ fn run_rune_fallback(source: &Path) -> Observed {
         .expect("run rune fallback");
     Observed {
         status: output.status.code().unwrap_or(-1),
-        stdout: output.stdout,
+        stdout: fold_crlf(&output.stdout),
         stderr: normalize_rune_stderr(&output.stderr),
     }
 }
@@ -69,8 +96,8 @@ fn run_cpython(source: &Path) -> Observed {
         .expect("run cpython");
     Observed {
         status: output.status.code().unwrap_or(-1),
-        stdout: output.stdout,
-        stderr: output.stderr,
+        stdout: fold_crlf(&output.stdout),
+        stderr: fold_crlf(&output.stderr),
     }
 }
 
@@ -82,8 +109,8 @@ fn run_bridge(source: &Path) -> Option<Observed> {
         .expect("run bridge");
     Some(Observed {
         status: output.status.code().unwrap_or(-1),
-        stdout: output.stdout,
-        stderr: output.stderr,
+        stdout: fold_crlf(&output.stdout),
+        stderr: fold_crlf(&output.stderr),
     })
 }
 
