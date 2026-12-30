@@ -179,6 +179,9 @@ struct IntSlot {
 struct Generator {
     next: usize,
     str_globals: Vec<String>,
+    /// Source value of every string global, so codegen can read back a
+    /// global's bytes (for `ord`) (#197).
+    str_values: HashMap<String, String>,
     signatures: HashMap<String, Vec<String>>,
     pointer_signatures: HashMap<String, Vec<String>>,
     pointer_returns: HashMap<String, PointerReturn>,
@@ -2627,6 +2630,7 @@ impl Generator {
         self.str_globals.push(format!(
             "@{name} = private constant [{len} x i8] c\"{encoded}\""
         ));
+        self.str_values.insert(name.clone(), value.to_string());
         name
     }
 
@@ -3711,6 +3715,46 @@ impl Generator {
                 return CgValue::Bool(acc);
             }
             return CgValue::Int(acc);
+        }
+
+        // `chr(i)` of an integer literal in 1..=127 folds to a one-character
+        // string global; a runtime value cannot range-check without a deopt
+        // path, and codepoints 0 and 128+ do not survive `%s`-based printing
+        // or single-byte encoding, so they decline. `ord(s)` reads the first
+        // byte of a recorded string global when it is ASCII. A user-defined
+        // chr/ord keeps the generic call path.
+        if resolved_name == "chr" && !self.signatures.contains_key("chr") {
+            if evaluated.len() != 1 || evaluated[0].0.is_some() {
+                panic!("chr() takes exactly one positional argument");
+            }
+            let code = match &evaluated[0].1 {
+                CgValue::Int(text) => text.parse::<i64>().ok(),
+                _ => None,
+            };
+            let Some(code) = code else {
+                panic!("chr() of this value is not supported in codegen");
+            };
+            if !(1..=127).contains(&code) {
+                panic!("chr() of this value is not supported in codegen");
+            }
+            let character = char::from(code as u8);
+            let global = self.string_global(&character.to_string());
+            return CgValue::Str(global);
+        }
+        if resolved_name == "ord" && !self.signatures.contains_key("ord") {
+            if evaluated.len() != 1 || evaluated[0].0.is_some() {
+                panic!("ord() takes exactly one positional argument");
+            }
+            let CgValue::Str(global) = &evaluated[0].1 else {
+                panic!("ord() of this value is not supported in codegen");
+            };
+            let Some(value) = self.str_values.get(global).cloned() else {
+                panic!("ord() of this value is not supported in codegen");
+            };
+            return match value.bytes().next() {
+                Some(byte) if byte < 128 => CgValue::Int(byte.to_string()),
+                _ => panic!("ord() of this value is not supported in codegen"),
+            };
         }
         if resolved_name == "print" {
             // Python's print separates arguments with a space and ends with a
