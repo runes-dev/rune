@@ -572,7 +572,7 @@ impl Checker<'_> {
                         }
                         ok
                     }
-                    Expr::Name(name) => self.lists.contains(name),
+                    Expr::Name(name) => self.lists.contains(name) || self.strings.contains(name),
                     // `for i in range(...)`: 1 to 3 positional arguments with
                     // checkable sub-expressions; the codegen lowers it to a
                     // counter loop. A user-defined `range` keeps the list path
@@ -584,6 +584,11 @@ impl Checker<'_> {
                             && args.iter().all(|argument| argument.name.is_none())
                             && !args.iter().any(|argument| self.expression(&argument.value))
                     }
+                    Expr::String(_) => true,
+                    Expr::FString(parts) => !parts.iter().any(|part| match part {
+                        FStringPart::Text(_) => false,
+                        FStringPart::Value { expression, .. } => self.expression(expression),
+                    }),
                     Expr::Call { name, args } => {
                         let arguments_ok =
                             !args.iter().any(|argument| self.expression(&argument.value));
