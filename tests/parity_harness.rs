@@ -4091,30 +4091,6 @@ fn native_compiles_str_of_int_variable() {
 }
 
 #[test]
-fn str_of_bool_declines() {
-    // The bool form (`str(True)` -> `True`) is not lowered on this unit
-    // (#226); the fallback matches CPython.
-    let source = write_local_workload("str-bool", "print(str(True))\n");
-    let content = std::fs::read_to_string(&source).expect("read source");
-    let cache_dir = repo_root()
-        .join("tmp")
-        .join(format!("rune-str-bool-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&cache_dir);
-    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
-    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
-    assert!(
-        build.is_err(),
-        "str() of a bool should decline, not compile natively"
-    );
-    let _ = std::fs::remove_dir_all(&cache_dir);
-    let rune = run_rune_native(&source);
-    let cpython = run_cpython(&source);
-    assert_eq!(rune.stdout, cpython.stdout, "fallback stdout differs");
-    assert_eq!(rune.status, cpython.status, "fallback status differs");
-    remove_workload(&source);
-}
-
-#[test]
 fn str_without_args_declines() {
     // `str()` with no argument declines through the arity guard (#226); the
     // fallback exits like CPython (TypeError) and only the status is
@@ -5749,6 +5725,57 @@ fn none_ordering_declines() {
     let _ = std::fs::remove_dir_all(&cache_dir);
     let rune = run_rune_native(&source);
     let cpython = run_cpython(&source);
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_str_of_bool() {
+    // `str(True)` renders through bool_text into the format buffer (#234).
+    let source = write_local_workload("str-bool-native", "print(str(True))\nprint(str(False))\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-str-bool-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("str() of bools should compile natively");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    let cpython = run_cpython(&source);
+    assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn str_of_float_declines() {
+    // The float form needs the shortest round-trip repr (#175 family);
+    // `%g` would misprint long reprs, so it declines and the fallback
+    // matches CPython (#234).
+    let source = write_local_workload("str-float-decline", "print(str(1.5))\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-str-float-decline-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "str() of a float should decline, not compile natively"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.stdout, cpython.stdout, "fallback stdout differs");
     assert_eq!(rune.status, cpython.status, "fallback status differs");
     remove_workload(&source);
 }
