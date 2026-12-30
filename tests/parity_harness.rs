@@ -5907,3 +5907,121 @@ fn string_list_subscript_declines() {
     assert_eq!(rune.status, cpython.status, "fallback status differs");
     remove_workload(&source);
 }
+
+fn native_string_arg_case(name: &str, content: &str) {
+    // Builds `content` through cache::build, runs the produced binary and
+    // matches CPython. Used by the string-literal-argument tests (#249).
+    let source = write_local_workload(name, content);
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-strarg-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(content, &cache_dir, true, "3.14.4")
+        .unwrap_or_else(|error| panic!("{name} should compile natively: {error}"));
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    let cpython = run_cpython(&source);
+    assert_eq!(
+        output.stdout, cpython.stdout,
+        "native stdout differs for {name}"
+    );
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs for {name}"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+fn string_arg_case_declines(name: &str, content: &str) {
+    // Asserts `content` declines native compilation and the fallback
+    // matches CPython. Used by the string-literal-argument guards (#249).
+    let source = write_local_workload(name, content);
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-strarg-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "{name} should decline, not compile natively"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(
+        rune.stdout, cpython.stdout,
+        "fallback stdout differs for {name}"
+    );
+    assert_eq!(
+        rune.status, cpython.status,
+        "fallback status differs for {name}"
+    );
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_print_string_literal() {
+    // `print("hello")` now compiles natively: the Checker no longer
+    // declines a string-literal argument to a builtin, and codegen already
+    // lowered it (#249).
+    native_string_arg_case("print-str", "print(\"hello\")\n");
+}
+
+#[test]
+fn native_compiles_print_string_and_int() {
+    // Mixed arguments with a string literal print natively (#249).
+    native_string_arg_case("print-str-int", "print(\"x\", 1)\n");
+}
+
+#[test]
+fn native_compiles_print_fstring() {
+    // An f-string argument to print lowers natively (#249).
+    native_string_arg_case("print-fstring", "y = 1\nprint(f\"v={y}\")\n");
+}
+
+#[test]
+fn native_compiles_print_string_var_still() {
+    // A string variable argument keeps working (regression lock) (#249).
+    native_string_arg_case("print-str-var", "x = \"a\"\nprint(x)\n");
+}
+
+#[test]
+fn user_function_string_arg_declines() {
+    // A string argument to a user function's non-str parameter still
+    // declines; the fix only touched the builtin branch (#249).
+    string_arg_case_declines("user-fn-str", "def f(x):\n    return x\nf(\"a\")\n");
+}
+
+#[test]
+fn sum_string_arg_declines_via_codegen() {
+    // `sum("abc")` is accepted by the Checker (builtin + string) but
+    // codegen declines a non-int-list, so the whole build declines and the
+    // fallback matches CPython's TypeError. This locks the codegen
+    // backstop: no miscompile (#249).
+    string_arg_case_declines("sum-str", "print(sum(\"abc\"))\n");
+}
+
+#[test]
+fn print_keyword_args_decline() {
+    // Codegen's print implements positional arguments only; `sep=`/`end=`
+    // decline so the fallback renders them like CPython instead of printing
+    // the keyword value as a positional one (the miscompile the broad
+    // string-argument fix first exposed) (#249).
+    string_arg_case_declines(
+        "print-kw",
+        "print(1, 2, 3, sep=\"-\")\nprint(\"a\", end=\"\")\nprint(\"b\")\n",
+    );
+}
+
+#[test]
+fn print_named_int_arg_declines() {
+    // `print(x=1)` is a CPython TypeError; it used to build NATIVE and
+    // print 1 (a latent miscompile on develop). Named arguments to
+    // builtins now decline and the fallback exits like CPython (#249).
+    string_arg_case_declines("print-named-int", "print(x=1)\n");
+}

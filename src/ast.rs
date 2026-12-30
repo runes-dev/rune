@@ -960,17 +960,22 @@ impl Checker<'_> {
             if self.expression(&argument.value) {
                 return true;
             }
+            // Codegen builtins implement positional arguments only: a named
+            // argument (print's sep=, end=, or any x=) declines so the
+            // fallback raises the CPython TypeError instead of codegen
+            // printing the keyword value as a positional one (#249).
+            if argument.name.is_some() && function.is_none() {
+                return true;
+            }
             if !matches!(argument.value, Expr::String(_) | Expr::FString(_)) {
                 return false;
             }
+            // A builtin has no parameter annotations to check, and codegen
+            // already lowers the string-capable ones (print) and declines
+            // the rest, so a positional string-literal argument defers to
+            // codegen instead of declining here (#249).
             let Some(function) = function else {
-                // `print` renders positional values natively, string and
-                // f-string arguments included, lowering them to `CgValue::Str`
-                // and `CgValue::StrPtr`. Its `sep` and `end` keyword options
-                // are not compiled, so a string keyword argument still needs
-                // the interpreter, as does a string argument to any other
-                // unknown callee whose expected type codegen cannot know.
-                return !(name == "print" && argument.name.is_none());
+                return false;
             };
             let parameter = match &argument.name {
                 Some(keyword) => function
@@ -1346,9 +1351,11 @@ mod tests {
     }
 
     #[test]
-    fn test_needs_interpreter_gates_a_string_argument_to_an_unknown_function() {
+    fn test_needs_interpreter_defers_a_string_argument_of_an_unknown_call() {
+        // The Checker defers positional string arguments to codegen (#249);
+        // codegen declines the unknown callee and the fallback renders it.
         let items = crate::parser::parse("pint(\"1\")\n").unwrap();
-        assert!(needs_interpreter(&items));
+        assert!(!needs_interpreter(&items));
     }
 
     #[test]
