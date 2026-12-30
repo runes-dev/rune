@@ -27,6 +27,9 @@ enum CgValue {
     Int(String),
     /// An i64 that holds 0 or 1 and prints as `False` or `True`.
     Bool(String),
+    /// The None literal; it never materializes as an LLVM value, so the
+    /// native uses are printing it and testing its falsiness.
+    None,
     Str(String),
     StrPtr(String),
     IntList {
@@ -75,6 +78,9 @@ impl CgValue {
     fn llvm_type(&self) -> &'static str {
         match self {
             CgValue::Int(_) | CgValue::Bool(_) => "i64",
+            // None never materializes as an LLVM value; the placeholder is
+            // guarded by the as_int panics on every arithmetic path.
+            CgValue::None => "i64",
             CgValue::Float(_) => "double",
             CgValue::Str(_)
             | CgValue::StrPtr(_)
@@ -89,6 +95,7 @@ impl CgValue {
     /// Renders the value as an LLVM operand of `llvm_type()`.
     fn operand(&self) -> String {
         match self {
+            CgValue::None => unreachable!("None has no LLVM operand"),
             CgValue::Str(global) => format!("@{global}"),
             CgValue::Int(value)
             | CgValue::Bool(value)
@@ -108,6 +115,7 @@ impl CgValue {
             CgValue::Bool(_) => CgValue::Bool(value),
             CgValue::Float(_) => CgValue::Float(value),
             CgValue::Str(_) | CgValue::StrPtr(_) => CgValue::StrPtr(value),
+            CgValue::None => CgValue::None,
             CgValue::IntList {
                 len,
                 element,
@@ -1671,6 +1679,7 @@ impl Generator {
                     None => match name.as_str() {
                         "True" => CgValue::Bool("1".to_string()),
                         "False" => CgValue::Bool("0".to_string()),
+                        "None" => CgValue::None,
                         _ => panic!("unknown name in codegen: {name}"),
                     },
                 }
@@ -1955,6 +1964,8 @@ impl Generator {
                     spec,
                 } if conversion.is_none() && spec.is_none() => {
                     match self.expression(lines, expression, env) {
+                        // None interpolates as the literal text "None".
+                        CgValue::None => format.push_str("None"),
                         CgValue::Str(global) => {
                             format.push_str("%s");
                             let pointer = self.temp("str");
@@ -2336,6 +2347,12 @@ impl Generator {
                 lines.push(format!("%{test} = icmp ne i64 {value}, 0"));
                 test
             }
+            // None is falsy, like 0 and False.
+            CgValue::None => {
+                let test = self.temp("test");
+                lines.push(format!("%{test} = icmp ne i64 0, 0"));
+                test
+            }
             CgValue::Str(global) => {
                 let len = self.string_len(&global);
                 let pointer = self.temp("str");
@@ -2397,6 +2414,8 @@ impl Generator {
         arguments: &mut Vec<String>,
     ) {
         match value {
+            // None renders as the literal text "None".
+            CgValue::None => format.push_str("None"),
             CgValue::Int(value) => {
                 format.push_str("%lld");
                 arguments.push(format!("i64 {value}"));
@@ -4306,6 +4325,15 @@ impl Generator {
                     // rather than emit a wrong value. Native float repr is
                     // stage 2 of #150, tracked by #175.
                     CgValue::Float(_) => panic!("float printing is not compiled natively"),
+                    CgValue::None => {
+                        // The print path appends the trailing newline, so the
+                        // global carries the text alone.
+                        let message = self.string_global("None");
+                        let temp = self.temp("call");
+                        lines.push(format!(
+                            "%{temp} = call i32 (ptr, ...) @printf(ptr @{message})"
+                        ));
+                    }
                     CgValue::IntList { .. }
                     | CgValue::ListPtr(_)
                     | CgValue::Dict { .. }
@@ -4450,6 +4478,7 @@ impl Generator {
 
     fn as_ptr(&mut self, lines: &mut Vec<String>, value: CgValue) -> String {
         match value {
+            CgValue::None => unreachable!("None has no pointer form"),
             CgValue::Str(global) => {
                 let len = self.string_len(&global);
                 let pointer = self.temp("str");
@@ -4486,6 +4515,9 @@ impl Generator {
     fn as_i64(&mut self, lines: &mut Vec<String>, value: CgValue) -> String {
         match value {
             CgValue::Int(value) | CgValue::Bool(value) => value,
+            // None has no i64 form; the panic declines the program (the
+            // fallback raises the TypeError like CPython).
+            CgValue::None => unreachable!("None has no i64 form"),
             CgValue::Str(global) => {
                 let len = self.string_len(&global);
                 let pointer = self.temp("str");
