@@ -4776,32 +4776,6 @@ fn native_compiles_tuple_unpacking_negative() {
 }
 
 #[test]
-fn native_compiles_tuple_unpacking_variable() {
-    // A variable-held int list unpacks through the all-bool flag (#210).
-    let source = write_local_workload("tup-var", "x = [3, 4]\na, b = x\nprint(a + b)\n");
-    let content = std::fs::read_to_string(&source).expect("read source");
-    let cache_dir = repo_root()
-        .join("tmp")
-        .join(format!("rune-tup-var-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&cache_dir);
-    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
-    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
-        .expect("variable tuple unpacking should compile natively");
-    let output = std::process::Command::new(&build.binary)
-        .output()
-        .expect("run native binary");
-    let cpython = run_cpython(&source);
-    assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
-    assert_eq!(
-        output.status.code().unwrap_or(-1),
-        cpython.status,
-        "native exit status differs"
-    );
-    let _ = std::fs::remove_dir_all(&cache_dir);
-    remove_workload(&source);
-}
-
-#[test]
 fn tuple_unpacking_length_mismatch_declines() {
     // `a, b = [1]` is a CPython ValueError; the mismatch declines and the
     // fallback exits like CPython (#210).
@@ -4869,5 +4843,111 @@ fn tuple_unpacking_mixed_declines() {
     let cpython = run_cpython(&source);
     assert_eq!(rune.stdout, cpython.stdout, "fallback stdout differs");
     assert_eq!(rune.status, cpython.status, "fallback status differs");
+    remove_workload(&source);
+}
+
+#[test]
+fn tuple_unpacking_int_variable_declines() {
+    // A variable-held int list carries no element-kind signal: bools=false
+    // cannot tell ints from mixed bools or nested pointers, so the
+    // unpacking declines and the fallback matches CPython. The element-kind
+    // tag stack restores the native path (#211).
+    let source = write_local_workload("tup-var", "x = [3, 4]\na, b = x\nprint(a + b)\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-tup-var-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "variable int unpacking should decline, not compile natively"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.stdout, cpython.stdout, "fallback stdout differs");
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    remove_workload(&source);
+}
+
+#[test]
+fn tuple_unpacking_mixed_variable_declines() {
+    // `x = [True, 2]` with `a, b = x` used to print the number for the True
+    // element (miscompile); the variable source declines and the fallback
+    // prints True (#211).
+    let source = write_local_workload("tup-var-mix", "x = [True, 2]\na, b = x\nprint(a)\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-tup-var-mix-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "mixed variable unpacking should decline, not compile natively"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.stdout, cpython.stdout, "fallback stdout differs");
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    remove_workload(&source);
+}
+
+#[test]
+fn tuple_unpacking_nested_variable_declines() {
+    // `x = [[1, 2], [3, 4]]` with `a, b = x` used to print the pointer bits
+    // of the inner list (miscompile); the variable source declines and the
+    // fallback renders the inner list (#211).
+    let source = write_local_workload("tup-var-nest", "x = [[1, 2], [3, 4]]\na, b = x\nprint(a)\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-tup-var-nest-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "nested variable unpacking should decline, not compile natively"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.stdout, cpython.stdout, "fallback stdout differs");
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_tuple_unpacking_bools_variable() {
+    // A variable-held all-bool list keeps the native unpacking: the bools
+    // flag proves every element is a Bool (#211).
+    let source = write_local_workload(
+        "tup-var-bools",
+        "x = [True, False]\na, b = x\nprint(a)\nprint(b)\n",
+    );
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-tup-var-bools-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("all-bool variable unpacking should compile natively");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    let cpython = run_cpython(&source);
+    assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
     remove_workload(&source);
 }
