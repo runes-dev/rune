@@ -3825,19 +3825,27 @@ impl Generator {
             panic!("tuple unpacking length mismatch");
         }
         if !*bools {
-            if let Expr::List(elements) | Expr::Tuple(elements) = source {
-                for element in elements {
-                    let provable = match element {
-                        Expr::Int(_) | Expr::Neg(_) => true,
-                        Expr::Name(name) => {
-                            matches!(env.get(name), Some(CgValue::Int(_)))
+            match source {
+                Expr::List(elements) | Expr::Tuple(elements) => {
+                    for element in elements {
+                        let provable = match element {
+                            Expr::Int(_) | Expr::Neg(_) => true,
+                            Expr::Name(name) => {
+                                matches!(env.get(name), Some(CgValue::Int(_)))
+                            }
+                            _ => false,
+                        };
+                        if !provable {
+                            panic!("tuple unpacking needs int elements");
                         }
-                        _ => false,
-                    };
-                    if !provable {
-                        panic!("tuple unpacking needs int elements");
                     }
                 }
+                // A variable-held list carries no element-kind signal:
+                // bools=false cannot tell ints from mixed bools or nested
+                // pointers, so the unpacking declines unless every element
+                // is a bool, which the flag proves (#211). The element-kind
+                // tag stack restores the native int path.
+                _ => panic!("variable list unpacking needs bool elements"),
             }
         }
         for (index, item) in items.iter().enumerate() {
