@@ -431,6 +431,7 @@ impl Generator {
             "declare i64 @strlen(ptr)".to_string(),
             "declare i32 @strcmp(ptr, ptr)".to_string(),
             "declare ptr @strstr(ptr, ptr)".to_string(),
+            "declare ptr @strcpy(ptr, ptr)".to_string(),
             "declare ptr @realloc(ptr, i64)".to_string(),
             "declare void @exit(i32)".to_string(),
             "@rune_file_mode_r = private constant [2 x i8] c\"r\\00\"".to_string(),
@@ -2636,6 +2637,44 @@ impl Generator {
         name
     }
 
+    /// Concatenates two native strings into a fresh run-time buffer, the
+    /// same malloc-without-free convention as the string methods and the
+    /// f-string buffers. The sizes go through the shared checked-add path,
+    /// so an absurd allocation raises OverflowError like every other
+    /// overflow.
+    fn string_concat(
+        &mut self,
+        lines: &mut Vec<String>,
+        left: &CgValue,
+        right: &CgValue,
+    ) -> CgValue {
+        let left_ptr = self.as_ptr(lines, left.clone());
+        let right_ptr = self.as_ptr(lines, right.clone());
+        let left_len = self.temp("concat_left_len");
+        lines.push(format!("%{left_len} = call i64 @strlen(ptr {left_ptr})"));
+        let right_len = self.temp("concat_right_len");
+        lines.push(format!("%{right_len} = call i64 @strlen(ptr {right_ptr})"));
+        let left_len_reg = format!("%{left_len}");
+        let right_len_reg = format!("%{right_len}");
+        let total = self.temp("concat_total");
+        self.checked_int(lines, "add", &left_len_reg, &right_len_reg, &total);
+        let total_reg = format!("%{total}");
+        let one = "1".to_string();
+        let size = self.temp("concat_size");
+        self.checked_int(lines, "add", &total_reg, &one, &size);
+        let buffer = self.temp("concat_buf");
+        lines.push(format!("%{buffer} = call ptr @malloc(i64 %{size})"));
+        let copy = self.temp("concat_copy");
+        lines.push(format!(
+            "%{copy} = call ptr @strcpy(ptr %{buffer}, ptr {left_ptr})"
+        ));
+        let append = self.temp("concat_append");
+        lines.push(format!(
+            "%{append} = call ptr @strcat(ptr %{buffer}, ptr {right_ptr})"
+        ));
+        CgValue::StrPtr(format!("%{buffer}"))
+    }
+
     fn list(&mut self, lines: &mut Vec<String>, items: &[Expr], env: &mut Env) -> CgValue {
         let len = items.len();
         let width = len + 1;
@@ -3410,6 +3449,16 @@ impl Generator {
         match op {
             BinaryOp::In | BinaryOp::NotIn => unreachable!("handled above"),
             BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => {
+                // String concatenation: two globals fold at compile time;
+                // any other string pair copies at run time into a fresh
+                // buffer. Mixed types decline, because CPython raises
+                // TypeError.
+                if op == BinaryOp::Add
+                    && matches!(left_val, CgValue::Str(_) | CgValue::StrPtr(_))
+                    && matches!(right_val, CgValue::Str(_) | CgValue::StrPtr(_))
+                {
+                    return self.string_concat(lines, &left_val, &right_val);
+                }
                 if is_float {
                     let left_f = match left_val {
                         CgValue::Float(v) => self.float_operand(&v),
