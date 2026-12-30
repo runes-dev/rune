@@ -650,6 +650,12 @@ impl Checker<'_> {
                                 Expr::Subscript { value: object, .. } => {
                                     !matches!(&**object, Expr::Name(name) if self.is_list(name))
                                 }
+                                // A tuple target of names reaches the
+                                // codegen, which proves the element types
+                                // and the list length or declines.
+                                Expr::Tuple(items) => {
+                                    items.iter().any(|item| !matches!(item, Expr::Name(_)))
+                                }
                                 _ => true,
                             }
                     })
