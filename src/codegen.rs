@@ -3536,6 +3536,26 @@ impl Generator {
         } else {
             name
         };
+        // `abs(x)` on an int: negate when negative through the shared
+        // overflow check, so the most negative i64 raises OverflowError like
+        // every other overflow path. A user-defined `abs` keeps the generic
+        // call path (the signatures guard), and any non-int argument declines
+        // through `as_int`.
+        if resolved_name == "abs" && !self.signatures.contains_key("abs") {
+            if evaluated.len() != 1 || evaluated[0].0.is_some() {
+                panic!("abs() takes exactly one positional argument");
+            }
+            let int_value = evaluated[0].1.as_int();
+            let is_neg = self.temp("abs_neg");
+            lines.push(format!("%{is_neg} = icmp slt i64 {int_value}, 0"));
+            let neg = self.temp("abs_neg_val");
+            self.checked_int(lines, "sub", "0", &int_value, &neg);
+            let result = self.temp("abs_val");
+            lines.push(format!(
+                "%{result} = select i1 %{is_neg}, i64 %{neg}, i64 {int_value}"
+            ));
+            return CgValue::Int(format!("%{result}"));
+        }
         if resolved_name == "print" {
             // Python's print separates arguments with a space and ends with a
             // newline. Print each value without a trailing newline, prefixing

@@ -1360,6 +1360,152 @@ fn native_compiles_lower_on_string_literal() {
 }
 
 #[test]
+fn native_compiles_abs_of_int_literals() {
+    // `abs()` on integer literals compiles natively once the codegen lowers
+    // it (#186); before that the call emitted an undefined `@abs` reference
+    // and the program silently fell back.
+    let source = write_local_workload(
+        "abs-int-literals",
+        "print(abs(-42))\nprint(abs(7))\nprint(abs(0))\n",
+    );
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-abs-lit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("abs() of int literals should compile natively");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    let cpython = run_cpython(&source);
+    assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_abs_of_int_variable() {
+    // `abs()` on an int held in a variable lowers the same way (#186).
+    let source = write_local_workload(
+        "abs-int-variable",
+        "x = -5\nprint(abs(x))\ny = 3\nprint(abs(y))\n",
+    );
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-abs-var-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("abs() of an int variable should compile natively");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    let cpython = run_cpython(&source);
+    assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn abs_of_string_declines() {
+    // `abs("a")` must decline (the Checker rejects string arguments to
+    // unknown functions); the fallback exits like CPython (TypeError) and
+    // only the exit status is compared, since rune reports errors on stdout.
+    let source = write_local_workload("abs-string-guard", "print(abs(\"a\"))\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-abs-str-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "abs() of a string should decline, not compile natively"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    remove_workload(&source);
+}
+
+#[test]
+fn user_defined_abs_is_not_hijacked() {
+    // A user-defined `abs` must keep the generic call path and return the
+    // user's value, not the built-in lowering (#186). The program compiles
+    // natively or declines; either way the output must match CPython.
+    let source = write_local_workload(
+        "abs-user-defined",
+        "def abs(x):\n    return x\n\n\nprint(abs(-5))\n",
+    );
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-abs-user-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let cpython = run_cpython(&source);
+    match rune::cache::build(&content, &cache_dir, true, "3.14.4") {
+        Ok(build) => {
+            let output = std::process::Command::new(&build.binary)
+                .output()
+                .expect("run native binary");
+            assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
+            assert_eq!(
+                output.status.code().unwrap_or(-1),
+                cpython.status,
+                "native exit status differs"
+            );
+        }
+        Err(_) => {
+            let rune = run_rune_native(&source);
+            assert_eq!(rune.stdout, cpython.stdout, "fallback stdout differs");
+            assert_eq!(rune.status, cpython.status, "fallback status differs");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn abs_of_float_declines() {
+    // `abs(1.5)` reaches the codegen, where the int-only lowering declines
+    // (#186); the fallback then matches CPython exactly.
+    let source = write_local_workload("abs-float-guard", "print(abs(1.5))\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-abs-float-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "abs() of a float should decline, not compile natively"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.stdout, cpython.stdout, "fallback stdout differs");
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_import_module() {
     let source = write_local_workload("import-module", "import math\n");
     assert_native_compiles(&source);
