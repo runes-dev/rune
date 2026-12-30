@@ -3178,7 +3178,7 @@ impl Generator {
             BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => {
                 if is_float {
                     let left_f = match left_val {
-                        CgValue::Float(v) => v,
+                        CgValue::Float(v) => self.float_operand(&v),
                         CgValue::Int(v) | CgValue::Bool(v) => {
                             let tmp = self.temp("float_conv");
                             lines.push(format!("%{} = sitofp i64 {} to double", tmp, v));
@@ -3187,7 +3187,7 @@ impl Generator {
                         _ => panic!("float operation with non-numeric operand"),
                     };
                     let right_f = match right_val {
-                        CgValue::Float(v) => v,
+                        CgValue::Float(v) => self.float_operand(&v),
                         CgValue::Int(v) | CgValue::Bool(v) => {
                             let tmp = self.temp("float_conv");
                             lines.push(format!("%{} = sitofp i64 {} to double", tmp, v));
@@ -3224,7 +3224,7 @@ impl Generator {
                 // entiers sont convertis en double avant la division
                 // (semantics Python 3: 7 / 2 == 3.5).
                 let left_f = match left_val {
-                    CgValue::Float(v) => v,
+                    CgValue::Float(v) => self.float_operand(&v),
                     CgValue::Int(v) | CgValue::Bool(v) => {
                         let tmp = self.temp("float_conv");
                         lines.push(format!("%{} = sitofp i64 {} to double", tmp, v));
@@ -3233,7 +3233,7 @@ impl Generator {
                     _ => panic!("float operation with non-numeric operand"),
                 };
                 let right_f = match right_val {
-                    CgValue::Float(v) => v,
+                    CgValue::Float(v) => self.float_operand(&v),
                     CgValue::Int(v) | CgValue::Bool(v) => {
                         let tmp = self.temp("float_conv");
                         lines.push(format!("%{} = sitofp i64 {} to double", tmp, v));
@@ -3258,20 +3258,20 @@ impl Generator {
             | BinaryOp::Ne => {
                 if is_float {
                     let left_f = match left_val {
-                        CgValue::Float(v) => v,
+                        CgValue::Float(v) => self.float_operand(&v),
                         CgValue::Int(v) | CgValue::Bool(v) => {
                             let tmp = self.temp("float_conv");
                             lines.push(format!("%{} = sitofp i64 {} to double", tmp, v));
-                            tmp
+                            format!("%{tmp}")
                         }
                         _ => panic!("float comparison with non-numeric operand"),
                     };
                     let right_f = match right_val {
-                        CgValue::Float(v) => v,
+                        CgValue::Float(v) => self.float_operand(&v),
                         CgValue::Int(v) | CgValue::Bool(v) => {
                             let tmp = self.temp("float_conv");
                             lines.push(format!("%{} = sitofp i64 {} to double", tmp, v));
-                            tmp
+                            format!("%{tmp}")
                         }
                         _ => panic!("float comparison with non-numeric operand"),
                     };

@@ -259,6 +259,62 @@ fn remove_workload(source: &Path) {
 }
 
 #[test]
+fn native_compiles_float_comparison() {
+    // Float arithmetic feeding a comparison compiles natively once float
+    // operands are formatted as registers (#177). The result is a bool, so no
+    // float-to-string conversion is involved.
+    let source = write_local_workload("float-comparison", "x = 3.5\ny = 2.0\nprint(x + y > y)\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-float-comparison-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("a float comparison should compile natively");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    let cpython = run_cpython(&source);
+    assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn value_context_void_call_declines() {
+    // A void call whose result is used (`x = f()`) has no native `None`, so it
+    // must decline even with the float operand fix (#177). The fallback then
+    // matches CPython.
+    let source = write_local_workload(
+        "void-value-guard",
+        "def f():\n    pass\n\n\nx = f()\nprint(x)\n",
+    );
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-void-guard-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "a value-context void call should decline, not compile natively"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.stdout, cpython.stdout, "fallback stdout differs");
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    remove_workload(&source);
+}
+
+#[test]
 fn parity_two_parameter_function() {
     let source = write_local_workload(
         "two-params",
