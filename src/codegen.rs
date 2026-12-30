@@ -3566,38 +3566,51 @@ impl Generator {
             BinaryOp::Pow => {
                 let left_i = left_val.as_int();
                 let right_i = right_val.as_int();
-                // Puissance entière à exposant non négatif par boucle.
-                let result_reg = self.temp("pow_result");
-                lines.push(format!("%{result_reg} = alloca i64"));
-                lines.push(format!("store i64 1, ptr %{result_reg}"));
-                let i_reg = self.temp("pow_i");
-                lines.push(format!("%{i_reg} = alloca i64"));
-                lines.push(format!("store i64 0, ptr %{i_reg}"));
-                let check = self.block("pow_check");
-                let body = self.block("pow_body");
-                let done = self.block("pow_done");
-                lines.push(format!("br label %{check}"));
-                lines.push(format!("{check}:"));
-                let i_val = self.temp("pow_i_val");
-                lines.push(format!("%{i_val} = load i64, ptr %{i_reg}"));
-                let cond = self.temp("pow_cond");
-                lines.push(format!("%{cond} = icmp slt i64 %{i_val}, {right_i}"));
-                lines.push(format!("br i1 %{cond}, label %{body}, label %{done}"));
-                lines.push(format!("{body}:"));
-                let cur = self.temp("pow_cur");
-                lines.push(format!("%{cur} = load i64, ptr %{result_reg}"));
-                let multiplied = self.temp("pow_mul");
-                lines.push(format!("%{multiplied} = mul i64 %{cur}, {left_i}"));
-                lines.push(format!("store i64 %{multiplied}, ptr %{result_reg}"));
-                let next_i = self.temp("pow_next_i");
-                lines.push(format!("%{next_i} = add i64 %{i_val}, 1"));
-                lines.push(format!("store i64 %{next_i}, ptr %{i_reg}"));
-                lines.push(format!("br label %{check}"));
-                lines.push(format!("{done}:"));
-                lines.push(format!("%{temp} = load i64, ptr %{result_reg}"));
-                return CgValue::Int(format!("%{temp}"));
+                return self.int_pow(lines, &left_i, &right_i, &temp);
             }
         }
+    }
+
+    /// Integer exponentiation by a run-time loop, shared by `**` and
+    /// `pow()`. The multiplication goes through the shared checked overflow
+    /// path, so a power exceeding i64 raises OverflowError like every other
+    /// overflow instead of wrapping silently to a wrong result.
+    fn int_pow(
+        &mut self,
+        lines: &mut Vec<String>,
+        base: &str,
+        exponent: &str,
+        temp: &str,
+    ) -> CgValue {
+        let result_reg = self.temp("pow_result");
+        lines.push(format!("%{result_reg} = alloca i64"));
+        lines.push(format!("store i64 1, ptr %{result_reg}"));
+        let i_reg = self.temp("pow_i");
+        lines.push(format!("%{i_reg} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{i_reg}"));
+        let check = self.block("pow_check");
+        let body = self.block("pow_body");
+        let done = self.block("pow_done");
+        lines.push(format!("br label %{check}"));
+        lines.push(format!("{check}:"));
+        let i_val = self.temp("pow_i_val");
+        lines.push(format!("%{i_val} = load i64, ptr %{i_reg}"));
+        let cond = self.temp("pow_cond");
+        lines.push(format!("%{cond} = icmp slt i64 %{i_val}, {exponent}"));
+        lines.push(format!("br i1 %{cond}, label %{body}, label %{done}"));
+        lines.push(format!("{body}:"));
+        let cur = self.temp("pow_cur");
+        lines.push(format!("%{cur} = load i64, ptr %{result_reg}"));
+        let multiplied = self.temp("pow_mul");
+        self.checked_int(lines, "mul", &format!("%{cur}"), base, &multiplied);
+        lines.push(format!("store i64 %{multiplied}, ptr %{result_reg}"));
+        let next_i = self.temp("pow_next_i");
+        lines.push(format!("%{next_i} = add i64 %{i_val}, 1"));
+        lines.push(format!("store i64 %{next_i}, ptr %{i_reg}"));
+        lines.push(format!("br label %{check}"));
+        lines.push(format!("{done}:"));
+        lines.push(format!("%{temp} = load i64, ptr %{result_reg}"));
+        CgValue::Int(format!("%{temp}"))
     }
 
     fn call(
