@@ -2845,8 +2845,18 @@ impl Generator {
         let mut element = None;
         let mut bools = true;
         let mut consts: Option<Vec<String>> = printable.map(|_| Vec::new());
+        let mut nested = 0usize;
         for (index, item) in items.iter().enumerate() {
             let value = self.expression(lines, item, env);
+            // Nested lists store their inner pointer in the slot; only a
+            // uniform nested list can be read back safely, so mixed lists
+            // decline (#238, plan 0bis).
+            if matches!(value, CgValue::IntList { .. }) {
+                if element.is_some() {
+                    panic!("mixed list elements are not compiled");
+                }
+                nested += 1;
+            }
             if let CgValue::Instance { class, .. } = &value {
                 element = Some(class.clone());
             }
@@ -2879,6 +2889,12 @@ impl Generator {
                 };
                 self.list_consts.insert(ptr.clone(), text);
             }
+        }
+        if nested > 0 {
+            if nested != items.len() {
+                panic!("mixed list elements are not compiled");
+            }
+            element = Some("list".to_string());
         }
         CgValue::IntList {
             ptr,
@@ -3423,6 +3439,21 @@ impl Generator {
                 return self.set_contains(lines, container, index, env);
             }
         }
+        // A uniform nested list stores inner pointers; rebuild the
+        // runtime-length list view instead of exposing the raw bits (#238).
+        if let CgValue::IntList {
+            element: Some(tag), ..
+        } = &container_value
+        {
+            if tag == "list" {
+                let (slot, _) = self.list_slot(lines, container, index, env);
+                let loaded = self.temp("nested_load");
+                lines.push(format!("%{loaded} = load i64, ptr {slot}"));
+                let inner = self.temp("nested_inner");
+                lines.push(format!("%{inner} = inttoptr i64 %{loaded} to ptr"));
+                return CgValue::ListPtr(format!("%{inner}"));
+            }
+        }
         let (slot, bools) = self.list_slot(lines, container, index, env);
         let loaded = self.temp("loaded");
         lines.push(format!("%{loaded} = load i64, ptr {slot}"));
@@ -3791,6 +3822,17 @@ impl Generator {
         env: &mut Env,
     ) {
         let target = Expr::Name(object.to_string());
+        // Assigning into a nested-list slot would overwrite the inner
+        // pointer; decline and let the fallback replace the element (#238).
+        let container_value = self.expression(lines, &target, env);
+        if let CgValue::IntList {
+            element: Some(tag), ..
+        } = &container_value
+        {
+            if tag == "list" {
+                panic!("cannot assign into a nested list slot");
+            }
+        }
         let (slot, _) = self.list_slot(lines, &target, index, env);
         let value = value.as_int();
         lines.push(format!("store i64 {value}, ptr {slot}"));
