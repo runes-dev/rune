@@ -2870,6 +2870,7 @@ impl Generator {
         let mut element = None;
         let mut bools = true;
         let mut consts: Option<Vec<String>> = printable.map(|_| Vec::new());
+        let mut has_bool = false;
         let mut nested = 0usize;
         for (index, item) in items.iter().enumerate() {
             let value = self.expression(lines, item, env);
@@ -2884,6 +2885,9 @@ impl Generator {
             }
             if let CgValue::Instance { class, .. } = &value {
                 element = Some(class.clone());
+            }
+            if matches!(value, CgValue::Bool(_)) {
+                has_bool = true;
             }
             if !matches!(value, CgValue::Bool(_)) {
                 bools = false;
@@ -2920,6 +2924,15 @@ impl Generator {
                 panic!("mixed list elements are not compiled");
             }
             element = Some("list".to_string());
+        }
+        if has_bool && !bools {
+            // A mixed bool/int list loses per-element bool-ness: a
+            // subscript would print the number for a True element, so the
+            // list tags itself mixed and readers decline.
+            if element.is_some() {
+                panic!("mixed list elements are not compiled");
+            }
+            element = Some("mixed".to_string());
         }
         CgValue::IntList {
             ptr,
@@ -3470,6 +3483,11 @@ impl Generator {
             element: Some(tag), ..
         } = &container_value
         {
+            if tag == "mixed" {
+                // Per-element bool-ness is lost; the fallback prints
+                // True/False correctly.
+                panic!("subscripting a mixed list declines");
+            }
             if tag == "list" {
                 let (slot, _) = self.list_slot(lines, container, index, env);
                 let loaded = self.temp("nested_load");
