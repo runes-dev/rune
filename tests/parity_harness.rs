@@ -3200,30 +3200,6 @@ fn native_compiles_string_equality_fstring() {
 }
 
 #[test]
-fn string_ordering_declines() {
-    // Ordering comparisons on strings decline on this unit (#199); the
-    // fallback matches CPython.
-    let source = write_local_workload("strorder", "s = \"a\"\nprint(s < \"b\")\n");
-    let content = std::fs::read_to_string(&source).expect("read source");
-    let cache_dir = repo_root()
-        .join("tmp")
-        .join(format!("rune-strorder-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&cache_dir);
-    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
-    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
-    assert!(
-        build.is_err(),
-        "string ordering should decline, not compile natively"
-    );
-    let _ = std::fs::remove_dir_all(&cache_dir);
-    let rune = run_rune_native(&source);
-    let cpython = run_cpython(&source);
-    assert_eq!(rune.stdout, cpython.stdout, "fallback stdout differs");
-    assert_eq!(rune.status, cpython.status, "fallback status differs");
-    remove_workload(&source);
-}
-
-#[test]
 fn string_eq_mixed_declines() {
     // `s == 1` is False in CPython; the mixed comparison declines and the
     // fallback renders it (#199).
@@ -3243,6 +3219,140 @@ fn string_eq_mixed_declines() {
     let rune = run_rune_native(&source);
     let cpython = run_cpython(&source);
     assert_eq!(rune.stdout, cpython.stdout, "fallback stdout differs");
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_string_ordering() {
+    // Ordering comparisons on strings lower through strcmp once the
+    // comparison arm covers all six operators (#206); UTF-8 byte order
+    // matches code point order, so the ordering is exact.
+    let source = write_local_workload(
+        "strord",
+        "s = \"a\"\nprint(s < \"b\")\nprint(s > \"a\")\nprint(s <= \"a\")\nprint(s >= \"b\")\n",
+    );
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-strord-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("string ordering should compile natively");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    let cpython = run_cpython(&source);
+    assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_string_ordering_variables() {
+    // Two string variables order through their globals (#206).
+    let source = write_local_workload(
+        "strordvar",
+        "a = \"apple\"\nb = \"banana\"\nprint(a < b)\nprint(b > a)\n",
+    );
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-strordvar-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("string variable ordering should compile natively");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    let cpython = run_cpython(&source);
+    assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_string_ordering_fstring() {
+    // A string pointer (f-string buffer) orders against a literal global
+    // through strcmp (#206).
+    let source = write_local_workload("strordfs", "s = f\"{1}\"\nprint(s < \"2\")\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-strordfs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("f-string ordering should compile natively");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    let cpython = run_cpython(&source);
+    assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn string_membership_declines() {
+    // Membership (`in`) keeps declining on this unit (#206); the fallback
+    // matches CPython.
+    let source = write_local_workload("strin", "s = \"ab\"\nprint(\"a\" in s)\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-strin-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "string membership should decline, not compile natively"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.stdout, cpython.stdout, "fallback stdout differs");
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    remove_workload(&source);
+}
+
+#[test]
+fn string_ordering_mixed_declines() {
+    // `"a" < 1` is a CPython TypeError; the mixed ordering declines and the
+    // fallback exits like CPython (#206).
+    let source = write_local_workload("strordmixed", "s = \"a\"\nprint(s < 1)\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-strordmixed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "mixed string ordering should decline, not compile natively"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
     assert_eq!(rune.status, cpython.status, "fallback status differs");
     remove_workload(&source);
 }

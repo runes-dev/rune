@@ -3498,34 +3498,34 @@ impl Generator {
                     ));
                     return self.bool_value(lines, &result);
                 }
-                // String equality compares the NUL-terminated contents with
-                // strcmp (UTF-8 byte order matches code point order);
-                // ordering comparisons on strings decline for now. Mixed
-                // types decline too, because CPython's `s == 1` is False,
-                // which the fallback renders.
-                if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
-                    let is_string =
-                        |value: &CgValue| matches!(value, CgValue::Str(_) | CgValue::StrPtr(_));
-                    if is_string(&left_val) && is_string(&right_val) {
-                        let left_ptr = self.as_ptr(lines, left_val.clone());
-                        let right_ptr = self.as_ptr(lines, right_val.clone());
-                        let cmp = self.temp("strcmp");
-                        lines.push(format!(
-                            "%{cmp} = call i32 @strcmp(ptr {left_ptr}, ptr {right_ptr})"
-                        ));
-                        let zero = self.temp("str_zero");
-                        let opcode = if matches!(op, BinaryOp::Eq) {
-                            "eq"
-                        } else {
-                            "ne"
-                        };
-                        lines.push(format!("%{zero} = icmp {opcode} i32 %{cmp}, 0"));
-                        return self.bool_value(lines, &zero);
-                    }
+                // String comparison compares the NUL-terminated contents
+                // with strcmp: equality and ordering alike, because UTF-8
+                // byte order matches code point order. Mixed types decline,
+                // because CPython's `s == 1` is False and `s < 1` is a
+                // TypeError, which the fallback renders.
+                let is_string =
+                    |value: &CgValue| matches!(value, CgValue::Str(_) | CgValue::StrPtr(_));
+                if is_string(&left_val) && is_string(&right_val) {
+                    let left_ptr = self.as_ptr(lines, left_val.clone());
+                    let right_ptr = self.as_ptr(lines, right_val.clone());
+                    let cmp = self.temp("strcmp");
+                    lines.push(format!(
+                        "%{cmp} = call i32 @strcmp(ptr {left_ptr}, ptr {right_ptr})"
+                    ));
+                    let zero = self.temp("str_zero");
+                    let opcode = match op {
+                        BinaryOp::Lt => "slt",
+                        BinaryOp::Gt => "sgt",
+                        BinaryOp::Le => "sle",
+                        BinaryOp::Ge => "sge",
+                        BinaryOp::Eq => "eq",
+                        BinaryOp::Ne => "ne",
+                        _ => unreachable!(),
+                    };
+                    lines.push(format!("%{zero} = icmp {opcode} i32 %{cmp}, 0"));
+                    return self.bool_value(lines, &zero);
                 }
-                if matches!(left_val, CgValue::Str(_) | CgValue::StrPtr(_))
-                    || matches!(right_val, CgValue::Str(_) | CgValue::StrPtr(_))
-                {
+                if is_string(&left_val) || is_string(&right_val) {
                     panic!("string comparison is not supported in codegen");
                 }
                 let left_i = left_val.as_int();
