@@ -4028,6 +4028,21 @@ impl Generator {
             let test = self.truth_test(lines, evaluated[0].1.clone());
             return self.bool_value(lines, &test);
         }
+
+        // `str(x)` on an int renders through the f-string formatting
+        // machinery: the value goes into a fresh snprintf buffer and comes
+        // back as a string pointer. Bools, floats and every other value
+        // decline on this unit. A user-defined str keeps the generic call
+        // path.
+        if resolved_name == "str" && !self.signatures.contains_key("str") {
+            if evaluated.len() != 1 || evaluated[0].0.is_some() {
+                panic!("str() takes exactly one positional argument");
+            }
+            let CgValue::Int(value) = &evaluated[0].1 else {
+                panic!("str() of this value is not supported in codegen");
+            };
+            return self.format_buffer(lines, "%lld", vec![format!("i64 {value}")]);
+        }
         if resolved_name == "print" {
             // Python's print separates arguments with a space and ends with a
             // newline. Print each value without a trailing newline, prefixing
