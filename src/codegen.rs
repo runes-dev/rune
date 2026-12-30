@@ -851,7 +851,8 @@ impl Generator {
                     self.store_int(name, lines, &result.as_int(), false);
                 }
                 Stmt::AssignTargets { targets, value } => {
-                    let value = self.expression(lines, value, env);
+                    let source = value;
+                    let value = self.expression(lines, source, env);
                     for target in targets {
                         match target {
                             Expr::Name(name) => {
@@ -872,6 +873,9 @@ impl Generator {
                                     panic!("subscript target needs a name in codegen");
                                 };
                                 self.set_slot(lines, object, index, value.clone(), env);
+                            }
+                            Expr::Tuple(items) => {
+                                self.unpack_tuple(lines, &value, source, items, env);
                             }
                             _ => panic!("this assignment target is not compiled"),
                         }
@@ -3795,6 +3799,67 @@ impl Generator {
         }
     }
 
+    /// Binds `a, b = <int list>` from the list's slots (header at slot 0,
+    /// elements from slot 1). Every source element must be provably an int
+    /// (an `Int`/`Neg` literal or a name bound to an `Int` env value),
+    /// except all-bool lists, which bind as bools so they print True and
+    /// False; a length mismatch or an unprovable element declines. A
+    /// variable-held list relies on the all-bool flag alone: mixed-bool/int
+    /// and string element lists through variables are a documented
+    /// limitation until `IntList` tracks element kinds.
+    fn unpack_tuple(
+        &mut self,
+        lines: &mut Vec<String>,
+        value: &CgValue,
+        source: &Expr,
+        items: &[Expr],
+        env: &mut Env,
+    ) {
+        let CgValue::IntList {
+            ptr, len, bools, ..
+        } = value
+        else {
+            panic!("tuple unpacking needs an int list");
+        };
+        if *len != items.len() {
+            panic!("tuple unpacking length mismatch");
+        }
+        if !*bools {
+            if let Expr::List(elements) | Expr::Tuple(elements) = source {
+                for element in elements {
+                    let provable = match element {
+                        Expr::Int(_) | Expr::Neg(_) => true,
+                        Expr::Name(name) => {
+                            matches!(env.get(name), Some(CgValue::Int(_)))
+                        }
+                        _ => false,
+                    };
+                    if !provable {
+                        panic!("tuple unpacking needs int elements");
+                    }
+                }
+            }
+        }
+        for (index, item) in items.iter().enumerate() {
+            let Expr::Name(name) = item else {
+                panic!("tuple unpacking needs name targets");
+            };
+            let offset = index + 1;
+            let elem_ptr = self.temp("unpack_ptr");
+            lines.push(format!(
+                "%{elem_ptr} = getelementptr inbounds i64, ptr %{ptr}, i64 {offset}"
+            ));
+            let elem_val = self.temp("unpack_val");
+            lines.push(format!("%{elem_val} = load i64, ptr %{elem_ptr}"));
+            let bound = if *bools {
+                CgValue::Bool(format!("%{elem_val}"))
+            } else {
+                CgValue::Int(format!("%{elem_val}"))
+            };
+            env.insert(name.clone(), bound);
+        }
+    }
+
     fn binary(
         &mut self,
         lines: &mut Vec<String>,
@@ -5019,9 +5084,10 @@ mod tests {
     }
 
     #[test]
-    fn test_try_emit_ir_declines_tuple_unpacking() {
+    fn test_try_emit_ir_compiles_tuple_unpacking() {
         let items = parser::parse("a, b = [1, 2]\n").unwrap();
-        assert_eq!(try_emit_ir(&items), None);
+        let ir = try_emit_ir(&items).expect("tuple unpacking should be native-compilable");
+        assert!(ir.contains("unpack_ptr"), "{ir}");
     }
 
     #[test]
