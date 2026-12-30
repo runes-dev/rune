@@ -1305,6 +1305,12 @@ impl Generator {
             }
         }
         let iterable_val = self.expression(lines, iterable, env);
+        // String iteration: each character becomes a freshly allocated
+        // one-byte string bound to the target (#220).
+        if matches!(iterable_val, CgValue::Str(_) | CgValue::StrPtr(_)) {
+            self.for_string(lines, target, &iterable_val, body, env, exit);
+            return;
+        }
         let (base_ptr, len) = match iterable_val {
             CgValue::IntList { ptr, len, .. } => (format!("%{ptr}"), len),
             CgValue::ListPtr(pointer) => {
@@ -1453,6 +1459,86 @@ impl Generator {
         lines.push(format!("br label %{check_label}"));
 
         lines.push(format!("{done_label}:"));
+        env.remove(target);
+    }
+
+    /// Iterates a native string: each character becomes a freshly allocated
+    /// one-byte string bound to the target, the same extraction as string
+    /// indexing without the bounds check (the counter is always in range).
+    /// A string global knows its length at compile time; a string pointer
+    /// measures it with `strlen`.
+    fn for_string(
+        &mut self,
+        lines: &mut Vec<String>,
+        target: &str,
+        container: &CgValue,
+        body: &[Stmt],
+        env: &mut Env,
+        exit: &str,
+    ) {
+        let (global, size, pointer, len) = match container {
+            CgValue::Str(global) => {
+                // The declared global size includes the NUL terminator.
+                let size = self.string_len(global);
+                (Some(global.as_str()), size, None, (size - 1).to_string())
+            }
+            CgValue::StrPtr(pointer) => {
+                let length = self.temp("for_str_len");
+                lines.push(format!("%{length} = call i64 @strlen(ptr {pointer})"));
+                (None, 0, Some(pointer.as_str()), format!("%{length}"))
+            }
+            _ => unreachable!("string iteration reached a non-string value"),
+        };
+        let i_reg = self.temp("for_str_i");
+        lines.push(format!("%{i_reg} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{i_reg}"));
+        let check = self.block("for_str_check");
+        let body_lbl = self.block("for_str_body");
+        let cont = self.block("for_str_cont");
+        let done = self.block("for_str_done");
+        lines.push(format!("br label %{check}"));
+        lines.push(format!("{check}:"));
+        let i_val = self.temp("for_str_ival");
+        lines.push(format!("%{i_val} = load i64, ptr %{i_reg}"));
+        let cond = self.temp("for_str_cond");
+        lines.push(format!("%{cond} = icmp slt i64 %{i_val}, {len}"));
+        lines.push(format!("br i1 %{cond}, label %{body_lbl}, label %{done}"));
+        lines.push(format!("{body_lbl}:"));
+        let char_ptr = self.temp("for_str_char");
+        if let Some(global) = global {
+            lines.push(format!(
+                "%{char_ptr} = getelementptr inbounds [{size} x i8], ptr @{global}, i64 0, i64 %{i_val}"
+            ));
+        } else if let Some(pointer) = pointer {
+            lines.push(format!(
+                "%{char_ptr} = getelementptr inbounds i8, ptr {pointer}, i64 %{i_val}"
+            ));
+        }
+        let byte = self.temp("for_str_byte");
+        lines.push(format!("%{byte} = load i8, ptr %{char_ptr}"));
+        let buffer = self.temp("for_str_buf");
+        lines.push(format!("%{buffer} = call ptr @malloc(i64 2)"));
+        lines.push(format!("store i8 %{byte}, ptr %{buffer}"));
+        let nul = self.temp("for_str_nul");
+        lines.push(format!(
+            "%{nul} = getelementptr inbounds i8, ptr %{buffer}, i64 1"
+        ));
+        lines.push(format!("store i8 0, ptr %{nul}"));
+        env.insert(target.to_string(), CgValue::StrPtr(format!("%{buffer}")));
+        self.loop_stack.push((cont.clone(), done.clone()));
+        let terminated = self.statements(lines, body, env, exit);
+        self.loop_stack.pop();
+        if !terminated {
+            lines.push(format!("br label %{cont}"));
+        }
+        lines.push(format!("{cont}:"));
+        let cur = self.temp("for_str_cur");
+        lines.push(format!("%{cur} = load i64, ptr %{i_reg}"));
+        let i_next = self.temp("for_str_inext");
+        lines.push(format!("%{i_next} = add i64 %{cur}, 1"));
+        lines.push(format!("store i64 %{i_next}, ptr %{i_reg}"));
+        lines.push(format!("br label %{check}"));
+        lines.push(format!("{done}:"));
         env.remove(target);
     }
 
