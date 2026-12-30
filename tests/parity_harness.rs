@@ -3770,3 +3770,109 @@ fn floor_div_and_mod_negative_regression() {
     let _ = std::fs::remove_dir_all(&cache_dir);
     remove_workload(&source);
 }
+
+#[test]
+fn native_compiles_bool_of_ints() {
+    // `bool(0)`/`bool(5)` lower through the existing truthiness tests
+    // (#224); the result prints False/True like CPython.
+    let source = write_local_workload("bool-ints", "print(bool(0))\nprint(bool(5))\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-bool-ints-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("bool() of ints should compile natively");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    let cpython = run_cpython(&source);
+    assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_bool_of_list() {
+    // An empty list is falsy, a non-empty one is truthy (#224).
+    let source = write_local_workload("bool-list", "print(bool([1, 2]))\nprint(bool([]))\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-bool-list-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("bool() of lists should compile natively");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    let cpython = run_cpython(&source);
+    assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_bool_of_strings() {
+    // String truthiness: non-empty is truthy, empty is falsy (#224).
+    let source = write_local_workload(
+        "bool-strings",
+        "s = \"ab\"\nt = \"\"\nprint(bool(s))\nprint(bool(t))\n",
+    );
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-bool-strings-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("bool() of strings should compile natively");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    let cpython = run_cpython(&source);
+    assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn bool_without_args_declines() {
+    // `bool()` with no argument declines through the arity guard (#224); the
+    // fallback exits like CPython (TypeError) and only the status is
+    // compared, since rune reports errors on stdout.
+    let source = write_local_workload("bool-noargs", "print(bool())\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-bool-noargs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "bool() with no argument should decline, not compile natively"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    remove_workload(&source);
+}

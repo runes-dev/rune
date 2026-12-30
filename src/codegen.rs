@@ -3930,6 +3930,18 @@ impl Generator {
             let result = self.temp("pow_call");
             return self.int_pow(lines, &base, &exp.to_string(), &result);
         }
+
+        // `bool(x)` through the shared truthiness tests: ints, bools,
+        // strings, string pointers, int lists and dicts already have a
+        // truthiness arm; values without one decline. A user-defined bool
+        // keeps the generic call path.
+        if resolved_name == "bool" && !self.signatures.contains_key("bool") {
+            if evaluated.len() != 1 || evaluated[0].0.is_some() {
+                panic!("bool() takes exactly one positional argument");
+            }
+            let test = self.truth_test(lines, evaluated[0].1.clone());
+            return self.bool_value(lines, &test);
+        }
         if resolved_name == "print" {
             // Python's print separates arguments with a space and ends with a
             // newline. Print each value without a trailing newline, prefixing
