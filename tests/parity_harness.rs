@@ -5779,3 +5779,81 @@ fn str_of_float_declines() {
     assert_eq!(rune.status, cpython.status, "fallback status differs");
     remove_workload(&source);
 }
+
+#[test]
+fn float_div_zero_raises_division_error() {
+    // `7 / 0` yielded an infinity with exit 0; CPython raises
+    // ZeroDivisionError for float division by zero too, so the native path
+    // branches to the shared zerodiv block (#214). Float printing is not
+    // compiled natively yet (#150 stage 2), so the source declines and the
+    // fallback renders the error; the native check becomes live once float
+    // printing compiles.
+    let source = write_local_workload("fdivzero", "print(7 / 0)\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-fdivzero-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "print of a float should decline until float printing compiles"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.stdout, cpython.stdout, "fallback stdout differs");
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    remove_workload(&source);
+}
+
+#[test]
+fn float_div_zero_variable_raises_division_error() {
+    // A runtime float zero divisor branches to the same error (#214); the
+    // float print declines until #150 stage 2 lands, so the fallback
+    // renders the error and matches CPython.
+    let source = write_local_workload("fdivzero-var", "x = 0.0\nprint(1.5 / x)\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-fdivzero-var-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "print of a float should decline until float printing compiles"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.stdout, cpython.stdout, "fallback stdout differs");
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    remove_workload(&source);
+}
+
+#[test]
+fn float_division_regression() {
+    // The zero check must not change the non-zero float division semantics
+    // (#214). Float printing declines until #150 stage 2, so the fallback
+    // renders the values and matches CPython.
+    let source = write_local_workload("fdiv-reg", "print(7 / 2)\nprint(-7 / 2)\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-fdiv-reg-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "print of a float should decline until float printing compiles"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.stdout, cpython.stdout, "fallback stdout differs");
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    remove_workload(&source);
+}
