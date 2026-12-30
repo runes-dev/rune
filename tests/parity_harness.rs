@@ -1995,3 +1995,157 @@ fn native_list_subscript_reports_index_error() {
     assert_same("fallback/cpython", &source, &fallback, &cpython);
     remove_workload(&source);
 }
+
+#[test]
+fn native_compiles_len_of_list_literal() {
+    // `len()` of a list literal compiles natively once the codegen lowers
+    // it (#189); the length is a compile-time field of the list value.
+    let source = write_local_workload("len-list-literal", "print(len([1, 2]))\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-len-list-lit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("len() of a list literal should compile natively");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    let cpython = run_cpython(&source);
+    assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_len_of_list_variable() {
+    // A list held in a variable carries its length too (#189).
+    let source = write_local_workload("len-list-variable", "x = [1, 2, 3]\nprint(len(x))\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-len-list-var-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("len() of a list variable should compile natively");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    let cpython = run_cpython(&source);
+    assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_len_of_string_variable() {
+    // A string held in a variable has a compile-time length in its global
+    // (#189). A string literal argument would decline in the Checker on this
+    // base, so the test routes through a variable.
+    let source = write_local_workload("len-string-variable", "s = \"abc\"\nprint(len(s))\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-len-str-var-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("len() of a string variable should compile natively");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    let cpython = run_cpython(&source);
+    assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_len_of_fstring_variable() {
+    // An f-string variable is a string pointer; `len()` lowers to a runtime
+    // `strlen` call (#189).
+    let source = write_local_workload("len-fstring-variable", "s = f\"{1 + 1}\"\nprint(len(s))\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-len-fstring-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("len() of an f-string variable should compile natively");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    let cpython = run_cpython(&source);
+    assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
+fn len_of_non_container_declines() {
+    // `len(1.5)` reaches the codegen, where the container-only lowering
+    // declines (#189); the fallback exits like CPython (TypeError) and only
+    // the exit status is compared, since rune reports errors on stdout.
+    let source = write_local_workload("len-float-guard", "print(len(1.5))\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-len-float-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "len() of a float should decline, not compile natively"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    remove_workload(&source);
+}
+
+#[test]
+fn len_of_no_args_declines() {
+    // `len()` with no argument declines through the arity guard (#189).
+    let source = write_local_workload("len-no-args-guard", "print(len())\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-len-noargs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "len() with no argument should decline, not compile natively"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    remove_workload(&source);
+}
