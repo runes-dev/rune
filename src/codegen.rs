@@ -2901,6 +2901,13 @@ impl Generator {
                 }
                 nested += 1;
             }
+            // String elements have no safe i64 form: as_i64 would store the
+            // pointer bits as the element (a miscompile), so the list
+            // declines at construction (#211). Nested lists keep their
+            // existing pointer storage.
+            if matches!(value, CgValue::Str(_) | CgValue::StrPtr(_)) {
+                panic!("string list elements are not compiled");
+            }
             if let CgValue::Instance { class, .. } = &value {
                 element = Some(class.clone());
             }
