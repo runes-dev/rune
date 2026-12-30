@@ -2325,8 +2325,14 @@ impl Generator {
         env: &mut Env,
     ) -> CgValue {
         let object = self.expression(lines, object, env);
-        // Built-in string methods on string literals.
-        if let CgValue::Str(global) = &object {
+        // Built-in string methods on strings. The operand is a global
+        // reference for literals and a pointer register for f-strings.
+        let string_operand = match &object {
+            CgValue::Str(global) => Some(format!("@{global}")),
+            CgValue::StrPtr(pointer) => Some(pointer.clone()),
+            _ => None,
+        };
+        if let Some(operand) = string_operand {
             if matches!(name, "upper" | "lower") && args.is_empty() {
                 let method_name = format!("str_{name}");
                 self.signatures.insert(method_name.clone(), vec![]);
@@ -2335,11 +2341,11 @@ impl Generator {
                     .insert(method_name.clone(), PointerReturn::Text);
                 let call = self.temp("call");
                 lines.push(format!(
-                    "%{call} = call ptr @rune_{method_name}(ptr @{global})"
+                    "%{call} = call ptr @rune_{method_name}(ptr {operand})"
                 ));
                 return CgValue::StrPtr(format!("%{call}"));
             }
-            panic!("method call on string literal not supported: {name}");
+            panic!("method call on string not supported: {name}");
         }
         let class = match &object {
             CgValue::Instance { class, .. } => class.clone(),
