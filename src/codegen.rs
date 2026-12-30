@@ -429,6 +429,7 @@ impl Generator {
             "declare ptr @malloc(i64)".to_string(),
             "declare ptr @strcat(ptr, ptr)".to_string(),
             "declare i64 @strlen(ptr)".to_string(),
+            "declare i32 @strcmp(ptr, ptr)".to_string(),
             "declare ptr @realloc(ptr, i64)".to_string(),
             "declare void @exit(i32)".to_string(),
             "@rune_file_mode_r = private constant [2 x i8] c\"r\\00\"".to_string(),
@@ -3496,6 +3497,36 @@ impl Generator {
                         result, opcode, left_f, right_f
                     ));
                     return self.bool_value(lines, &result);
+                }
+                // String equality compares the NUL-terminated contents with
+                // strcmp (UTF-8 byte order matches code point order);
+                // ordering comparisons on strings decline for now. Mixed
+                // types decline too, because CPython's `s == 1` is False,
+                // which the fallback renders.
+                if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
+                    let is_string =
+                        |value: &CgValue| matches!(value, CgValue::Str(_) | CgValue::StrPtr(_));
+                    if is_string(&left_val) && is_string(&right_val) {
+                        let left_ptr = self.as_ptr(lines, left_val.clone());
+                        let right_ptr = self.as_ptr(lines, right_val.clone());
+                        let cmp = self.temp("strcmp");
+                        lines.push(format!(
+                            "%{cmp} = call i32 @strcmp(ptr {left_ptr}, ptr {right_ptr})"
+                        ));
+                        let zero = self.temp("str_zero");
+                        let opcode = if matches!(op, BinaryOp::Eq) {
+                            "eq"
+                        } else {
+                            "ne"
+                        };
+                        lines.push(format!("%{zero} = icmp {opcode} i32 %{cmp}, 0"));
+                        return self.bool_value(lines, &zero);
+                    }
+                }
+                if matches!(left_val, CgValue::Str(_) | CgValue::StrPtr(_))
+                    || matches!(right_val, CgValue::Str(_) | CgValue::StrPtr(_))
+                {
+                    panic!("string comparison is not supported in codegen");
                 }
                 let left_i = left_val.as_int();
                 let right_i = right_val.as_int();
