@@ -1618,3 +1618,141 @@ fn native_list_subscript_reports_index_error() {
     assert_same("fallback/cpython", &source, &fallback, &cpython);
     remove_workload(&source);
 }
+
+fn native_range_case(name: &str, content: &str) {
+    // Builds `content` through cache::build, runs the produced binary and
+    // matches CPython. Used by the range-loop tests (#248).
+    let source = write_local_workload(name, content);
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-range-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(content, &cache_dir, true, "3.14.4")
+        .unwrap_or_else(|error| panic!("{name} should compile natively: {error}"));
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    let cpython = run_cpython(&source);
+    assert_eq!(
+        output.stdout, cpython.stdout,
+        "native stdout differs for {name}"
+    );
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs for {name}"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+fn range_case_declines(name: &str, content: &str) {
+    // Asserts `content` declines native compilation and the fallback
+    // matches CPython. Used by the range-loop decline guards (#248).
+    let source = write_local_workload(name, content);
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-range-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(content, &cache_dir, true, "3.14.4");
+    assert!(
+        build.is_err(),
+        "{name} should decline, not compile natively"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let rune = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(
+        rune.stdout, cpython.stdout,
+        "fallback stdout differs for {name}"
+    );
+    assert_eq!(
+        rune.status, cpython.status,
+        "fallback status differs for {name}"
+    );
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_range_loop() {
+    native_range_case("range-basic", "for i in range(5):\n    print(i)\n");
+}
+
+#[test]
+fn native_compiles_range_start_stop() {
+    native_range_case("range-ss", "for i in range(2, 6):\n    print(i)\n");
+}
+
+#[test]
+fn native_compiles_range_step() {
+    native_range_case("range-step", "for i in range(1, 10, 2):\n    print(i)\n");
+}
+
+#[test]
+fn native_compiles_range_neg_step() {
+    native_range_case(
+        "range-negstep",
+        "for i in range(10, 0, -2):\n    print(i)\n",
+    );
+}
+
+#[test]
+fn native_compiles_range_neg_start() {
+    native_range_case("range-negstart", "for i in range(-3, 3):\n    print(i)\n");
+}
+
+#[test]
+fn native_compiles_range_var() {
+    native_range_case("range-var", "n = 5\nfor i in range(n):\n    print(i)\n");
+}
+
+#[test]
+fn native_compiles_range_break() {
+    native_range_case(
+        "range-break",
+        "for i in range(10):\n    if i == 3:\n        break\n    print(i)\n",
+    );
+}
+
+#[test]
+fn native_compiles_range_continue() {
+    native_range_case(
+        "range-cont",
+        "for i in range(5):\n    if i == 2:\n        continue\n    print(i)\n",
+    );
+}
+
+#[test]
+fn native_compiles_range_nested() {
+    native_range_case(
+        "range-nested",
+        "for i in range(3):\n    for j in range(2):\n        print(i, j)\n",
+    );
+}
+
+#[test]
+fn native_compiles_range_empty() {
+    // An empty range compiles to a counter loop that runs zero times; the
+    // int print after it confirms control reaches the end (#248).
+    native_range_case(
+        "range-empty",
+        "for i in range(0):\n    print(i)\nprint(42)\n",
+    );
+}
+
+#[test]
+fn range_zero_step_declines() {
+    range_case_declines("range-zerostep", "for i in range(0, 5, 0):\n    print(i)\n");
+}
+
+#[test]
+fn range_runtime_bound_declines() {
+    // `range(n)` with n not a compile-time int declines; the fallback
+    // matches CPython (#248).
+    range_case_declines(
+        "range-rt",
+        "def f(n):\n    for i in range(n):\n        print(i)\nf(3)\n",
+    );
+}

@@ -1165,9 +1165,12 @@ impl Generator {
                     iterable,
                     body,
                     ..
-                } => {
-                    self.for_loop(lines, target, iterable, body, env, exit);
-                }
+                } => match iterable {
+                    Expr::Call { name, args } if name == "range" => {
+                        self.for_range(lines, target, args, body, env, exit);
+                    }
+                    _ => self.for_loop(lines, target, iterable, body, env, exit),
+                },
                 Stmt::While {
                     condition, body, ..
                 } => {
@@ -1258,6 +1261,103 @@ impl Generator {
 
         lines.push(format!("{done_label}:"));
         env.remove(target);
+    }
+
+    /// `for target in range(...)` lowers to a counter loop. The bounds must
+    /// be compile-time ints (literals, negated literals, or names bound to
+    /// int literals); the step sign picks the comparison direction and a
+    /// zero step declines like CPython's ValueError (#248).
+    fn for_range(
+        &mut self,
+        lines: &mut Vec<String>,
+        target: &str,
+        args: &[crate::ast::Argument],
+        body: &[Stmt],
+        env: &mut Env,
+        exit: &str,
+    ) {
+        let (start, stop, step) = match args.len() {
+            1 => (0, Self::range_bound(&args[0].value, env), 1),
+            2 => (
+                Self::range_bound(&args[0].value, env),
+                Self::range_bound(&args[1].value, env),
+                1,
+            ),
+            3 => (
+                Self::range_bound(&args[0].value, env),
+                Self::range_bound(&args[1].value, env),
+                Self::range_bound(&args[2].value, env),
+            ),
+            _ => panic!("range expects 1 to 3 arguments"),
+        };
+        if step == 0 {
+            panic!("range() arg 3 must not be zero");
+        }
+
+        let index_reg = self.temp("idx");
+        lines.push(format!("%{index_reg} = alloca i64"));
+        lines.push(format!("store i64 {start}, ptr %{index_reg}"));
+
+        let check_label = self.block("for_check");
+        let body_label = self.block("for_body");
+        let cont_label = self.block("for_cont");
+        let done_label = self.block("for_done");
+
+        lines.push(format!("br label %{check_label}"));
+        lines.push(format!("{check_label}:"));
+
+        let current = self.temp("cur");
+        lines.push(format!("%{current} = load i64, ptr %{index_reg}"));
+
+        let cmp = if step > 0 { "slt" } else { "sgt" };
+        let cond = self.temp("cond");
+        lines.push(format!("%{cond} = icmp {cmp} i64 %{current}, {stop}"));
+        lines.push(format!(
+            "br i1 %{cond}, label %{body_label}, label %{done_label}"
+        ));
+
+        lines.push(format!("{body_label}:"));
+
+        env.insert(target.to_string(), CgValue::Int(format!("%{current}")));
+
+        self.loop_stack
+            .push((cont_label.clone(), done_label.clone()));
+        let terminated = self.statements(lines, body, env, exit);
+        self.loop_stack.pop();
+        if !terminated {
+            lines.push(format!("br label %{cont_label}"));
+        }
+
+        lines.push(format!("{cont_label}:"));
+        let next = self.temp("next");
+        let cur2 = self.temp("cur2");
+        lines.push(format!("%{cur2} = load i64, ptr %{index_reg}"));
+        lines.push(format!("%{next} = add i64 %{cur2}, {step}"));
+        lines.push(format!("store i64 %{next}, ptr %{index_reg}"));
+        lines.push(format!("br label %{check_label}"));
+
+        lines.push(format!("{done_label}:"));
+        env.remove(target);
+    }
+
+    /// Resolves a range bound to a compile-time int: a literal, a negated
+    /// literal, or a name bound to an int literal. Anything else declines
+    /// (#248).
+    fn range_bound(expr: &Expr, env: &Env) -> i64 {
+        match expr {
+            Expr::Int(value) => *value,
+            Expr::Neg(inner) => match &**inner {
+                Expr::Int(value) => -*value,
+                _ => panic!("range bounds must be compile-time ints"),
+            },
+            Expr::Name(name) => match env.get(name) {
+                Some(CgValue::Int(value)) => value
+                    .parse()
+                    .unwrap_or_else(|_| panic!("range bounds must be compile-time ints")),
+                _ => panic!("range bounds must be compile-time ints"),
+            },
+            _ => panic!("range bounds must be compile-time ints"),
+        }
     }
 
     fn while_loop(

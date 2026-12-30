@@ -563,6 +563,16 @@ impl Checker<'_> {
                         ok
                     }
                     Expr::Name(name) => self.lists.contains(name),
+                    // `for i in range(...)` lowers to a counter loop; the
+                    // builtin is only claimed when no user function shadows
+                    // it, and codegen proves the bounds are compile-time
+                    // ints, declining otherwise (#248).
+                    Expr::Call { name, args }
+                        if name == "range" && !self.functions.contains_key(name) =>
+                    {
+                        (1..=3).contains(&args.len())
+                            && !args.iter().any(|argument| self.expression(&argument.value))
+                    }
                     Expr::Call { name, args } => {
                         let arguments_ok =
                             !args.iter().any(|argument| self.expression(&argument.value));
