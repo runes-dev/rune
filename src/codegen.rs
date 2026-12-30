@@ -3266,6 +3266,10 @@ impl Generator {
         if let CgValue::Dict { .. } = container_value {
             return self.dict_get(lines, container, index, env);
         }
+        // String indexing: the character becomes a fresh one-byte string.
+        if matches!(container_value, CgValue::Str(_) | CgValue::StrPtr(_)) {
+            return self.string_index(lines, &container_value, index, env);
+        }
         if let CgValue::IntList {
             element: Some(set_tag),
             ..
@@ -3283,6 +3287,88 @@ impl Generator {
         } else {
             CgValue::Int(format!("%{loaded}"))
         }
+    }
+
+    /// Indexes a native string: the character at `index` becomes a freshly
+    /// allocated one-byte string. Negative indices count from the end and an
+    /// out-of-range index reports the IndexError convention, mirroring the
+    /// list path. A string global knows its length at compile time; a string
+    /// pointer measures it with `strlen`.
+    fn string_index(
+        &mut self,
+        lines: &mut Vec<String>,
+        container: &CgValue,
+        index: &Expr,
+        env: &mut Env,
+    ) -> CgValue {
+        let (global, size, pointer, len) = match container {
+            CgValue::Str(global) => {
+                // The declared global size includes the NUL terminator.
+                let size = self.string_len(global);
+                (Some(global.as_str()), size, None, (size - 1).to_string())
+            }
+            CgValue::StrPtr(pointer) => {
+                let length = self.temp("str_len");
+                lines.push(format!("%{length} = call i64 @strlen(ptr {pointer})"));
+                (None, 0, Some(pointer.as_str()), format!("%{length}"))
+            }
+            _ => unreachable!("string indexing reached a non-string value"),
+        };
+        let idx = self.expression(lines, index, env).as_int();
+        let idx_slot = self.temp("sidx");
+        lines.push(format!("%{idx_slot} = alloca i64"));
+        lines.push(format!("store i64 {idx}, ptr %{idx_slot}"));
+        let negative = self.temp("sidx_neg");
+        lines.push(format!("%{negative} = icmp slt i64 {idx}, 0"));
+        let adjust = self.block("sidx_adjust");
+        let check = self.block("sidx_check");
+        lines.push(format!(
+            "br i1 %{negative}, label %{adjust}, label %{check}"
+        ));
+        lines.push(format!("{adjust}:"));
+        let fixed = self.temp("sidx_fixed");
+        lines.push(format!("%{fixed} = add i64 {idx}, {len}"));
+        lines.push(format!("store i64 %{fixed}, ptr %{idx_slot}"));
+        lines.push(format!("br label %{check}"));
+        lines.push(format!("{check}:"));
+        let pos = self.temp("sidx_pos");
+        lines.push(format!("%{pos} = load i64, ptr %{idx_slot}"));
+        let low = self.temp("sidx_low");
+        lines.push(format!("%{low} = icmp slt i64 %{pos}, 0"));
+        let high = self.temp("sidx_high");
+        lines.push(format!("%{high} = icmp sge i64 %{pos}, {len}"));
+        let bad = self.temp("sidx_bad");
+        lines.push(format!("%{bad} = or i1 %{low}, %{high}"));
+        let ok = self.block("sidx_ok");
+        let err = self.block("sidx_err");
+        lines.push(format!("br i1 %{bad}, label %{err}, label %{ok}"));
+        lines.push(format!("{err}:"));
+        let message = self.string_global("IndexError: string index out of range\n");
+        lines.push(format!("call i32 (ptr, ...) @printf(ptr @{message})"));
+        lines.push("call void @exit(i32 1)".to_string());
+        lines.push("unreachable".to_string());
+        lines.push(format!("{ok}:"));
+        let char_ptr = self.temp("sidx_char");
+        if let Some(global) = global {
+            lines.push(format!(
+                "%{char_ptr} = getelementptr inbounds [{size} x i8], ptr @{global}, i64 0, i64 %{pos}"
+            ));
+        } else if let Some(pointer) = pointer {
+            lines.push(format!(
+                "%{char_ptr} = getelementptr inbounds i8, ptr {pointer}, i64 %{pos}"
+            ));
+        }
+        let byte = self.temp("sidx_byte");
+        lines.push(format!("%{byte} = load i8, ptr %{char_ptr}"));
+        let buffer = self.temp("sidx_buf");
+        lines.push(format!("%{buffer} = call ptr @malloc(i64 2)"));
+        lines.push(format!("store i8 %{byte}, ptr %{buffer}"));
+        let nul = self.temp("sidx_nul");
+        lines.push(format!(
+            "%{nul} = getelementptr inbounds i8, ptr %{buffer}, i64 1"
+        ));
+        lines.push(format!("store i8 0, ptr %{nul}"));
+        CgValue::StrPtr(format!("%{buffer}"))
     }
 
     /// Produces a new list from `container[start:stop]` (no step). Elements
