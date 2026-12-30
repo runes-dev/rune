@@ -259,6 +259,36 @@ fn remove_workload(source: &Path) {
 }
 
 #[test]
+fn native_compiles_void_call_statement() {
+    // A bare call to a void function discards its result, so the native path
+    // compiles it even though it has no `None`. Build it and run the binary.
+    let source = write_local_workload(
+        "void-call-statement",
+        "def hello():\n    print(1)\n\n\nhello()\n",
+    );
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-void-call-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("a void call statement should compile natively");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    let cpython = run_cpython(&source);
+    assert_eq!(output.stdout, cpython.stdout, "native stdout differs");
+    assert_eq!(
+        output.status.code().unwrap_or(-1),
+        cpython.status,
+        "native exit status differs"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
 fn parity_two_parameter_function() {
     let source = write_local_workload(
         "two-params",

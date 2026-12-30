@@ -735,7 +735,10 @@ impl Checker<'_> {
                 false
             }
             Stmt::Pass => false,
-            Stmt::Return(value) | Stmt::Expr(value) => self.expression(value),
+            Stmt::Return(value) => self.expression(value),
+            // A bare expression statement discards its value, so a void call
+            // here compiles natively; every other context uses the value.
+            Stmt::Expr(value) => self.expression_ctx(value, false),
             Stmt::Assign { name, value } => {
                 match value {
                     Expr::List(_) => {
@@ -765,6 +768,13 @@ impl Checker<'_> {
     }
 
     fn expression(&mut self, expression: &Expr) -> bool {
+        self.expression_ctx(expression, true)
+    }
+
+    /// `result_used` is false only for a bare expression statement, whose value
+    /// is discarded. That lets a call to a void function compile natively in
+    /// this one spot, where the missing native `None` (#156) cannot matter.
+    fn expression_ctx(&mut self, expression: &Expr, result_used: bool) -> bool {
         match expression {
             Expr::Element(nodes) => self.template(nodes),
             Expr::Attribute { value, .. } => self.instance_class(value).is_none(),
@@ -848,7 +858,7 @@ impl Checker<'_> {
                         .iter()
                         .any(|argument| !matches!(&argument.value, Expr::String(_)));
                 }
-                self.call(name, args)
+                self.call(name, args, result_used)
             }
             Expr::FString(parts) => parts.iter().any(|part| match part {
                 FStringPart::Text(_) => false,
@@ -892,8 +902,9 @@ impl Checker<'_> {
     }
 
     /// A string argument is native only when the callee declares that
-    /// parameter as `str`.
-    fn call(&mut self, name: &str, args: &[Argument]) -> bool {
+    /// parameter as `str`. `result_used` is false only for a bare expression
+    /// statement whose value is discarded.
+    fn call(&mut self, name: &str, args: &[Argument], result_used: bool) -> bool {
         if name == "super" {
             return true;
         }
@@ -902,7 +913,10 @@ impl Checker<'_> {
         }
         let function = self.functions.get(name).cloned();
         if let Some(function) = &function {
-            if !returns_a_value(function) {
+            // A void callee is only a problem when its result is used: the
+            // native path has no `None` (#156). A discarded result, as in a
+            // bare call statement, compiles natively.
+            if result_used && !returns_a_value(function) {
                 return true;
             }
         }
@@ -1290,6 +1304,22 @@ mod tests {
         assert!(needs_interpreter(&items));
         let fib = crate::parser::parse(include_str!("../examples/fib.py")).unwrap();
         assert!(!needs_interpreter(&fib));
+    }
+
+    #[test]
+    fn test_needs_interpreter_allows_a_void_call_statement() {
+        // A bare call to a function with no `return` discards its result, so
+        // the native path (which has no `None`) can compile it as a statement.
+        let items = crate::parser::parse("def hello():\n    print(1)\n\n\nhello()\n").unwrap();
+        assert!(!needs_interpreter(&items));
+    }
+
+    #[test]
+    fn test_needs_interpreter_gates_a_void_call_assigned_to_a_name() {
+        // `x = f()` with void `f` would yield 0 natively instead of None, so a
+        // void call whose result is used still needs the interpreter.
+        let items = crate::parser::parse("def f():\n    pass\n\n\nx = f()\n").unwrap();
+        assert!(needs_interpreter(&items));
     }
 
     #[test]
