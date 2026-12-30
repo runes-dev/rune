@@ -4489,10 +4489,19 @@ impl Generator {
             if evaluated.len() != 1 || evaluated[0].0.is_some() {
                 panic!("str() takes exactly one positional argument");
             }
-            let CgValue::Int(value) = &evaluated[0].1 else {
-                panic!("str() of this value is not supported in codegen");
-            };
-            return self.format_buffer(lines, "%lld", vec![format!("i64 {value}")]);
+            match &evaluated[0].1 {
+                CgValue::Int(value) => {
+                    return self.format_buffer(lines, "%lld", vec![format!("i64 {value}")]);
+                }
+                // Bools render through bool_text into the same fresh buffer;
+                // floats need the shortest round-trip repr (#175) and lists
+                // need the list-print machinery, so both decline here.
+                CgValue::Bool(value) => {
+                    let pointer = self.bool_text(lines, value);
+                    return self.format_buffer(lines, "%s", vec![format!("ptr %{pointer}")]);
+                }
+                _ => panic!("str() of this value is not supported in codegen"),
+            }
         }
 
         // `divmod(a, b)` on ints: the floor-quotient and remainder pair, the
