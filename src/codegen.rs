@@ -195,6 +195,8 @@ struct Generator {
     allocas: Vec<String>,
     /// Whether the current function emitted an overflow branch.
     overflow_used: bool,
+    /// Whether the current function emitted a division-by-zero branch.
+    zerodiv_used: bool,
     /// Active loop targets: (continue_label, break_label).
     loop_stack: Vec<(String, String)>,
     /// Compiled lambda functions waiting to be emitted at module level.
@@ -697,6 +699,21 @@ impl Generator {
         lines.push("unreachable".to_string());
     }
 
+    /// Appends the shared division-by-zero block of the current function.
+    /// Integer division and modulo by zero raise ZeroDivisionError in
+    /// CPython; an unchecked `sdiv`/`srem` would instead yield a poison
+    /// value, so the compiled path stops with the documented error.
+    fn zerodiv_block(&mut self, lines: &mut Vec<String>) {
+        if !self.zerodiv_used {
+            return;
+        }
+        let message = self.string_global("ZeroDivisionError: division by zero\n");
+        lines.push("zerodiv:".to_string());
+        lines.push(format!("call i32 (ptr, ...) @printf(ptr @{message})"));
+        lines.push("call void @exit(i32 1)".to_string());
+        lines.push("unreachable".to_string());
+    }
+
     fn close_function(&mut self, lines: &mut Vec<String>, terminated: bool, exit: &str) {
         if !terminated {
             lines.push(format!("br label %{exit}"));
@@ -706,6 +723,7 @@ impl Generator {
         lines.push(format!("%{value} = load i64, ptr %retval"));
         lines.push(format!("ret i64 %{value}"));
         self.overflow_block(lines);
+        self.zerodiv_block(lines);
         lines.push("}".to_string());
     }
 
@@ -2547,6 +2565,17 @@ impl Generator {
         lines.push(format!("store i64 {value}, ptr %{slot}"));
     }
 
+    /// Branches to the function's shared `zerodiv` block when the divisor is
+    /// zero, so an unchecked `sdiv`/`srem` never yields a poison value.
+    fn checked_divisor(&mut self, lines: &mut Vec<String>, right: &str) {
+        let is_zero = self.temp("div_zero");
+        lines.push(format!("%{is_zero} = icmp eq i64 {right}, 0"));
+        let ok = self.block("div_ok");
+        lines.push(format!("br i1 %{is_zero}, label %zerodiv, label %{ok}"));
+        lines.push(format!("{ok}:"));
+        self.zerodiv_used = true;
+    }
+
     /// Emits an overflow-checked i64 operation and returns its value. The
     /// overflow branch jumps to the function's shared `overflow` block.
     fn checked_int(
@@ -2589,8 +2618,12 @@ impl Generator {
             BinaryOp::Add => self.checked_int(lines, "add", left, right, temp),
             BinaryOp::Sub => self.checked_int(lines, "sub", left, right, temp),
             BinaryOp::Mul => self.checked_int(lines, "mul", left, right, temp),
-            BinaryOp::Div => lines.push(format!("%{temp} = sdiv i64 {left}, {right}")),
+            BinaryOp::Div => {
+                self.checked_divisor(lines, right);
+                lines.push(format!("%{temp} = sdiv i64 {left}, {right}"));
+            }
             BinaryOp::Mod => {
+                self.checked_divisor(lines, right);
                 // Python modulo: le résultat a le signe du diviseur.
                 // r = srem(a, b); si r != 0 et les signes diffèrent, r += b.
                 let r = self.temp("mod_r");
@@ -3643,6 +3676,7 @@ impl Generator {
             BinaryOp::FloorDiv => {
                 let left_i = left_val.as_int();
                 let right_i = right_val.as_int();
+                self.checked_divisor(lines, &right_i);
                 // Division entière façon Python (floor): si le reste est non
                 // nul et les signes diffèrent, on soustrait 1 au quotient
                 // truncatif du C.
