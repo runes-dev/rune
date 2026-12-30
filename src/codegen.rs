@@ -3556,6 +3556,28 @@ impl Generator {
             ));
             return CgValue::Int(format!("%{result}"));
         }
+
+        // `len(x)` on a list or a string: int lists carry their length and
+        // string globals their declared size (NUL included, hence the `- 1`),
+        // both at compile time; string pointers measure at run time with
+        // `strlen`. A user-defined `len` keeps the generic call path, and any
+        // other value declines.
+        if resolved_name == "len" && !self.signatures.contains_key("len") {
+            if evaluated.len() != 1 || evaluated[0].0.is_some() {
+                panic!("len() takes exactly one positional argument");
+            }
+            let value = match &evaluated[0].1 {
+                CgValue::IntList { len, .. } => CgValue::Int(len.to_string()),
+                CgValue::Str(global) => CgValue::Int((self.string_len(global) - 1).to_string()),
+                CgValue::StrPtr(pointer) => {
+                    let call = self.temp("len_call");
+                    lines.push(format!("%{call} = call i64 @strlen(ptr {pointer})"));
+                    CgValue::Int(format!("%{call}"))
+                }
+                _ => panic!("len() of this value is not supported in codegen"),
+            };
+            return value;
+        }
         if resolved_name == "print" {
             // Python's print separates arguments with a space and ends with a
             // newline. Print each value without a trailing newline, prefixing
