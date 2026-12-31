@@ -1684,6 +1684,42 @@ fn native_compiles_raise_bare() {
 }
 
 #[test]
+fn native_compiles_sorted_of_an_int_list() {
+    // `sorted` copies the elements into a fresh buffer and insertion-sorts
+    // it, which is stable like CPython's `sorted`; the source list keeps its
+    // own order.
+    let source = write_local_workload(
+        "sorted-int-list",
+        "xs = [5, 3, 9, 1]\nys = sorted(xs)\nprint(ys)\nprint(xs)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_sorted_of_an_empty_and_single_list() {
+    let source = write_local_workload(
+        "sorted-small-lists",
+        "print(sorted([]))\nprint(sorted([7]))\nprint(sorted([2, 2, 1]))\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_sorted_of_a_bool_list() {
+    let source = write_local_workload(
+        "sorted-bool-list",
+        "xs = [True, False, True]\nprint(sorted(xs))\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn parity_unhandled_raise_reports_the_python_traceback() {
     // The compiled path carries no file, line or source text, so an unhandled
     // raise declines and the interpreter renders CPython's traceback. Before
