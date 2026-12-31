@@ -29,6 +29,7 @@ Decisions are recorded once and never rewritten in place. A replacement decision
 
 - [ADR-0001: Ahead of time compilation, not a JIT](adr/0001-ahead-of-time-compilation.md)
 - [ADR-0002: Default CPython FFI through the pinned runtime ABI](adr/0002-default-cpython-ffi.md)
+- [ADR-0003: Full Python compatibility as the north star, CPython as a transitional auxiliary](adr/0003-full-python-compatibility-north-star.md)
 
 ## Proposals
 
