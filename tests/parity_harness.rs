@@ -4621,76 +4621,33 @@ fn native_compiles_print_of_tuple() {
 }
 
 #[test]
-fn print_of_list_from_literal_variable_declines() {
+fn print_of_list_from_literal_variable_compiles() {
     // Integer locals live in runtime stack slots (#172), so the list fold
-    // cannot see the literal `a` holds; the list declines (#195) and the
-    // fallback matches CPython. Folding it natively would need constant
-    // propagation across branch merges and loop back-edges.
+    // cannot see the literal `a` holds. The printer now walks the slots at
+    // run time instead of declining (#195), and the output matches CPython.
     let source = write_local_workload("listprint-litvar", "a = 1\nx = [a]\nprint(x)\n");
-    let content = std::fs::read_to_string(&source).expect("read source");
-    let cache_dir = repo_root()
-        .join("tmp")
-        .join(format!("rune-listprint-litvar-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&cache_dir);
-    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
-    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
-    assert!(
-        build.is_err(),
-        "print of a list from a slot variable should decline, not compile natively"
-    );
-    let _ = std::fs::remove_dir_all(&cache_dir);
-    let rune = run_rune_native(&source);
-    let cpython = run_cpython(&source);
-    assert_eq!(rune.stdout, cpython.stdout, "fallback stdout differs");
-    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    assert_native_compiles(&source);
+    assert_parity(&source);
     remove_workload(&source);
 }
 
 #[test]
-fn print_of_runtime_list_elements_declines() {
-    // A list built from runtime registers has no compile-time printed form,
-    // so it declines (#195); the fallback matches CPython.
+fn print_of_runtime_list_elements_compiles() {
+    // A list built from runtime registers has no compile-time printed form;
+    // the run-time printer renders it element by element (#195).
     let source = write_local_workload("listprint-runtime", "a = 1\na = a + 1\nx = [a]\nprint(x)\n");
-    let content = std::fs::read_to_string(&source).expect("read source");
-    let cache_dir = repo_root()
-        .join("tmp")
-        .join(format!("rune-listprint-runtime-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&cache_dir);
-    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
-    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
-    assert!(
-        build.is_err(),
-        "print of a runtime-element list should decline, not compile natively"
-    );
-    let _ = std::fs::remove_dir_all(&cache_dir);
-    let rune = run_rune_native(&source);
-    let cpython = run_cpython(&source);
-    assert_eq!(rune.stdout, cpython.stdout, "fallback stdout differs");
-    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    assert_native_compiles(&source);
+    assert_parity(&source);
     remove_workload(&source);
 }
 
 #[test]
-fn print_of_negative_element_declines() {
-    // A negative element lowers to a runtime register, so the list declines
-    // (#195); the fallback matches CPython.
+fn print_of_negative_element_compiles() {
+    // A negative element lowers to a runtime register, which the run-time
+    // printer renders like every other element (#195).
     let source = write_local_workload("listprint-negative", "x = [1, -2]\nprint(x)\n");
-    let content = std::fs::read_to_string(&source).expect("read source");
-    let cache_dir = repo_root()
-        .join("tmp")
-        .join(format!("rune-listprint-negative-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&cache_dir);
-    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
-    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4");
-    assert!(
-        build.is_err(),
-        "print of a list with a negative element should decline, not compile natively"
-    );
-    let _ = std::fs::remove_dir_all(&cache_dir);
-    let rune = run_rune_native(&source);
-    let cpython = run_cpython(&source);
-    assert_eq!(rune.stdout, cpython.stdout, "fallback stdout differs");
-    assert_eq!(rune.status, cpython.status, "fallback status differs");
+    assert_native_compiles(&source);
+    assert_parity(&source);
     remove_workload(&source);
 }
 
