@@ -17,6 +17,7 @@ pub mod manifest;
 #[cfg(target_os = "linux")]
 pub mod memfd;
 pub mod new_command;
+pub mod object;
 pub mod package_command;
 pub mod parser;
 pub mod prompt;
