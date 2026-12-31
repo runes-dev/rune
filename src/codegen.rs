@@ -4488,6 +4488,81 @@ impl Generator {
             return value;
         }
 
+        // `any(list)` / `all(list)` over native int/bool lists: loop over
+        // elements and short-circuit on the decisive value. A user-defined
+        // any/all keeps the generic path; unsupported forms decline.
+        if (resolved_name == "any" || resolved_name == "all")
+            && !self.signatures.contains_key(resolved_name)
+        {
+            if evaluated.len() != 1 || evaluated[0].0.is_some() {
+                panic!("any/all() form is not supported in codegen");
+            }
+            let is_any = resolved_name == "any";
+            match &evaluated[0].1 {
+                CgValue::IntList { ptr, len, .. } => {
+                    let ptr = ptr.clone();
+                    let len = *len;
+                    let res_slot = self.temp("aa_res");
+                    lines.push(format!("%{res_slot} = alloca i64"));
+                    // any defaults false, all defaults true
+                    let init = if is_any { "0" } else { "1" };
+                    lines.push(format!("store i64 {init}, ptr %{res_slot}"));
+                    let idx = self.temp("aa_i");
+                    lines.push(format!("%{idx} = alloca i64"));
+                    lines.push(format!("store i64 0, ptr %{idx}"));
+                    let cond_bb = self.block("aa_cond");
+                    let body_bb = self.block("aa_body");
+                    let done_bb = self.block("aa_done");
+                    let cont_bb = self.block("aa_cont");
+                    lines.push(format!("br label %{cond_bb}"));
+                    lines.push(format!("{cond_bb}:"));
+                    let iv = self.temp("aa_iv");
+                    lines.push(format!("%{iv} = load i64, ptr %{idx}"));
+                    let cmp = self.temp("aa_cmp");
+                    lines.push(format!("%{cmp} = icmp slt i64 %{iv}, {len}"));
+                    lines.push(format!("br i1 %{cmp}, label %{body_bb}, label %{done_bb}"));
+                    lines.push(format!("{body_bb}:"));
+                    let ep = self.temp("aa_ep");
+                    lines.push(format!(
+                        "%{ep} = getelementptr inbounds i64, ptr %{ptr}, i64 %{iv}"
+                    ));
+                    let ev = self.temp("aa_ev");
+                    lines.push(format!("%{ev} = load i64, ptr %{ep}"));
+                    let is_zero = self.temp("aa_z");
+                    lines.push(format!("%{is_zero} = icmp eq i64 %{ev}, 0"));
+                    if is_any {
+                        // any: if non-zero => result true, break
+                        let hit_bb = self.block("aa_hit");
+                        lines.push(format!(
+                            "br i1 %{is_zero}, label %{cont_bb}, label %{hit_bb}"
+                        ));
+                        lines.push(format!("{hit_bb}:"));
+                        lines.push(format!("store i64 1, ptr %{res_slot}"));
+                        lines.push(format!("br label %{done_bb}"));
+                    } else {
+                        // all: if zero => result false, break
+                        let hit_bb = self.block("aa_hit");
+                        lines.push(format!(
+                            "br i1 %{is_zero}, label %{hit_bb}, label %{cont_bb}"
+                        ));
+                        lines.push(format!("{hit_bb}:"));
+                        lines.push(format!("store i64 0, ptr %{res_slot}"));
+                        lines.push(format!("br label %{done_bb}"));
+                    }
+                    lines.push(format!("{cont_bb}:"));
+                    let next = self.temp("aa_next");
+                    lines.push(format!("%{next} = add i64 %{iv}, 1"));
+                    lines.push(format!("store i64 %{next}, ptr %{idx}"));
+                    lines.push(format!("br label %{cond_bb}"));
+                    lines.push(format!("{done_bb}:"));
+                    let out = self.temp("aa_out");
+                    lines.push(format!("%{out} = load i64, ptr %{res_slot}"));
+                    return CgValue::Bool(format!("%{out}"));
+                }
+                _ => panic!("any/all() form is not supported in codegen"),
+            }
+        }
+
         // `min(...)`/`max(...)` over ints and bools: fold the arguments
         // pairwise with a comparison and a select, which preserves CPython's
         // first-occurrence-on-ties. All-bool arguments fold to a bool result
@@ -5748,6 +5823,14 @@ mod tests {
         let source = "x = [3, 1, 2]\nprint(min(x))\nprint(max(x))\n";
         let items = parser::parse(source).unwrap();
         let ir = try_emit_ir(&items).expect("min/max(list) should be native-compilable");
+        assert!(ir.contains("define i64 @main"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_any_all_int_list() {
+        let source = "x = [0, 0, 1]\nprint(any(x))\nprint(all(x))\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("any/all(list) should be native-compilable");
         assert!(ir.contains("define i64 @main"), "{ir}");
     }
 
