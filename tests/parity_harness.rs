@@ -1332,7 +1332,20 @@ fn native_compiles_with_statement() {
 
 #[test]
 fn native_compiles_with_open() {
-    let source = write_local_workload("with-open", "with open('/dev/null') as f:\n    pass\n");
+    // Open a file that exists on every platform. /dev/null is Unix-only:
+    // on Windows CPython raises FileNotFoundError for it while the native
+    // open() does not check fopen's result yet (#261), so the exit
+    // statuses diverged. The test creates a data file next to the source
+    // and the workload opens it through a repo-root-relative path with
+    // forward slashes, which both platforms accept.
+    let source = write_local_workload(
+        "with-open",
+        &format!(
+            "with open('tmp/rune-parity-with-open-{}/data.txt') as f:\n    pass\n",
+            std::process::id()
+        ),
+    );
+    std::fs::write(source.parent().unwrap().join("data.txt"), "x").unwrap();
     assert_native_compiles(&source);
     assert_parity(&source);
     remove_workload(&source);
