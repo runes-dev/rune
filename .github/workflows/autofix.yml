@@ -3,6 +3,12 @@ name: autofix
 on:
   pull_request:
 
+# A new push to the same PR cancels the stale autofix run; the format
+# fix for the latest commit supersedes the previous one.
+concurrency:
+  group: autofix-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: write
 
