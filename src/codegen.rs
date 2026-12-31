@@ -210,6 +210,11 @@ struct Generator {
     /// Printed forms of literal int lists and tuples, keyed by the list
     /// pointer temp (#195).
     list_consts: HashMap<String, String>,
+    /// Opening delimiter of every list or tuple built by `list`, keyed by the
+    /// pointer temp. A tuple is the only shape whose printed form needs a
+    /// trailing comma for one element, so the runtime printer only takes the
+    /// list path when this is absent or `[`.
+    list_open: HashMap<String, char>,
     signatures: HashMap<String, Vec<String>>,
     pointer_signatures: HashMap<String, Vec<String>>,
     pointer_returns: HashMap<String, PointerReturn>,
@@ -2957,6 +2962,7 @@ impl Generator {
             lines.push(format!("store i64 {value}, ptr %{slot}"));
         }
         if let Some((open, close)) = printable {
+            self.list_open.insert(ptr.clone(), open);
             if let Some(values) = consts {
                 let joined = values.join(", ");
                 let text = if open == '(' && values.len() == 1 {
@@ -4837,6 +4843,8 @@ impl Generator {
                 "%{slot2} = getelementptr inbounds [3 x i64], ptr %{ptr}, i64 0, i64 2"
             ));
             lines.push(format!("store i64 %{rem}, ptr %{slot2}"));
+            // `divmod` returns a tuple, so its printed form uses parentheses.
+            self.list_open.insert(ptr.clone(), '(');
             return CgValue::IntList {
                 ptr,
                 len: 2,
@@ -4909,22 +4917,36 @@ impl Generator {
                             "%{temp} = call i32 (ptr, ...) @printf(ptr @{message})"
                         ));
                     }
-                    CgValue::IntList { ptr, .. } => {
-                        // A list or tuple of integer literals prints its
-                        // folded form; anything else declines (#195).
-                        let Some(text) = self.list_consts.get(ptr).cloned() else {
+                    CgValue::IntList {
+                        ptr,
+                        len,
+                        element,
+                        bools,
+                    } => {
+                        // A list of integer literals prints its folded form;
+                        // a list built at run time prints element by element.
+                        // Tuples, nested lists, mixed lists and sets keep
+                        // declining, because none of those has a printed form
+                        // this path can reproduce (#195, #244).
+                        if let Some(text) = self.list_consts.get(ptr).cloned() {
+                            let global = self.string_global(&text);
+                            let text_len = self.string_len(&global);
+                            let str_ptr = self.temp("str");
+                            lines.push(format!(
+                                "%{str_ptr} = getelementptr inbounds [{text_len} x i8], ptr @{global}, i64 0, i64 0"
+                            ));
+                            let temp = self.temp("call");
+                            lines.push(format!(
+                                "%{temp} = call i32 (ptr, ...) @printf(ptr @rune_str_raw, ptr %{str_ptr})"
+                            ));
+                        } else if element.is_none()
+                            && matches!(self.list_open.get(ptr), None | Some('[') | Some('('))
+                        {
+                            let open = self.list_open.get(ptr).copied().unwrap_or('[');
+                            self.print_int_list(lines, &format!("%{ptr}"), *len, *bools, open);
+                        } else {
                             panic!("print of this list is not supported in codegen");
-                        };
-                        let global = self.string_global(&text);
-                        let len = self.string_len(&global);
-                        let str_ptr = self.temp("str");
-                        lines.push(format!(
-                            "%{str_ptr} = getelementptr inbounds [{len} x i8], ptr @{global}, i64 0, i64 0"
-                        ));
-                        let temp = self.temp("call");
-                        lines.push(format!(
-                            "%{temp} = call i32 (ptr, ...) @printf(ptr @rune_str_raw, ptr %{str_ptr})"
-                        ));
+                        }
                     }
                     CgValue::ListPtr(_)
                     | CgValue::Dict { .. }
@@ -5180,6 +5202,109 @@ impl Generator {
             .into_iter()
             .map(|slot| slot.unwrap_or(CgValue::Int("0".to_string())))
             .collect()
+    }
+
+    /// Prints a run-time int list as `[1, 2, 3]`. The header slot at index 0
+    /// holds the count, so element `i` lives at index `i + 1`. An all-bool
+    /// list prints `True` and `False` instead of `1` and `0`.
+    fn print_int_list(
+        &mut self,
+        lines: &mut Vec<String>,
+        ptr: &str,
+        len: usize,
+        bools: bool,
+        open: char,
+    ) {
+        let is_tuple = open == '(';
+        let open_global = self.string_global(&open.to_string());
+        let close_global = self.string_global(if is_tuple { ")" } else { "]" });
+        let comma = self.string_global(", ");
+        let true_word = self.string_global("True");
+        let false_word = self.string_global("False");
+        self.print_text(lines, &open_global);
+        let index = self.temp("pl_index");
+        lines.push(format!("%{index} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{index}"));
+        let check = self.block("pl_check");
+        let body = self.block("pl_body");
+        let sep = self.block("pl_sep");
+        let no_sep = self.block("pl_nosep");
+        let next = self.block("pl_next");
+        let done = self.block("pl_done");
+        lines.push(format!("br label %{check}"));
+        lines.push(format!("{check}:"));
+        let counter = self.temp("pl_counter");
+        lines.push(format!("%{counter} = load i64, ptr %{index}"));
+        let condition = self.temp("pl_condition");
+        lines.push(format!("%{condition} = icmp slt i64 %{counter}, {len}"));
+        lines.push(format!("br i1 %{condition}, label %{body}, label %{done}"));
+        lines.push(format!("{body}:"));
+        let not_first = self.temp("pl_not_first");
+        lines.push(format!("%{not_first} = icmp ne i64 %{counter}, 0"));
+        lines.push(format!("br i1 %{not_first}, label %{sep}, label %{no_sep}"));
+        lines.push(format!("{sep}:"));
+        self.print_text(lines, &comma);
+        lines.push(format!("br label %{no_sep}"));
+        lines.push(format!("{no_sep}:"));
+        let slot = self.temp("pl_slot");
+        lines.push(format!("%{slot} = add i64 %{counter}, 1"));
+        let element = self.temp("pl_element");
+        lines.push(format!(
+            "%{element} = getelementptr inbounds i64, ptr {ptr}, i64 %{slot}"
+        ));
+        let value = self.temp("pl_value");
+        lines.push(format!("%{value} = load i64, ptr %{element}"));
+        if bools {
+            let is_false = self.temp("pl_is_false");
+            lines.push(format!("%{is_false} = icmp eq i64 %{value}, 0"));
+            let true_ptr = self.text_pointer(lines, &true_word);
+            let false_ptr = self.text_pointer(lines, &false_word);
+            let selected = self.temp("pl_selected");
+            lines.push(format!(
+                "%{selected} = select i1 %{is_false}, ptr %{false_ptr}, ptr %{true_ptr}"
+            ));
+            let call = self.temp("call");
+            lines.push(format!(
+                "%{call} = call i32 (ptr, ...) @printf(ptr @rune_str_raw, ptr %{selected})"
+            ));
+        } else {
+            let call = self.temp("call");
+            lines.push(format!(
+                "%{call} = call i32 (ptr, ...) @printf(ptr @rune_fmt_raw, i64 %{value})"
+            ));
+        }
+        lines.push(format!("br label %{next}"));
+        lines.push(format!("{next}:"));
+        let stepped = self.temp("pl_stepped");
+        lines.push(format!("%{stepped} = add i64 %{counter}, 1"));
+        lines.push(format!("store i64 %{stepped}, ptr %{index}"));
+        lines.push(format!("br label %{check}"));
+        lines.push(format!("{done}:"));
+        if is_tuple && len == 1 {
+            // Python prints a one element tuple as `(1,)`.
+            let trailing = self.string_global(",");
+            self.print_text(lines, &trailing);
+        }
+        self.print_text(lines, &close_global);
+    }
+
+    /// Emits the load of a string global's first byte pointer.
+    fn text_pointer(&mut self, lines: &mut Vec<String>, global: &str) -> String {
+        let length = self.string_len(global);
+        let pointer = self.temp("tp");
+        lines.push(format!(
+            "%{pointer} = getelementptr inbounds [{length} x i8], ptr @{global}, i64 0, i64 0"
+        ));
+        format!("%{pointer}")
+    }
+
+    /// Prints one string global through `printf`.
+    fn print_text(&mut self, lines: &mut Vec<String>, global: &str) {
+        let pointer = self.text_pointer(lines, global);
+        let call = self.temp("call");
+        lines.push(format!(
+            "%{call} = call i32 (ptr, ...) @printf(ptr @rune_str_raw, ptr {pointer})"
+        ));
     }
 
     fn string_len(&self, global: &str) -> usize {
@@ -5824,6 +5949,26 @@ mod tests {
         let items = parser::parse(source).unwrap();
         let ir = try_emit_ir(&items).expect("any/all(list) should be native-compilable");
         assert!(ir.contains("define i64 @main"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_print_of_a_runtime_list() {
+        // The element lives in a stack slot, so there is no folded printed
+        // form; the run-time printer walks the slots instead (#195).
+        let source = "a = 1\nx = [a]\nprint(x)\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("print of a runtime list should be native");
+        assert!(ir.contains("pl_check"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_print_of_a_divmod_tuple() {
+        // `divmod` returns a tuple, so the printer uses parentheses and the
+        // one element case keeps its trailing comma.
+        let source = "print(divmod(7, 2))\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("print of a divmod tuple should be native");
+        assert!(ir.contains("pl_check"), "{ir}");
     }
 
     #[test]
