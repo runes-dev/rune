@@ -65,15 +65,19 @@ fn wait_for_port(port: u16, child: &mut Child) {
 }
 
 fn http_request(port: u16, request: &str) -> String {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
-    stream.write_all(request.as_bytes()).unwrap();
-    stream.shutdown(std::net::Shutdown::Write).unwrap();
+    try_http_request(port, request).unwrap()
+}
+
+/// Like `http_request` but returns the error instead of panicking, for the
+/// callers where a refused connection means "the server is not ready yet".
+fn try_http_request(port: u16, request: &str) -> std::io::Result<String> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port))?;
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    stream.write_all(request.as_bytes())?;
+    stream.shutdown(std::net::Shutdown::Write)?;
     let mut response = String::new();
     let _ = stream.read_to_string(&mut response);
-    response
+    Ok(response)
 }
 
 fn body(response: &str) -> &str {
@@ -197,13 +201,20 @@ def hello(request):
 routes = [("GET", "/hello", hello)]
 "#,
     );
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // The watcher kills the old server and spawns a new one on every
+    // change, so the port is briefly closed mid-restart and a refused
+    // connection here means "not ready yet", not a failure; slow CI
+    // runners can also need more than five seconds to restart.
+    let deadline = Instant::now() + Duration::from_secs(15);
     let mut after = String::new();
     while Instant::now() < deadline {
-        let response = http_request(port, "GET /hello HTTP/1.1\r\nHost: localhost\r\n\r\n");
-        if body(&response) == "after" {
-            after = response;
-            break;
+        if let Ok(response) =
+            try_http_request(port, "GET /hello HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        {
+            if body(&response) == "after" {
+                after = response;
+                break;
+            }
         }
         thread::sleep(Duration::from_millis(50));
     }
