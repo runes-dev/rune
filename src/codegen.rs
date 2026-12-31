@@ -4492,15 +4492,80 @@ impl Generator {
         // pairwise with a comparison and a select, which preserves CPython's
         // first-occurrence-on-ties. All-bool arguments fold to a bool result
         // (so `max(True, False)` prints `True`); mixed int/bool declines,
-        // because CPython returns the winning argument's own type. CPython
-        // requires two or more positional arguments (a single argument must
-        // be an iterable, which does not lower yet), so anything else
-        // declines; a user-defined min/max keeps the generic path.
+        // because CPython returns the winning argument's own type. A single
+        // iterable argument is supported for int/bool lists (common case).
+        // A user-defined min/max keeps the generic path.
         if (resolved_name == "min" || resolved_name == "max")
             && !self.signatures.contains_key(resolved_name)
         {
+            let is_min = resolved_name == "min";
+            // Single iterable argument: min([..]) / max([..]) over int/bool list.
+            if evaluated.len() == 1 && evaluated[0].0.is_none() {
+                if let CgValue::IntList {
+                    ptr, len, bools, ..
+                } = &evaluated[0].1
+                {
+                    if *len == 0 {
+                        panic!("min/max() arg is an empty sequence");
+                    }
+                    let ptr = ptr.clone();
+                    let len = *len;
+                    let bools = *bools;
+                    let acc_slot = self.temp("minmax_acc");
+                    lines.push(format!("%{acc_slot} = alloca i64"));
+                    // load first element
+                    let first_ptr = self.temp("mm_ptr0");
+                    lines.push(format!(
+                        "%{first_ptr} = getelementptr inbounds i64, ptr %{ptr}, i64 0"
+                    ));
+                    let first = self.temp("mm_val0");
+                    lines.push(format!("%{first} = load i64, ptr %{first_ptr}"));
+                    lines.push(format!("store i64 %{first}, ptr %{acc_slot}"));
+                    let idx = self.temp("mm_i");
+                    lines.push(format!("%{idx} = alloca i64"));
+                    lines.push(format!("store i64 1, ptr %{idx}"));
+                    let cond_bb = self.block("mm_cond");
+                    let body_bb = self.block("mm_body");
+                    let done_bb = self.block("mm_done");
+                    lines.push(format!("br label %{cond_bb}"));
+                    lines.push(format!("{cond_bb}:"));
+                    let i_val = self.temp("mm_iv");
+                    lines.push(format!("%{i_val} = load i64, ptr %{idx}"));
+                    let cmp = self.temp("mm_cmp");
+                    lines.push(format!("%{cmp} = icmp slt i64 %{i_val}, {len}"));
+                    lines.push(format!("br i1 %{cmp}, label %{body_bb}, label %{done_bb}"));
+                    lines.push(format!("{body_bb}:"));
+                    let ep = self.temp("mm_ep");
+                    lines.push(format!(
+                        "%{ep} = getelementptr inbounds i64, ptr %{ptr}, i64 %{i_val}"
+                    ));
+                    let ev = self.temp("mm_ev");
+                    lines.push(format!("%{ev} = load i64, ptr %{ep}"));
+                    let cur = self.temp("mm_cur");
+                    lines.push(format!("%{cur} = load i64, ptr %{acc_slot}"));
+                    let cond = self.temp("minmax_cond");
+                    let op = if is_min { "sle" } else { "sge" };
+                    lines.push(format!("%{cond} = icmp {op} i64 {cur}, %{ev}"));
+                    let chosen = self.temp("minmax_sel");
+                    lines.push(format!(
+                        "%{chosen} = select i1 %{cond}, i64 {cur}, i64 %{ev}"
+                    ));
+                    lines.push(format!("store i64 %{chosen}, ptr %{acc_slot}"));
+                    let next_i = self.temp("mm_next");
+                    lines.push(format!("%{next_i} = add i64 %{i_val}, 1"));
+                    lines.push(format!("store i64 %{next_i}, ptr %{idx}"));
+                    lines.push(format!("br label %{cond_bb}"));
+                    lines.push(format!("{done_bb}:"));
+                    let out = self.temp("mm_out");
+                    lines.push(format!("%{out} = load i64, ptr %{acc_slot}"));
+                    if bools {
+                        return CgValue::Bool(format!("%{out}"));
+                    }
+                    return CgValue::Int(format!("%{out}"));
+                }
+            }
             if evaluated.len() < 2 || evaluated.iter().any(|(arg_name, _)| arg_name.is_some()) {
-                panic!("min/max take two or more positional arguments");
+                panic!("min/max form is not supported in codegen");
             }
             let all_int = evaluated
                 .iter()
@@ -4512,7 +4577,6 @@ impl Generator {
                 panic!("min/max of mixed int and bool values is not supported");
             }
             let values: Vec<String> = evaluated.iter().map(|(_, value)| value.as_int()).collect();
-            let is_min = resolved_name == "min";
             let mut acc = values[0].clone();
             for next in &values[1..] {
                 let cond = self.temp("minmax_cond");
@@ -5676,6 +5740,14 @@ mod tests {
         let source = "d = {1: 10, 2: 20, 3: 30}\nprint(len(d))\n";
         let items = parser::parse(source).unwrap();
         let ir = try_emit_ir(&items).expect("len(dict) should be native-compilable");
+        assert!(ir.contains("define i64 @main"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_min_max_of_int_list() {
+        let source = "x = [3, 1, 2]\nprint(min(x))\nprint(max(x))\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("min/max(list) should be native-compilable");
         assert!(ir.contains("define i64 @main"), "{ir}");
     }
 
