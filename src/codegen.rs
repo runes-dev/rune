@@ -469,6 +469,7 @@ impl Generator {
             "declare ptr @strcat(ptr, ptr)".to_string(),
             "declare i64 @strlen(ptr)".to_string(),
             "declare i32 @strcmp(ptr, ptr)".to_string(),
+            "declare i32 @strncmp(ptr, ptr, i64)".to_string(),
             "declare ptr @strstr(ptr, ptr)".to_string(),
             "declare ptr @strcpy(ptr, ptr)".to_string(),
             "declare void @memcpy(ptr, ptr, i64)".to_string(),
@@ -2625,6 +2626,21 @@ impl Generator {
                     "%{call} = call ptr @rune_{method_name}(ptr {operand})"
                 ));
                 return CgValue::StrPtr(format!("%{call}"));
+            }
+            if matches!(name, "startswith" | "endswith")
+                && args.len() == 1
+                && args[0].name.is_none()
+            {
+                let argument = self.expression(lines, &args[0].value, env);
+                let prefix = match &argument {
+                    CgValue::Str(global) => Some(format!("@{global}")),
+                    CgValue::StrPtr(pointer) => Some(pointer.clone()),
+                    _ => None,
+                };
+                let Some(prefix) = prefix else {
+                    panic!("startswith and endswith need a string argument");
+                };
+                return self.str_prefix(lines, &operand, &prefix, name == "endswith");
             }
             panic!("method call on string not supported: {name}");
         }
@@ -5426,6 +5442,58 @@ impl Generator {
             .collect()
     }
 
+    /// Lowers `startswith` and `endswith` on two native strings.
+    ///
+    /// `startswith` compares the first `strlen(prefix)` bytes. `endswith`
+    /// first proves the subject is at least as long as the suffix, because a
+    /// shorter subject would make the offset negative; the proof gates the
+    /// result through `and`, so the offset is clamped to zero and the
+    /// comparison never reads before the buffer.
+    fn str_prefix(
+        &mut self,
+        lines: &mut Vec<String>,
+        subject: &str,
+        prefix: &str,
+        is_suffix: bool,
+    ) -> CgValue {
+        let prefix_len = self.temp("sp_prefix_len");
+        lines.push(format!("%{prefix_len} = call i64 @strlen(ptr {prefix})"));
+        if !is_suffix {
+            let compared = self.temp("sp_cmp");
+            lines.push(format!(
+                "%{compared} = call i32 @strncmp(ptr {subject}, ptr {prefix}, i64 %{prefix_len})"
+            ));
+            let matched = self.temp("sp_match");
+            lines.push(format!("%{matched} = icmp eq i32 %{compared}, 0"));
+            return CgValue::Bool(format!("%{matched}"));
+        }
+        let subject_len = self.temp("sp_subject_len");
+        lines.push(format!("%{subject_len} = call i64 @strlen(ptr {subject})"));
+        let long_enough = self.temp("sp_long_enough");
+        lines.push(format!(
+            "%{long_enough} = icmp uge i64 %{subject_len}, %{prefix_len}"
+        ));
+        let offset = self.temp("sp_offset");
+        lines.push(format!("%{offset} = sub i64 %{subject_len}, %{prefix_len}"));
+        let safe_offset = self.temp("sp_safe_offset");
+        lines.push(format!(
+            "%{safe_offset} = select i1 %{long_enough}, i64 %{offset}, i64 0"
+        ));
+        let tail = self.temp("sp_tail");
+        lines.push(format!(
+            "%{tail} = getelementptr inbounds i8, ptr {subject}, i64 %{safe_offset}"
+        ));
+        let compared = self.temp("sp_cmp");
+        lines.push(format!(
+            "%{compared} = call i32 @strncmp(ptr %{tail}, ptr {prefix}, i64 %{prefix_len})"
+        ));
+        let matched = self.temp("sp_match");
+        lines.push(format!("%{matched} = icmp eq i32 %{compared}, 0"));
+        let result = self.temp("sp_result");
+        lines.push(format!("%{result} = and i1 %{long_enough}, %{matched}"));
+        CgValue::Bool(format!("%{result}"))
+    }
+
     /// True when an expression is built only from integer literals, the loop
     /// target and integer arithmetic, which always evaluates to an int. A
     /// call, an attribute or a subscript could hand back a bool, so those
@@ -6195,6 +6263,23 @@ mod tests {
         let items = parser::parse(source).unwrap();
         let ir = try_emit_ir(&items).expect("any/all(list) should be native-compilable");
         assert!(ir.contains("define i64 @main"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_str_startswith_and_endswith() {
+        let source = "print('hello'.startswith('he'))\nprint('hello'.endswith('lo'))\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("startswith/endswith should be native");
+        assert!(ir.contains("@strncmp"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_str_startswith_of_a_non_string() {
+        // CPython raises TypeError for a non-string argument, so the source
+        // declines instead of comparing bytes.
+        let source = "print('abc'.startswith(1))\n";
+        let items = parser::parse(source).unwrap();
+        assert_eq!(try_emit_ir(&items), None);
     }
 
     #[test]

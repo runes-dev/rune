@@ -1684,6 +1684,33 @@ fn native_compiles_raise_bare() {
 }
 
 #[test]
+fn native_compiles_str_startswith_and_endswith() {
+    // The subject and the prefix are both native strings, so the comparison
+    // runs on bytes; the suffix path proves the subject is long enough
+    // before it offsets into it.
+    let source = write_local_workload(
+        "str-prefix",
+        "print('hello'.startswith('he'))\nprint('hello'.startswith('xyz'))\nprint('hello'.endswith('lo'))\nprint('hello'.endswith('he'))\nprint('abc'.endswith('abcdef'))\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_str_prefix_on_empty_and_whole_strings() {
+    // An empty prefix or suffix is true, and a suffix as long as the subject
+    // still matches.
+    let source = write_local_workload(
+        "str-prefix-edge",
+        "print('hello'.startswith(''))\nprint('hello'.endswith(''))\nprint('hello'.endswith('hello'))\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_print_of_a_list_comprehension() {
     // The comprehension result keeps its count in the header slot, so the
     // printer walks the elements at run time instead of declining (#195).

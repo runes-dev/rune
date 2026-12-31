@@ -494,6 +494,17 @@ impl Checker<'_> {
         if self.is_string(object) && matches!(name, "upper" | "lower") && args.is_empty() {
             return false;
         }
+        // `startswith(prefix)` and `endswith(suffix)` compare against one
+        // string argument. A non-string argument would raise TypeError in
+        // CPython, so it declines here rather than miscompile.
+        if self.is_string(object)
+            && matches!(name, "startswith" | "endswith")
+            && args.len() == 1
+            && args[0].name.is_none()
+            && self.is_string(&args[0].value)
+        {
+            return false;
+        }
         let class_name = match object {
             Expr::Name(base) => self.instances.get(base).cloned(),
             _ => None,
