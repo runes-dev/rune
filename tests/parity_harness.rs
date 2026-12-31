@@ -1684,6 +1684,32 @@ fn native_compiles_raise_bare() {
 }
 
 #[test]
+fn native_compiles_print_of_a_list_comprehension() {
+    // The comprehension result keeps its count in the header slot, so the
+    // printer walks the elements at run time instead of declining (#195).
+    let source = write_local_workload(
+        "listcomp-print",
+        "items = [1, 2, 3]\nprint([x * 2 for x in items])\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_print_of_a_bool_list_comprehension() {
+    // A bool element expression keeps the bool-ness of the result, so the
+    // list prints True and False like CPython.
+    let source = write_local_workload(
+        "listcomp-print-bool",
+        "print([x > 1 for x in [1, 2]])\nprint([x for x in [True, False]])\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_sorted_of_an_int_list() {
     // `sorted` copies the elements into a fresh buffer and insertion-sorts
     // it, which is stable like CPython's `sorted`; the source list keeps its
