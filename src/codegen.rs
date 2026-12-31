@@ -4486,6 +4486,167 @@ impl Generator {
             return value;
         }
 
+        // `sorted(list)` over a native int/bool list: copy the elements into
+        // a fresh buffer and insertion-sort it, which is stable like
+        // CPython's `sorted`. Index 0 of the buffer holds the count, so the
+        // elements live at index 1 and up. A user-defined `sorted` keeps the
+        // generic path; a nested or mixed list declines.
+        if resolved_name == "sorted" && !self.signatures.contains_key(resolved_name) {
+            if evaluated.len() != 1 || evaluated[0].0.is_some() {
+                panic!("sorted() form is not supported in codegen");
+            }
+            let (source, len, bools, element) = match &evaluated[0].1 {
+                CgValue::IntList {
+                    ptr,
+                    len,
+                    element,
+                    bools,
+                } => (ptr.clone(), *len, *bools, element.clone()),
+                _ => panic!("sorted() expects an int list in codegen"),
+            };
+            if element.is_some() {
+                panic!("sorted() of a nested or mixed list is not compiled");
+            }
+            let out = self.temp("sorted_out");
+            let width = len + 1;
+            lines.push(format!("%{out} = call ptr @malloc(i64 {})", width * 8));
+            let header = self.temp("sorted_header");
+            lines.push(format!(
+                "%{header} = getelementptr inbounds i64, ptr %{out}, i64 0"
+            ));
+            lines.push(format!("store i64 {len}, ptr %{header}"));
+            let index = self.temp("sorted_index");
+            lines.push(format!("%{index} = alloca i64"));
+            lines.push(format!("store i64 0, ptr %{index}"));
+            let copy_check = self.block("sorted_copy_check");
+            let copy_body = self.block("sorted_copy_body");
+            let sort_start = self.block("sorted_sort_start");
+            lines.push(format!("br label %{copy_check}"));
+            lines.push(format!("{copy_check}:"));
+            let counter = self.temp("sorted_counter");
+            lines.push(format!("%{counter} = load i64, ptr %{index}"));
+            let condition = self.temp("sorted_condition");
+            lines.push(format!("%{condition} = icmp slt i64 %{counter}, {len}"));
+            lines.push(format!(
+                "br i1 %{condition}, label %{copy_body}, label %{sort_start}"
+            ));
+            lines.push(format!("{copy_body}:"));
+            let slot = self.temp("sorted_slot");
+            lines.push(format!("%{slot} = add i64 %{counter}, 1"));
+            let from = self.temp("sorted_from");
+            lines.push(format!(
+                "%{from} = getelementptr inbounds i64, ptr %{source}, i64 %{slot}"
+            ));
+            let value = self.temp("sorted_value");
+            lines.push(format!("%{value} = load i64, ptr %{from}"));
+            let to = self.temp("sorted_to");
+            lines.push(format!(
+                "%{to} = getelementptr inbounds i64, ptr %{out}, i64 %{slot}"
+            ));
+            lines.push(format!("store i64 %{value}, ptr %{to}"));
+            let stepped = self.temp("sorted_stepped");
+            lines.push(format!("%{stepped} = add i64 %{counter}, 1"));
+            lines.push(format!("store i64 %{stepped}, ptr %{index}"));
+            lines.push(format!("br label %{copy_check}"));
+            lines.push(format!("{sort_start}:"));
+            lines.push(format!("store i64 1, ptr %{index}"));
+            let outer_check = self.block("sorted_outer_check");
+            let outer_body = self.block("sorted_outer_body");
+            let inner_check = self.block("sorted_inner_check");
+            let inner_cond = self.block("sorted_inner_cond");
+            let inner_shift = self.block("sorted_inner_shift");
+            let inner_place = self.block("sorted_inner_place");
+            let done = self.block("sorted_done");
+            lines.push(format!("br label %{outer_check}"));
+            lines.push(format!("{outer_check}:"));
+            let outer = self.temp("sorted_outer");
+            lines.push(format!("%{outer} = load i64, ptr %{index}"));
+            let outer_condition = self.temp("sorted_outer_condition");
+            // The elements live at index 1 through len, so the walk covers
+            // every position up to and including the last one.
+            lines.push(format!(
+                "%{outer_condition} = icmp slt i64 %{outer}, {}",
+                len + 1
+            ));
+            lines.push(format!(
+                "br i1 %{outer_condition}, label %{outer_body}, label %{done}"
+            ));
+            lines.push(format!("{outer_body}:"));
+            let key_slot = self.temp("sorted_key_slot");
+            lines.push(format!("%{key_slot} = alloca i64"));
+            let key_gep = self.temp("sorted_key_gep");
+            lines.push(format!(
+                "%{key_gep} = getelementptr inbounds i64, ptr %{out}, i64 %{outer}"
+            ));
+            let key = self.temp("sorted_key");
+            lines.push(format!("%{key} = load i64, ptr %{key_gep}"));
+            lines.push(format!("store i64 %{key}, ptr %{key_slot}"));
+            let walker = self.temp("sorted_walker");
+            lines.push(format!("%{walker} = alloca i64"));
+            let first = self.temp("sorted_first");
+            lines.push(format!("%{first} = sub i64 %{outer}, 1"));
+            lines.push(format!("store i64 %{first}, ptr %{walker}"));
+            lines.push(format!("br label %{inner_check}"));
+            lines.push(format!("{inner_check}:"));
+            let here = self.temp("sorted_here");
+            lines.push(format!("%{here} = load i64, ptr %{walker}"));
+            // Index 0 holds the count, so the walk stops at index 1.
+            let inside = self.temp("sorted_inside");
+            lines.push(format!("%{inside} = icmp sge i64 %{here}, 1"));
+            lines.push(format!(
+                "br i1 %{inside}, label %{inner_cond}, label %{inner_place}"
+            ));
+            lines.push(format!("{inner_cond}:"));
+            let here_gep = self.temp("sorted_here_gep");
+            lines.push(format!(
+                "%{here_gep} = getelementptr inbounds i64, ptr %{out}, i64 %{here}"
+            ));
+            let carried = self.temp("sorted_carried");
+            lines.push(format!("%{carried} = load i64, ptr %{here_gep}"));
+            let key_value = self.temp("sorted_key_value");
+            lines.push(format!("%{key_value} = load i64, ptr %{key_slot}"));
+            let larger = self.temp("sorted_larger");
+            lines.push(format!("%{larger} = icmp sgt i64 %{carried}, %{key_value}"));
+            lines.push(format!(
+                "br i1 %{larger}, label %{inner_shift}, label %{inner_place}"
+            ));
+            lines.push(format!("{inner_shift}:"));
+            let moved = self.temp("sorted_moved");
+            lines.push(format!("%{moved} = add i64 %{here}, 1"));
+            let move_gep = self.temp("sorted_move_gep");
+            lines.push(format!(
+                "%{move_gep} = getelementptr inbounds i64, ptr %{out}, i64 %{moved}"
+            ));
+            lines.push(format!("store i64 %{carried}, ptr %{move_gep}"));
+            let back = self.temp("sorted_back");
+            lines.push(format!("%{back} = sub i64 %{here}, 1"));
+            lines.push(format!("store i64 %{back}, ptr %{walker}"));
+            lines.push(format!("br label %{inner_check}"));
+            lines.push(format!("{inner_place}:"));
+            let place_walker = self.temp("sorted_place_walker");
+            lines.push(format!("%{place_walker} = load i64, ptr %{walker}"));
+            let place_slot = self.temp("sorted_place_slot");
+            lines.push(format!("%{place_slot} = add i64 %{place_walker}, 1"));
+            let place_gep = self.temp("sorted_place_gep");
+            lines.push(format!(
+                "%{place_gep} = getelementptr inbounds i64, ptr %{out}, i64 %{place_slot}"
+            ));
+            let place_key = self.temp("sorted_place_key");
+            lines.push(format!("%{place_key} = load i64, ptr %{key_slot}"));
+            lines.push(format!("store i64 %{place_key}, ptr %{place_gep}"));
+            let next_outer = self.temp("sorted_next_outer");
+            lines.push(format!("%{next_outer} = add i64 %{outer}, 1"));
+            lines.push(format!("store i64 %{next_outer}, ptr %{index}"));
+            lines.push(format!("br label %{outer_check}"));
+            lines.push(format!("{done}:"));
+            return CgValue::IntList {
+                ptr: out,
+                len,
+                element: None,
+                bools,
+            };
+        }
+
         // `any(list)` / `all(list)` over native int/bool lists: loop over
         // elements and short-circuit on the decisive value. A user-defined
         // any/all keeps the generic path; unsupported forms decline.
@@ -5949,6 +6110,23 @@ mod tests {
         let items = parser::parse(source).unwrap();
         let ir = try_emit_ir(&items).expect("any/all(list) should be native-compilable");
         assert!(ir.contains("define i64 @main"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_sorted_of_an_int_list() {
+        let source = "xs = [3, 1, 2]\nprint(sorted(xs))\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("sorted(list) should be native-compilable");
+        assert!(ir.contains("sorted_inner_shift"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_sorted_of_a_mixed_list() {
+        // A mixed bool/int list has no per element bool-ness, so sorting it
+        // would print numbers for True elements.
+        let source = "print(sorted([True, 0]))\n";
+        let items = parser::parse(source).unwrap();
+        assert_eq!(try_emit_ir(&items), None);
     }
 
     #[test]
