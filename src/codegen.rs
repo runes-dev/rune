@@ -215,6 +215,10 @@ struct Generator {
     /// trailing comma for one element, so the runtime printer only takes the
     /// list path when this is absent or `[`.
     list_open: HashMap<String, char>,
+    /// Whether every element of a run-time list is a bool, keyed by the list
+    /// pointer. A comprehension over a bool list keeps the bool-ness of its
+    /// elements, so the printer can render `True` and `False`.
+    list_bools: HashMap<String, bool>,
     signatures: HashMap<String, Vec<String>>,
     pointer_signatures: HashMap<String, Vec<String>>,
     pointer_returns: HashMap<String, PointerReturn>,
@@ -3118,6 +3122,21 @@ impl Generator {
         env: &mut Env,
     ) -> CgValue {
         let source = self.expression(lines, iterable, env);
+        // Bool-ness of the source decides how the result prints when the
+        // element is the loop target itself. A nested, mixed or set element
+        // has no single bool-ness, so the result stays unprintable.
+        let source_bools = match &source {
+            CgValue::IntList {
+                element: None,
+                bools,
+                ..
+            } => Some(*bools),
+            CgValue::ListPtr(pointer) => self
+                .list_bools
+                .get(pointer.trim_start_matches('%'))
+                .copied(),
+            _ => None,
+        };
         let (base, len) = match source {
             CgValue::IntList { ptr, len, .. } => (format!("%{ptr}"), len.to_string()),
             CgValue::ListPtr(pointer) => {
@@ -3154,6 +3173,11 @@ impl Generator {
         let do_add = self.block("lc_do_add");
         let skip = self.block("lc_skip");
         let done = self.block("lc_done");
+        // Whether any element expression produced a bool, and whether the
+        // element is the loop target itself, which inherits the source
+        // list's bool-ness.
+        let mut element_is_bool = false;
+        let is_loop_target = matches!(element, Expr::Name(name) if name == target);
 
         lines.push(format!("br label %{check}"));
         lines.push(format!("{check}:"));
@@ -3186,6 +3210,8 @@ impl Generator {
 
         lines.push(format!("{do_add}:"));
         let elem_val = self.expression(lines, element, env);
+        // A bool element expression makes every element a bool.
+        element_is_bool |= matches!(elem_val, CgValue::Bool(_));
         let elem_val_i = self.as_i64(lines, elem_val);
         let count = self.temp("lc_count_load");
         lines.push(format!("%{count} = load i64, ptr %{count_reg}"));
@@ -3220,6 +3246,24 @@ impl Generator {
                 bools: false,
             }
         } else {
+            // Record the bool-ness only when it is proven: a bool element
+            // expression, or the loop target over a list of known bool-ness.
+            // Anything else stays unprintable rather than risk printing a
+            // `1` where Python prints `True`.
+            let bools = if element_is_bool {
+                Some(true)
+            } else if is_loop_target {
+                source_bools
+            } else if Self::arithmetic_over_target(element, target) {
+                // Arithmetic over the loop target and integer literals always
+                // yields an int, so the list prints numbers.
+                Some(false)
+            } else {
+                None
+            };
+            if let Some(bools) = bools {
+                self.list_bools.insert(ptr.clone(), bools);
+            }
             CgValue::ListPtr(format!("%{ptr}"))
         }
     }
@@ -5104,15 +5148,32 @@ impl Generator {
                             && matches!(self.list_open.get(ptr), None | Some('[') | Some('('))
                         {
                             let open = self.list_open.get(ptr).copied().unwrap_or('[');
-                            self.print_int_list(lines, &format!("%{ptr}"), *len, *bools, open);
+                            self.print_int_list(
+                                lines,
+                                &format!("%{ptr}"),
+                                &len.to_string(),
+                                *bools,
+                                open,
+                            );
                         } else {
                             panic!("print of this list is not supported in codegen");
                         }
                     }
-                    CgValue::ListPtr(_)
-                    | CgValue::Dict { .. }
-                    | CgValue::Fn { .. }
-                    | CgValue::Instance { .. } => {
+                    CgValue::ListPtr(pointer) => {
+                        // A run-time list keeps its count in the header slot,
+                        // so the printer loads it before walking the elements.
+                        let Some(bools) = self
+                            .list_bools
+                            .get(pointer.trim_start_matches('%'))
+                            .copied()
+                        else {
+                            panic!("print of this list is not supported in codegen");
+                        };
+                        let count = self.temp("lp_count");
+                        lines.push(format!("%{count} = load i64, ptr {pointer}"));
+                        self.print_int_list(lines, pointer, &format!("%{count}"), bools, '[');
+                    }
+                    CgValue::Dict { .. } | CgValue::Fn { .. } | CgValue::Instance { .. } => {
                         panic!("print of this value not supported in codegen")
                     }
                 }
@@ -5365,6 +5426,30 @@ impl Generator {
             .collect()
     }
 
+    /// True when an expression is built only from integer literals, the loop
+    /// target and integer arithmetic, which always evaluates to an int. A
+    /// call, an attribute or a subscript could hand back a bool, so those
+    /// stay out and the list declines instead of guessing.
+    fn arithmetic_over_target(element: &Expr, target: &str) -> bool {
+        match element {
+            Expr::Int(_) => true,
+            Expr::Neg(inner) => Self::arithmetic_over_target(inner, target),
+            Expr::Name(name) => name == target,
+            Expr::Binary { op, left, right } => {
+                matches!(
+                    op,
+                    BinaryOp::Add
+                        | BinaryOp::Sub
+                        | BinaryOp::Mul
+                        | BinaryOp::Mod
+                        | BinaryOp::FloorDiv
+                ) && Self::arithmetic_over_target(left, target)
+                    && Self::arithmetic_over_target(right, target)
+            }
+            _ => false,
+        }
+    }
+
     /// Prints a run-time int list as `[1, 2, 3]`. The header slot at index 0
     /// holds the count, so element `i` lives at index `i + 1`. An all-bool
     /// list prints `True` and `False` instead of `1` and `0`.
@@ -5372,7 +5457,7 @@ impl Generator {
         &mut self,
         lines: &mut Vec<String>,
         ptr: &str,
-        len: usize,
+        len: &str,
         bools: bool,
         open: char,
     ) {
@@ -5441,7 +5526,7 @@ impl Generator {
         lines.push(format!("store i64 %{stepped}, ptr %{index}"));
         lines.push(format!("br label %{check}"));
         lines.push(format!("{done}:"));
-        if is_tuple && len == 1 {
+        if is_tuple && len == "1" {
             // Python prints a one element tuple as `(1,)`.
             let trailing = self.string_global(",");
             self.print_text(lines, &trailing);
@@ -6110,6 +6195,35 @@ mod tests {
         let items = parser::parse(source).unwrap();
         let ir = try_emit_ir(&items).expect("any/all(list) should be native-compilable");
         assert!(ir.contains("define i64 @main"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_print_of_a_list_comprehension() {
+        // The comprehension result carries its count in the header slot, so
+        // the printer loads it before walking the elements.
+        let source = "items = [1, 2, 3]\nprint([x * 2 for x in items])\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("print of a list comp should be native");
+        assert!(ir.contains("lp_count"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_print_of_a_bool_list_comprehension() {
+        // A bool element expression keeps the bool-ness, so the list prints
+        // True and False rather than 1 and 0.
+        let source = "print([x > 1 for x in [1, 2]])\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("print of a bool list comp should be native");
+        assert!(ir.contains("pl_is_false"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_print_of_an_unknown_list_comprehension() {
+        // A call element could hand back a bool, so the list stays
+        // unprintable instead of risking a wrong True for a 1.
+        let source = "def f(x):\n    return x\nitems = [1]\nprint([f(x) for x in items])\n";
+        let items = parser::parse(source).unwrap();
+        assert_eq!(try_emit_ir(&items), None);
     }
 
     #[test]
