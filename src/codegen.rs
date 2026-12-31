@@ -67,6 +67,23 @@ enum PointerReturn {
 }
 
 impl CgValue {
+    fn matches_builtin_type(&self, name: &str) -> Option<bool> {
+        let result = match name {
+            "int" => matches!(self, CgValue::Int(_) | CgValue::Bool(_)),
+            "bool" => matches!(self, CgValue::Bool(_)),
+            "float" => matches!(self, CgValue::Float(_)),
+            "str" => matches!(self, CgValue::Str(_) | CgValue::StrPtr(_)),
+            "list" => matches!(self, CgValue::IntList { .. } | CgValue::ListPtr(_)),
+            "dict" => matches!(self, CgValue::Dict { .. }),
+            "tuple" => false, // no tuple runtime value in native CgValue today
+            "range" => false, // range lowered to list in native path
+            "object" => true,
+            "function" => matches!(self, CgValue::Fn { .. }),
+            _ => return None,
+        };
+        Some(result)
+    }
+
     fn as_int(&self) -> String {
         match self {
             CgValue::Int(value) => value.clone(),
@@ -4327,6 +4344,80 @@ impl Generator {
         args: &[crate::ast::Argument],
         env: &mut Env,
     ) -> CgValue {
+        // Resolve a lambda stored in a variable to its synthetic function name.
+        let resolved_name: String = if let Some(CgValue::Fn { name: fn_name, .. }) = env.get(name) {
+            fn_name.clone()
+        } else {
+            name.to_string()
+        };
+        let resolved_name = resolved_name.as_str();
+
+        // `isinstance(value, type)` for builtin type names that the native
+        // path already represents. Evaluate only the value arg; the type arg
+        // is inspected as syntax because builtin type names are not runtime
+        // values in the native subset. Decline when the type name is shadowed
+        // by a local/slot/signature so a user binding is never misread as a
+        // builtin type object.
+        if resolved_name == "isinstance" && !self.signatures.contains_key("isinstance") {
+            if args.len() == 2 && args[0].name.is_none() && args[1].name.is_none() {
+                let is_unshadowed =
+                    |tn: &str,
+                     env: &Env,
+                     slots: &HashMap<String, IntSlot>,
+                     sigs: &HashMap<String, Vec<String>>| {
+                        matches!(
+                            tn,
+                            "int"
+                                | "bool"
+                                | "float"
+                                | "str"
+                                | "list"
+                                | "dict"
+                                | "tuple"
+                                | "range"
+                                | "object"
+                                | "function"
+                        ) && !env.contains_key(tn)
+                            && !slots.contains_key(tn)
+                            && !sigs.contains_key(tn)
+                    };
+                let value = self.expression(lines, &args[0].value, env);
+                if let crate::ast::Expr::Name(type_name) = &args[1].value {
+                    if is_unshadowed(type_name, env, &self.slots, &self.signatures) {
+                        if let Some(result) = Self::isinstance_builtin(&value, type_name) {
+                            return CgValue::Bool(if result { "1" } else { "0" }.to_string());
+                        }
+                    }
+                }
+                if let crate::ast::Expr::Tuple(items) = &args[1].value {
+                    let mut all_known = true;
+                    let mut any_match = false;
+                    for item in items {
+                        let crate::ast::Expr::Name(tn) = item else {
+                            all_known = false;
+                            break;
+                        };
+                        if !is_unshadowed(tn, env, &self.slots, &self.signatures) {
+                            all_known = false;
+                            break;
+                        }
+                        match Self::isinstance_builtin(&value, tn) {
+                            Some(true) => any_match = true,
+                            Some(false) => {}
+                            None => {
+                                all_known = false;
+                                break;
+                            }
+                        }
+                    }
+                    if all_known {
+                        return CgValue::Bool(if any_match { "1" } else { "0" }.to_string());
+                    }
+                }
+            }
+            panic!("isinstance() form is not supported in codegen");
+        }
+
         let mut evaluated = Vec::with_capacity(args.len());
         for arg in args {
             evaluated.push((arg.name.clone(), self.expression(lines, &arg.value, env)));
@@ -4346,12 +4437,7 @@ impl Generator {
                 pointer: format!("%{call}"),
             };
         }
-        // Resolve a lambda stored in a variable to its synthetic function name.
-        let resolved_name = if let Some(CgValue::Fn { name: fn_name, .. }) = env.get(name) {
-            fn_name.as_str()
-        } else {
-            name
-        };
+
         // `abs(x)` on an int: negate when negative through the shared
         // overflow check, so the most negative i64 raises OverflowError like
         // every other overflow path. A user-defined `abs` keeps the generic
@@ -4973,6 +5059,10 @@ impl Generator {
         panic!("unknown string global: {global}")
     }
 
+    fn isinstance_builtin(value: &CgValue, type_name: &str) -> Option<bool> {
+        value.matches_builtin_type(type_name)
+    }
+
     fn temp(&mut self, prefix: &str) -> String {
         let value = self.next;
         self.next += 1;
@@ -5549,6 +5639,29 @@ mod tests {
         let items = parser::parse(source).unwrap();
         let ir = try_emit_ir(&items).expect("try/raise should be native-compilable");
         assert!(ir.contains("define i64 @main"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_isinstance_builtin_type() {
+        let source = "print(isinstance(1, int))\nprint(isinstance(True, bool))\nprint(isinstance('a', str))\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("isinstance builtin types should be native-compilable");
+        assert!(ir.contains("define i64 @main"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_isinstance_tuple_types() {
+        let source = "print(isinstance(1, (str, int)))\nprint(isinstance(True, (str, list)))\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("isinstance tuple types should be native-compilable");
+        assert!(ir.contains("define i64 @main"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_dynamic_isinstance_type_name() {
+        let source = "t = int\nprint(isinstance(1, t))\n";
+        let items = parser::parse(source).unwrap();
+        assert_eq!(try_emit_ir(&items), None);
     }
 
     #[test]
