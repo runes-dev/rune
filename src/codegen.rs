@@ -1137,42 +1137,34 @@ impl Generator {
                     }
                 }
                 Stmt::Raise(Some(expr)) => {
+                    // A raise with no handler in this function has no native
+                    // rendering: CPython prints a traceback with the file, the
+                    // line and the source text, and the compiled path carries
+                    // none of those yet. Decline so the interpreter renders the
+                    // real traceback instead of a message that is not Python's.
+                    let Some(handler_label) = self.handler_stack.last().cloned() else {
+                        panic!("an unhandled raise is not compiled");
+                    };
                     let value = self.expression(lines, expr, env);
                     let value_i = self.as_i64(lines, value);
                     if let Some(slot) = &self.exception_slot {
                         lines.push(format!("store i64 {}, ptr {}", value_i, slot));
                     }
-                    match self.handler_stack.last() {
-                        Some(handler_label) => {
-                            lines.push(format!("br label %{}", handler_label));
-                        }
-                        None => {
-                            let message = self.string_global("Unhandled exception\n");
-                            lines.push(format!("call i32 (ptr, ...) @printf(ptr @{message})"));
-                            lines.push("call void @exit(i32 1)".to_string());
-                            lines.push("unreachable".to_string());
-                        }
-                    }
+                    lines.push(format!("br label %{}", handler_label));
                     return true;
                 }
                 Stmt::Raise(None) => {
-                    // Bare `raise`: recharger l'exception courante depuis le slot et
-                    // la propager au handler enclosant (ou signaler une exception
-                    // non gérée s'il n'y en a pas).
+                    // Bare `raise`: recharger l'exception courante depuis le slot
+                    // et la propager au handler enclosant. Sans handler, la source
+                    // decline comme un `raise` non gere: le traceback de CPython
+                    // ne peut pas etre reproduit ici.
+                    let Some(handler_label) = self.handler_stack.last().cloned() else {
+                        panic!("an unhandled raise is not compiled");
+                    };
                     if let Some(slot) = self.exception_slot.clone() {
                         let exc_val = self.temp("exc_val");
                         lines.push(format!("%{} = load i64, ptr {}", exc_val, slot));
-                        match self.handler_stack.last() {
-                            Some(handler_label) => {
-                                lines.push(format!("br label %{}", handler_label));
-                            }
-                            None => {
-                                let message = self.string_global("Unhandled exception\n");
-                                lines.push(format!("call i32 (ptr, ...) @printf(ptr @{message})"));
-                                lines.push("call void @exit(i32 1)".to_string());
-                                lines.push("unreachable".to_string());
-                            }
-                        }
+                        lines.push(format!("br label %{}", handler_label));
                     } else {
                         panic!("bare raise without exception slot");
                     }
@@ -5832,6 +5824,23 @@ mod tests {
         let items = parser::parse(source).unwrap();
         let ir = try_emit_ir(&items).expect("any/all(list) should be native-compilable");
         assert!(ir.contains("define i64 @main"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_an_unhandled_raise() {
+        // CPython prints a traceback with the file, the line and the source
+        // text; the compiled path carries none of those, so it declines and
+        // the interpreter renders the real traceback.
+        let source = "raise ValueError(\"boom\")\n";
+        let items = parser::parse(source).unwrap();
+        assert_eq!(try_emit_ir(&items), None);
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_an_unhandled_bare_raise() {
+        let source = "try:\n    raise 1\nexcept:\n    raise\n";
+        let items = parser::parse(source).unwrap();
+        assert_eq!(try_emit_ir(&items), None);
     }
 
     #[test]

@@ -1684,6 +1684,16 @@ fn native_compiles_raise_bare() {
 }
 
 #[test]
+fn parity_unhandled_raise_reports_the_python_traceback() {
+    // The compiled path carries no file, line or source text, so an unhandled
+    // raise declines and the interpreter renders CPython's traceback. Before
+    // the decline the native binary printed "Unhandled exception" on stdout.
+    let source = write_local_workload("unhandled-raise", "raise ValueError(\"boom\")\n");
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_assert_message() {
     let source = write_local_workload(
         "assert-message",
