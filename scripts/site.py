@@ -310,7 +310,10 @@ def rewrite(url: str, source: str, pages: dict[str, str]) -> str:
     target = posixpath.normpath(posixpath.join(posixpath.dirname(source), address))
     suffix = marker + fragment if marker else ""
     if target in pages:
-        return pages[target] + suffix
+        # The href is relative to the page that carries it, so a page in a
+        # subdirectory must walk back up to reach a page elsewhere.
+        origin = posixpath.dirname(pages[source])
+        return posixpath.relpath(pages[target], origin) + suffix
     return f"{REPOSITORY}/blob/main/{target}{suffix}"
 
 

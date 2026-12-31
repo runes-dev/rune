@@ -88,6 +88,22 @@ class SiteTest(unittest.TestCase):
     def test_styles_adapt_to_small_screens(self) -> None:
         self.assertIn("@media (max-width:", self.styles())
 
+    def test_a_link_from_a_subdirectory_stays_relative_to_its_page(self) -> None:
+        pages = {
+            "docs/rfc/0001-template-syntax.md": "rfc/0001-template-syntax.html",
+            "docs/adr/0001-ahead-of-time-compilation.md": "adr/0001-ahead-of-time-compilation.html",
+        }
+        link = site.rewrite(
+            "../adr/0001-ahead-of-time-compilation.md",
+            "docs/rfc/0001-template-syntax.md",
+            pages,
+        )
+        self.assertEqual(link, "../adr/0001-ahead-of-time-compilation.html")
+
+    def test_a_link_from_the_root_stays_relative_to_the_root(self) -> None:
+        pages = {"README.md": "index.html", "docs/README.md": "docs.html"}
+        self.assertEqual(site.rewrite("docs/README.md", "README.md", pages), "docs.html")
+
     def test_every_internal_link_has_a_target(self) -> None:
         missing: list[str] = []
         for page in sorted(self.output.rglob("*.html")):
