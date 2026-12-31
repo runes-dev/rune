@@ -432,7 +432,7 @@ impl Generator {
             .insert("rune_file_open".to_string(), vec!["path".to_string()]);
         function_lines.extend(self.file_open());
         let main_lines = self.main(&body);
-        let lines = vec![
+        let mut lines = vec![
             "@rune_fmt = private constant [6 x i8] c\"%lld\\0A\\00\"".to_string(),
             "@rune_fmt_raw = private constant [5 x i8] c\"%lld\\00\"".to_string(),
             "@rune_str_fmt = private constant [4 x i8] c\"%s\\0A\\00\"".to_string(),
@@ -451,6 +451,13 @@ impl Generator {
             "@rune_file_mode_r = private constant [2 x i8] c\"r\\00\"".to_string(),
             "declare ptr @fopen(ptr, ptr)".to_string(),
         ];
+        if cfg!(windows) {
+            // The Windows CRT opens the output streams in text mode and
+            // rewrites LF into CRLF; main switches both descriptors to
+            // binary mode through _setmode so the compiled program emits
+            // the same bytes as the interpreter fallback on every host.
+            lines.push("declare i32 @_setmode(i32, i32)".to_string());
+        }
         let mut output = self.str_globals.clone();
         output.extend(lines);
         output.extend(function_lines);
@@ -683,6 +690,13 @@ impl Generator {
             "%retval = alloca i64".to_string(),
             "store i64 0, ptr %retval".to_string(),
         ];
+        if cfg!(windows) {
+            // _O_BINARY (0x8000) on descriptor 1 (stdout) and 2 (stderr):
+            // the text-mode CRT would otherwise turn every LF into CRLF,
+            // breaking byte parity with the interpreter fallback.
+            lines.push("call i32 @_setmode(i32 1, i32 32768)".to_string());
+            lines.push("call i32 @_setmode(i32 2, i32 32768)".to_string());
+        }
         // Slot pour l'exception courante, utilisé par `raise` et bare `raise`.
         let exc_slot = self.temp("exc_slot");
         lines.push(format!("%{} = alloca i64", exc_slot));
@@ -5301,6 +5315,16 @@ mod tests {
     fn test_try_emit_ir_declines_slice_subscript() {
         let items = parser::parse("print([1, 2][0:1])\n").unwrap();
         assert_eq!(try_emit_ir(&items), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_windows_main_switches_output_to_binary_mode() {
+        let items = parser::parse("print(1)\n").unwrap();
+        let ir = try_emit_ir(&items).expect("print(1) should be native-compilable");
+        assert!(ir.contains("declare i32 @_setmode(i32, i32)"), "{ir}");
+        assert!(ir.contains("call i32 @_setmode(i32 1, i32 32768)"), "{ir}");
+        assert!(ir.contains("call i32 @_setmode(i32 2, i32 32768)"), "{ir}");
     }
 
     #[test]
