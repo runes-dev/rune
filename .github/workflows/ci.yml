@@ -5,6 +5,12 @@ on:
     branches: [main, develop]
   pull_request:
 
+# A new push to the same ref cancels that ref's stale runs instead of
+# stacking behind them: only the latest commit of a branch matters.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   verify:
     strategy:
