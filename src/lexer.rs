@@ -273,12 +273,7 @@ impl Lexer {
             }
             match ch {
                 '\\' => {
-                    let Some((_, escaped)) = chars.next() else {
-                        return Err(format!(
-                            "line {number}, byte {index}: unterminated f-string"
-                        ));
-                    };
-                    text.push(escape_character(escaped));
+                    push_escape(chars, &mut text, number, index)?;
                 }
                 '{' if chars.peek().is_some_and(|(_, next)| *next == '{') => {
                     chars.next();
@@ -376,10 +371,7 @@ impl Lexer {
                 return Ok(());
             }
             if ch == '\\' {
-                let Some((_, escaped)) = chars.next() else {
-                    return Err(format!("line {number}, byte {index}: unterminated string"));
-                };
-                value.push(escape_character(escaped));
+                push_escape(chars, &mut value, number, index)?;
             } else {
                 value.push(ch);
             }
@@ -482,10 +474,90 @@ impl Lexer {
 }
 
 /// Drops a trailing comment, ignoring `#` inside a string literal.
+/// Consumes one escape and appends the character it stands for.
+///
+/// A numeric escape reads the digits it needs before the single character
+/// table applies, so `\x41` becomes `A` instead of the three characters
+/// `x41`.
+fn push_escape(
+    chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
+    value: &mut String,
+    number: usize,
+    index: usize,
+) -> Result<(), String> {
+    let Some((_, escaped)) = chars.next() else {
+        return Err(format!("line {number}, byte {index}: unterminated string"));
+    };
+    if let Some(character) = numeric_escape(escaped, chars, number, index)? {
+        value.push(character);
+        return Ok(());
+    }
+    value.push(escape_character(escaped));
+    Ok(())
+}
+
+/// Reads the digits a numeric escape names and returns the character they
+/// stand for, or `None` when the escape is not numeric.
+///
+/// `\x` and `\u` take a fixed number of hexadecimal digits, `\U` takes eight
+/// and an octal escape takes up to three, stopping at the first character
+/// that is not a digit. A malformed escape is an error rather than a silent
+/// wrong character.
+fn numeric_escape(
+    escaped: char,
+    chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
+    number: usize,
+    index: usize,
+) -> Result<Option<char>, String> {
+    let (width, radix) = match escaped {
+        'x' => (2, 16),
+        'u' => (4, 16),
+        'U' => (8, 16),
+        '0'..='7' => (3, 8),
+        _ => return Ok(None),
+    };
+    let mut value: u32 = 0;
+    let mut read = 0;
+    // An octal escape starts with the digit that follows the backslash, which
+    // the caller already consumed.
+    if escaped.is_ascii_digit() {
+        value = escaped.to_digit(radix).unwrap_or(0);
+        read = 1;
+    }
+    while read < width {
+        let Some((_, candidate)) = chars.peek() else {
+            break;
+        };
+        let Some(digit) = candidate.to_digit(radix) else {
+            break;
+        };
+        value = value * radix + digit;
+        read += 1;
+        chars.next();
+    }
+    // An octal escape takes whatever digits follow, up to three; the fixed
+    // width escapes require all of theirs.
+    let fixed = !escaped.is_ascii_digit();
+    if read == 0 || (fixed && read != width) {
+        return Err(format!(
+            "line {number}, byte {index}: malformed \\{} escape",
+            if fixed {
+                escaped.to_string()
+            } else {
+                String::new()
+            }
+        ));
+    }
+    let Some(character) = char::from_u32(value) else {
+        return Err(format!(
+            "line {number}, byte {index}: escape is not a character"
+        ));
+    };
+    Ok(Some(character))
+}
+
 /// Maps the character after a backslash to the character the escape stands
-/// for. CPython's numeric escapes (`\x41`, `\101`, `\u0041`) need to read
-/// more characters than the lexer consumes here, so they keep the literal
-/// character an unknown escape keeps.
+/// for. Numeric escapes are read by `numeric_escape` before this table.
 fn escape_character(escaped: char) -> char {
     match escaped {
         'n' => '\n',
@@ -675,6 +747,42 @@ mod tests {
         assert_eq!(escape_character('v'), '\u{b}');
         assert_eq!(escape_character('n'), '\n');
         assert_eq!(escape_character('t'), '\t');
+    }
+
+    #[test]
+    fn test_numeric_escapes_name_the_character_they_write() {
+        // `\x41` used to become the three characters `x41`, because only the
+        // single character escapes were mapped.
+        let tokens = tokenize("'\\x41'\n").unwrap();
+        assert!(matches!(&tokens[0], Token::String(value) if value == "A"));
+        let tokens = tokenize("'\\101'\n").unwrap();
+        assert!(matches!(&tokens[0], Token::String(value) if value == "A"));
+        let tokens = tokenize("'\\u0041'\n").unwrap();
+        assert!(matches!(&tokens[0], Token::String(value) if value == "A"));
+        let tokens = tokenize("'\\U00000041'\n").unwrap();
+        assert!(matches!(&tokens[0], Token::String(value) if value == "A"));
+    }
+
+    #[test]
+    fn test_an_octal_escape_takes_up_to_three_digits() {
+        // `\777` names U+01FF, one character over two bytes, like CPython.
+        let tokens = tokenize("'\\777'\n").unwrap();
+        assert!(matches!(
+            &tokens[0],
+            Token::String(value) if value.chars().count() == 1
+        ));
+        let tokens = tokenize("'\\1\\2'\n").unwrap();
+        assert!(matches!(
+            &tokens[0],
+            Token::String(value) if value.chars().count() == 2
+        ));
+    }
+
+    #[test]
+    fn test_a_truncated_numeric_escape_is_an_error() {
+        // CPython rejects a truncated `\x` escape rather than guessing.
+        assert!(tokenize("'\\x4'\n").is_err());
+        assert!(tokenize("'\\u00'\n").is_err());
     }
 
     #[test]
