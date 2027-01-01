@@ -390,6 +390,12 @@ impl Generator {
                 .insert(case_name.to_string(), Vec::new());
             function_lines.extend(self.str_case(case_name, lo, hi, delta));
         }
+        // `strip()`, `lstrip()` and `rstrip()` share one run-time helper.
+        self.signatures
+            .insert("rune_str_strip".to_string(), vec!["s".to_string()]);
+        self.pointer_signatures
+            .insert("rune_str_strip".to_string(), Vec::new());
+        function_lines.extend(self.str_strip());
         // Built-in `open()` returns a file object (`rune_file` instance with
         // `__enter__`/`__exit__`). `__exit__` is a no-op: the file is closed
         // when the process exits.
@@ -2624,6 +2630,21 @@ impl Generator {
                 let call = self.temp("call");
                 lines.push(format!(
                     "%{call} = call ptr @rune_{method_name}(ptr {operand})"
+                ));
+                return CgValue::StrPtr(format!("%{call}"));
+            }
+            if matches!(name, "strip" | "lstrip" | "rstrip") && args.is_empty() {
+                // Bit 0 strips the left edge, bit 1 the right edge. A strip
+                // with a character set declines, because the set changes the
+                // result and the fallback raises nothing we can reproduce.
+                let mode = match name {
+                    "strip" => 3,
+                    "lstrip" => 1,
+                    _ => 2,
+                };
+                let call = self.temp("call");
+                lines.push(format!(
+                    "%{call} = call ptr @rune_str_strip(ptr {operand}, i64 {mode})"
                 ));
                 return CgValue::StrPtr(format!("%{call}"));
             }
@@ -5442,6 +5463,187 @@ impl Generator {
             .collect()
     }
 
+    /// Emits the run-time strip helper. Bit 0 of `%mode` strips the left
+    /// edge, bit 1 the right edge. Whitespace is the set CPython strips by
+    /// default: space, tab, newline, carriage return, vertical tab and form
+    /// feed. The result is a fresh buffer, so the subject is never modified.
+    fn str_strip(&mut self) -> Vec<String> {
+        self.overflow_used = false;
+        let mut lines = vec![
+            "define ptr @rune_str_strip(ptr %s, i64 %mode) {".to_string(),
+            "entry:".to_string(),
+        ];
+        let len = self.temp("ss_len");
+        lines.push(format!("%{len} = call i64 @strlen(ptr %s)"));
+        let start = self.temp("ss_start");
+        lines.push(format!("%{start} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{start}"));
+        let end = self.temp("ss_end");
+        lines.push(format!("%{end} = alloca i64"));
+        lines.push(format!("store i64 %{len}, ptr %{end}"));
+        // Left edge.
+        let left_test = self.block("ss_left_test");
+        let left_body = self.block("ss_left_body");
+        let left_next = self.block("ss_left_next");
+        let right_test = self.block("ss_right_test");
+        let left_bit = self.temp("ss_left_bit");
+        lines.push(format!("%{left_bit} = and i64 %mode, 1"));
+        let left_on = self.temp("ss_left_on");
+        lines.push(format!("%{left_on} = icmp ne i64 %{left_bit}, 0"));
+        lines.push(format!(
+            "br i1 %{left_on}, label %{left_test}, label %{right_test}"
+        ));
+        lines.push(format!("{left_test}:"));
+        let counter = self.temp("ss_left_i");
+        lines.push(format!("%{counter} = load i64, ptr %{start}"));
+        let inside = self.temp("ss_left_in");
+        lines.push(format!("%{inside} = icmp slt i64 %{counter}, %{len}"));
+        lines.push(format!(
+            "br i1 %{inside}, label %{left_body}, label %{right_test}"
+        ));
+        lines.push(format!("{left_body}:"));
+        let pointer = self.temp("ss_left_p");
+        lines.push(format!(
+            "%{pointer} = getelementptr inbounds i8, ptr %s, i64 %{counter}"
+        ));
+        let character = self.temp("ss_left_c");
+        lines.push(format!("%{character} = load i8, ptr %{pointer}"));
+        let blank = self.temp("ss_left_blank");
+        lines.push(format!(
+            "%{blank} = call i1 @rune_is_space(i8 %{character})"
+        ));
+        lines.push(format!(
+            "br i1 %{blank}, label %{left_next}, label %{right_test}"
+        ));
+        lines.push(format!("{left_next}:"));
+        let stepped = self.temp("ss_left_step");
+        lines.push(format!("%{stepped} = add i64 %{counter}, 1"));
+        lines.push(format!("store i64 %{stepped}, ptr %{start}"));
+        lines.push(format!("br label %{left_test}"));
+        // Right edge.
+        lines.push(format!("{right_test}:"));
+        let right_test = self.block("ss_right_loop_test");
+        let right_body = self.block("ss_right_body");
+        let right_next = self.block("ss_right_next");
+        let allocate = self.block("ss_allocate");
+        let right_bit = self.temp("ss_right_bit");
+        lines.push(format!("%{right_bit} = and i64 %mode, 2"));
+        let right_on = self.temp("ss_right_on");
+        lines.push(format!("%{right_on} = icmp ne i64 %{right_bit}, 0"));
+        lines.push(format!(
+            "br i1 %{right_on}, label %{right_test}, label %{allocate}"
+        ));
+        lines.push(format!("{right_test}:"));
+        let head = self.temp("ss_right_head");
+        lines.push(format!("%{head} = load i64, ptr %{start}"));
+        let tail = self.temp("ss_right_tail");
+        lines.push(format!("%{tail} = load i64, ptr %{end}"));
+        let above = self.temp("ss_right_above");
+        lines.push(format!("%{above} = icmp ugt i64 %{tail}, %{head}"));
+        lines.push(format!(
+            "br i1 %{above}, label %{right_body}, label %{allocate}"
+        ));
+        lines.push(format!("{right_body}:"));
+        let before = self.temp("ss_right_before");
+        lines.push(format!("%{before} = sub i64 %{tail}, 1"));
+        let pointer = self.temp("ss_right_p");
+        lines.push(format!(
+            "%{pointer} = getelementptr inbounds i8, ptr %s, i64 %{before}"
+        ));
+        let character = self.temp("ss_right_c");
+        lines.push(format!("%{character} = load i8, ptr %{pointer}"));
+        let blank = self.temp("ss_right_blank");
+        lines.push(format!(
+            "%{blank} = call i1 @rune_is_space(i8 %{character})"
+        ));
+        lines.push(format!(
+            "br i1 %{blank}, label %{right_next}, label %{allocate}"
+        ));
+        lines.push(format!("{right_next}:"));
+        lines.push(format!("store i64 %{before}, ptr %{end}"));
+        lines.push(format!("br label %{right_test}"));
+        // Copy the kept slice into a fresh buffer.
+        lines.push(format!("{allocate}:"));
+        let kept_start = self.temp("ss_kept_start");
+        lines.push(format!("%{kept_start} = load i64, ptr %{start}"));
+        let kept_end = self.temp("ss_kept_end");
+        lines.push(format!("%{kept_end} = load i64, ptr %{end}"));
+        let kept = self.temp("ss_kept");
+        lines.push(format!("%{kept} = sub i64 %{kept_end}, %{kept_start}"));
+        let bytes = self.temp("ss_bytes");
+        lines.push(format!("%{bytes} = add i64 %{kept}, 1"));
+        let buffer = self.temp("ss_buffer");
+        lines.push(format!("%{buffer} = call ptr @malloc(i64 %{bytes})"));
+        let index = self.temp("ss_index");
+        lines.push(format!("%{index} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{index}"));
+        let copy_test = self.block("ss_copy_test");
+        let copy_body = self.block("ss_copy_body");
+        lines.push(format!("br label %{copy_test}"));
+        lines.push(format!("{copy_test}:"));
+        let position = self.temp("ss_copy_i");
+        lines.push(format!("%{position} = load i64, ptr %{index}"));
+        let room = self.temp("ss_copy_in");
+        lines.push(format!("%{room} = icmp slt i64 %{position}, %{kept}"));
+        let copy_done = self.block("ss_copy_done");
+        lines.push(format!(
+            "br i1 %{room}, label %{copy_body}, label %{copy_done}"
+        ));
+        lines.push(format!("{copy_body}:"));
+        let source_slot = self.temp("ss_source");
+        lines.push(format!(
+            "%{source_slot} = add i64 %{position}, %{kept_start}"
+        ));
+        let source = self.temp("ss_source_p");
+        lines.push(format!(
+            "%{source} = getelementptr inbounds i8, ptr %s, i64 %{source_slot}"
+        ));
+        let value = self.temp("ss_value");
+        lines.push(format!("%{value} = load i8, ptr %{source}"));
+        let target = self.temp("ss_target");
+        lines.push(format!(
+            "%{target} = getelementptr inbounds i8, ptr %{buffer}, i64 %{position}"
+        ));
+        lines.push(format!("store i8 %{value}, ptr %{target}"));
+        let next = self.temp("ss_copy_step");
+        lines.push(format!("%{next} = add i64 %{position}, 1"));
+        lines.push(format!("store i64 %{next}, ptr %{index}"));
+        lines.push(format!("br label %{copy_test}"));
+        lines.push(format!("{copy_done}:"));
+        let terminator = self.temp("ss_terminator");
+        lines.push(format!(
+            "%{terminator} = getelementptr inbounds i8, ptr %{buffer}, i64 %{kept}"
+        ));
+        lines.push(format!("store i8 0, ptr %{terminator}"));
+        lines.push(format!("ret ptr %{buffer}"));
+        lines.push("}".to_string());
+        // The whitespace set CPython strips by default.
+        lines.push("define i1 @rune_is_space(i8 %c) {".to_string());
+        lines.push("entry:".to_string());
+        let mut tests = Vec::new();
+        for (name, code) in [
+            ("space", 32),
+            ("tab", 9),
+            ("newline", 10),
+            ("return", 13),
+            ("vtab", 11),
+            ("form", 12),
+        ] {
+            let test = self.temp(&format!("ws_{name}"));
+            lines.push(format!("%{test} = icmp eq i8 %c, {code}"));
+            tests.push(test);
+        }
+        let mut accumulated = tests[0].clone();
+        for test in &tests[1..] {
+            let merged = self.temp("ws_or");
+            lines.push(format!("%{merged} = or i1 %{accumulated}, %{test}"));
+            accumulated = merged;
+        }
+        lines.push(format!("ret i1 %{accumulated}"));
+        lines.push("}".to_string());
+        lines
+    }
+
     /// Lowers `startswith` and `endswith` on two native strings.
     ///
     /// `startswith` compares the first `strlen(prefix)` bytes. `endswith`
@@ -6263,6 +6465,23 @@ mod tests {
         let items = parser::parse(source).unwrap();
         let ir = try_emit_ir(&items).expect("any/all(list) should be native-compilable");
         assert!(ir.contains("define i64 @main"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_str_strip_variants() {
+        let source = "print('  x '.strip())\nprint('  x'.lstrip())\nprint('x  '.rstrip())\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("strip/lstrip/rstrip should be native");
+        assert!(ir.contains("@rune_str_strip"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_str_strip_with_a_character_set() {
+        // A character set changes the result, so the source declines and the
+        // fallback computes it.
+        let source = "print('x'.strip('x'))\n";
+        let items = parser::parse(source).unwrap();
+        assert_eq!(try_emit_ir(&items), None);
     }
 
     #[test]
