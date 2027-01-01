@@ -312,6 +312,7 @@ pub fn needs_interpreter(items: &[Item]) -> bool {
         lists: std::collections::HashSet::new(),
         parameter_lists: std::collections::HashSet::new(),
         strings: std::collections::HashSet::new(),
+        dicts: std::collections::HashSet::new(),
         classes: std::collections::HashMap::new(),
         instances: std::collections::HashMap::new(),
         loops: 0,
@@ -336,6 +337,9 @@ struct Checker<'a> {
     lists: std::collections::HashSet<String>,
     /// List parameters of the function being checked.
     parameter_lists: std::collections::HashSet<String>,
+    /// Names bound to a dict literal, so a method call on them can be told
+    /// from a call on a string or an instance.
+    dicts: std::collections::HashSet<String>,
     /// Names assigned a string earlier in the same straight-line body.
     strings: std::collections::HashSet<String>,
     /// Classes seen so far, and names bound to an instance of one.
@@ -495,6 +499,13 @@ impl Checker<'_> {
         // string variables and literals are both accepted; anything else
         // declines below.
         if self.is_string(object) && matches!(name, "upper" | "lower") && args.is_empty() {
+            return false;
+        }
+        // `dict.get(key, default)` reads a key and falls back to the default.
+        // The one argument form returns None for a missing key, and the
+        // compiled path cannot hold a None next to an int in one value, so it
+        // declines; a key or default the codegen cannot read declines too.
+        if name == "get" && args.len() == 2 && self.is_dict(object) {
             return false;
         }
         // `replace(old, new)` swaps every non-overlapping occurrence. The
@@ -831,6 +842,11 @@ impl Checker<'_> {
                         self.lists.insert(name.clone());
                         self.instances.remove(name);
                     }
+                    Expr::Dict(_) => {
+                        self.dicts.insert(name.clone());
+                        self.lists.remove(name);
+                        self.instances.remove(name);
+                    }
                     Expr::Call { name: callee, .. } if self.classes.contains_key(callee) => {
                         self.instances.insert(name.clone(), callee.clone());
                         self.lists.remove(name);
@@ -838,6 +854,7 @@ impl Checker<'_> {
                     _ => {
                         self.lists.remove(name);
                         self.instances.remove(name);
+                        self.dicts.remove(name);
                     }
                 }
                 if matches!(value, Expr::String(_) | Expr::FString(_)) {
@@ -981,6 +998,11 @@ impl Checker<'_> {
     /// Whether `name` is bound to a list the native codegen can index.
     fn is_list(&self, name: &str) -> bool {
         self.lists.contains(name) || self.parameter_lists.contains(name)
+    }
+
+    /// Whether `name` is bound to a dict literal the native codegen can read.
+    fn is_dict(&self, expression: &Expr) -> bool {
+        matches!(expression, Expr::Name(name) if self.dicts.contains(name))
     }
 
     /// A string argument is native only when the callee declares that
