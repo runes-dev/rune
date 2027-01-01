@@ -1684,6 +1684,30 @@ fn native_compiles_raise_bare() {
 }
 
 #[test]
+fn native_compiles_str_find() {
+    // CPython counts characters, so a subject holding a multi-byte character
+    // must not report a byte offset.
+    let source = write_local_workload(
+        "str-find",
+        "print('hello'.find('ll'))\nprint('hello'.find('xyz'))\nprint('hello'.find(''))\nprint('café'.find('f'))\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_str_find_over_multibyte_subjects() {
+    let source = write_local_workload(
+        "str-find-utf8",
+        "s = '日本語abc'\nprint(s.find('a'))\nprint(s.find('語'))\nprint(s.find('x'))\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_str_strip_variants() {
     // The three forms share one run-time helper driven by a mode bit, and the
     // helper copies the kept slice into a fresh buffer.
