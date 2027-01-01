@@ -1715,6 +1715,19 @@ fn native_compiles_raise_bare() {
 }
 
 #[test]
+fn native_compiles_iteration_over_dict_keys() {
+    // Iterating a dict walks its keys in insertion order, which is the order
+    // the flat array holds them.
+    let source = write_local_workload(
+        "dict-iterate",
+        "d = {1: 2, 3: 4}\nfor k in d:\n    print(k)\nfor k in {}:\n    print(k)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_print_of_a_dict() {
     // The flat array holds key and value pairs in insertion order, which is
     // the order CPython prints them.
