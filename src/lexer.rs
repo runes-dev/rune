@@ -72,7 +72,11 @@ pub enum Token {
     Arrow,
     Indent,
     Dedent,
-    Newline,
+    /// The end of a source line, carrying the number of the line that ended.
+    ///
+    /// A traceback needs the line a statement sits on, and the lexer is the
+    /// only place that still counts them.
+    Newline(usize),
     Eof,
 }
 
@@ -101,12 +105,16 @@ impl Lexer {
     fn push_line(&mut self, line: &str, number: usize) -> Result<(), String> {
         let content = strip_comment(line).trim_end();
         if content.trim().is_empty() {
+            // A blank line carries no statement, but it still ends a line, and
+            // the parser counts lines from these tokens. Skipping it would
+            // leave every later statement one line short.
+            self.tokens.push(Token::Newline(number));
             return Ok(());
         }
         let indent = content.len() - content.trim_start_matches(' ').len();
         self.adjust_indent(indent, number)?;
         self.push_words(content[indent..].trim(), number)?;
-        self.tokens.push(Token::Newline);
+        self.tokens.push(Token::Newline(number));
         Ok(())
     }
 
@@ -646,17 +654,17 @@ mod tests {
                 Token::LParen,
                 Token::RParen,
                 Token::Colon,
-                Token::Newline,
+                Token::Newline(1),
                 Token::Indent,
                 Token::Return,
                 Token::Int(1),
-                Token::Newline,
+                Token::Newline(2),
                 Token::Dedent,
                 Token::Name("print".into()),
                 Token::LParen,
                 Token::Int(2),
                 Token::RParen,
-                Token::Newline,
+                Token::Newline(3),
                 Token::Eof,
             ]
         );

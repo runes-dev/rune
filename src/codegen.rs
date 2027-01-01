@@ -1093,7 +1093,7 @@ impl Generator {
                                     return None;
                                 };
                                 for statement in body {
-                                    if let Stmt::Raise(Some(expr)) = statement {
+                                    if let Stmt::Raise(Some(expr), _) = statement {
                                         let (raised, _) = Self::raised_exception(expr)?;
                                         if &raised != type_name {
                                             return None;
@@ -1207,7 +1207,7 @@ impl Generator {
                         panic!("try without handler or finally is not compiled");
                     }
                 }
-                Stmt::Raise(Some(expr)) => {
+                Stmt::Raise(Some(expr), _) => {
                     // A raise with no handler in this function has no native
                     // rendering: CPython prints a traceback with the file, the
                     // line and the source text, and the compiled path carries
@@ -1242,7 +1242,7 @@ impl Generator {
                     lines.push(format!("br label %{}", handler_label));
                     return true;
                 }
-                Stmt::Raise(None) => {
+                Stmt::Raise(None, _) => {
                     // Bare `raise`: recharger l'exception courante depuis le slot
                     // et la propager au handler enclosant. Sans handler, la source
                     // decline comme un `raise` non gere: le traceback de CPython

@@ -1218,7 +1218,7 @@ impl Interpreter {
                     Err(message)
                 }
             }
-            Stmt::Raise(value) => {
+            Stmt::Raise(value, _line) => {
                 let Some(value) = value else {
                     return Err("RuntimeError: No active exception to reraise".to_string());
                 };
