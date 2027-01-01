@@ -501,6 +501,15 @@ impl Checker<'_> {
         if self.is_string(object) && matches!(name, "upper" | "lower") && args.is_empty() {
             return false;
         }
+        // `list.count(value)` counts the elements equal to `value`. It has no
+        // error path, unlike `index`, which raises when the value is absent.
+        if name == "count"
+            && args.len() == 1
+            && args[0].name.is_none()
+            && matches!(object, Expr::Name(base) if self.is_list(base))
+        {
+            return false;
+        }
         // `dict.get(key, default)` reads a key and falls back to the default.
         // The one argument form returns None for a missing key, and the
         // compiled path cannot hold a None next to an int in one value, so it
