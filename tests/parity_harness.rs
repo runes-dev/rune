@@ -1715,6 +1715,30 @@ fn native_compiles_raise_bare() {
 }
 
 #[test]
+fn native_compiles_list_count() {
+    // The counter starts at zero and every match adds one, so an absent value
+    // needs no special case.
+    let source = write_local_workload(
+        "list-count",
+        "print([1, 2, 1].count(1))\nprint([1, 2, 3].count(9))\nprint([].count(1))\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_bool_list_count() {
+    let source = write_local_workload(
+        "list-count-bool",
+        "print([True, False, True].count(True))\nprint([True, False].count(False))\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_sorted_in_reverse() {
     // The ascending run is reversed in place, which is observationally the
     // same as CPython's stable descending sort for a list of ints and bools,

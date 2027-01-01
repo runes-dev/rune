@@ -2771,6 +2771,26 @@ impl Generator {
             }
             panic!("method call on string not supported: {name}");
         }
+        // `list.count(value)`: the same linear walk `in` uses, counting every
+        // match instead of stopping at the first. A nested, mixed or set list,
+        // or a non-integer value, declines.
+        if name == "count" && args.len() == 1 && args[0].name.is_none() {
+            if let CgValue::IntList {
+                ptr,
+                len,
+                element: None,
+                ..
+            } = &object
+            {
+                let value = self.expression(lines, &args[0].value, env);
+                if !matches!(value, CgValue::Int(_) | CgValue::Bool(_)) {
+                    panic!("list.count needs an integer value");
+                }
+                let value_i = self.as_i64(lines, value);
+                let (ptr, len) = (ptr.clone(), *len);
+                return self.list_count(lines, &ptr, len, &value_i);
+            }
+        }
         // `dict.get(key, default)`: the default lands in the result slot first,
         // so a missing key simply leaves it there.
         if name == "get" && args.len() == 2 {
@@ -6412,6 +6432,66 @@ impl Generator {
         }
     }
 
+    /// Lowers `list.count(value)`: how many elements equal `value`.
+    ///
+    /// The counter starts at zero and every match adds one, so an absent value
+    /// needs no special case. Index 0 of the buffer holds the count, so element
+    /// `i` lives at index `i + 1`.
+    fn list_count(
+        &mut self,
+        lines: &mut Vec<String>,
+        ptr: &str,
+        len: usize,
+        value: &str,
+    ) -> CgValue {
+        let total = self.temp("lcount_total");
+        lines.push(format!("%{total} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{total}"));
+        let index = self.temp("lcount_index");
+        lines.push(format!("%{index} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{index}"));
+        let check = self.block("lcount_check");
+        let body = self.block("lcount_body");
+        let hit = self.block("lcount_hit");
+        let step = self.block("lcount_step");
+        let done = self.block("lcount_done");
+        lines.push(format!("br label %{check}"));
+        lines.push(format!("{check}:"));
+        let counter = self.temp("lcount_counter");
+        lines.push(format!("%{counter} = load i64, ptr %{index}"));
+        let inside = self.temp("lcount_inside");
+        lines.push(format!("%{inside} = icmp slt i64 %{counter}, {len}"));
+        lines.push(format!("br i1 %{inside}, label %{body}, label %{done}"));
+        lines.push(format!("{body}:"));
+        let slot = self.temp("lcount_slot");
+        lines.push(format!("%{slot} = add i64 %{counter}, 1"));
+        let element = self.temp("lcount_element");
+        lines.push(format!(
+            "%{element} = getelementptr inbounds i64, ptr %{ptr}, i64 %{slot}"
+        ));
+        let stored = self.temp("lcount_stored");
+        lines.push(format!("%{stored} = load i64, ptr %{element}"));
+        let equal = self.temp("lcount_equal");
+        lines.push(format!("%{equal} = icmp eq i64 %{stored}, {value}"));
+        lines.push(format!("br i1 %{equal}, label %{hit}, label %{step}"));
+        lines.push(format!("{hit}:"));
+        let current = self.temp("lcount_current");
+        lines.push(format!("%{current} = load i64, ptr %{total}"));
+        let grown = self.temp("lcount_grown");
+        lines.push(format!("%{grown} = add i64 %{current}, 1"));
+        lines.push(format!("store i64 %{grown}, ptr %{total}"));
+        lines.push(format!("br label %{step}"));
+        lines.push(format!("{step}:"));
+        let next = self.temp("lcount_next");
+        lines.push(format!("%{next} = add i64 %{counter}, 1"));
+        lines.push(format!("store i64 %{next}, ptr %{index}"));
+        lines.push(format!("br label %{check}"));
+        lines.push(format!("{done}:"));
+        let found = self.temp("lcount_found");
+        lines.push(format!("%{found} = load i64, ptr %{total}"));
+        CgValue::Int(format!("%{found}"))
+    }
+
     /// Lowers `dict.get(key, default)`: the value stored under `key`, or the
     /// default when the key is absent.
     ///
@@ -7499,6 +7579,21 @@ mod tests {
         // The count limits how many swaps happen, so the source declines and
         // the fallback computes it.
         let source = "print('abc'.replace('a', 'b', 1))\n";
+        let items = parser::parse(source).unwrap();
+        assert_eq!(try_emit_ir(&items), None);
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_list_count() {
+        let source = "print([1, 2, 1].count(1))\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("list.count should be native-compilable");
+        assert!(ir.contains("lcount_check"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_list_count_of_a_non_integer() {
+        let source = "print([1, 2].count('a'))\n";
         let items = parser::parse(source).unwrap();
         assert_eq!(try_emit_ir(&items), None);
     }
