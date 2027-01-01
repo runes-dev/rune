@@ -58,6 +58,12 @@ enum CgValue {
         class: String,
         pointer: String,
     },
+    /// A heap exception object bound by `except Type as name`. Only printing
+    /// it is lowered; every other use declines, because the compiled path has
+    /// no attributes, no arguments tuple and no traceback yet.
+    Exception {
+        pointer: String,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -95,6 +101,7 @@ impl CgValue {
     fn llvm_type(&self) -> &'static str {
         match self {
             CgValue::Int(_) | CgValue::Bool(_) => "i64",
+            CgValue::Exception { .. } => "ptr",
             // None never materializes as an LLVM value; the placeholder is
             // guarded by the as_int panics on every arithmetic path.
             CgValue::None => "i64",
@@ -113,6 +120,7 @@ impl CgValue {
     fn operand(&self) -> String {
         match self {
             CgValue::None => unreachable!("None has no LLVM operand"),
+            CgValue::Exception { pointer } => pointer.clone(),
             CgValue::Str(global) => format!("@{global}"),
             CgValue::Int(value)
             | CgValue::Bool(value)
@@ -133,6 +141,7 @@ impl CgValue {
             CgValue::Float(_) => CgValue::Float(value),
             CgValue::Str(_) | CgValue::StrPtr(_) => CgValue::StrPtr(value),
             CgValue::None => CgValue::None,
+            CgValue::Exception { .. } => CgValue::Exception { pointer: value },
             CgValue::IntList {
                 len,
                 element,
@@ -242,6 +251,12 @@ struct Generator {
     handler_stack: Vec<String>,
     /// Slot holding the current exception value, so bare `raise` can re-raise it.
     exception_slot: Option<String>,
+    /// Slot holding the current heap exception object, so a handler can bind
+    /// `except Type as name` and release the object when it finishes.
+    exception_object_slot: Option<String>,
+    /// Whether a run-time exception object was lowered, which decides whether
+    /// the object helpers are emitted at all.
+    exception_runtime_used: bool,
     /// Nested functions lifted to module level: (synthetic name, function).
     nested_functions: Vec<(String, Function)>,
 }
@@ -501,6 +516,11 @@ impl Generator {
         output.extend(lines);
         output.extend(function_lines);
         output.extend(main_lines);
+        // The exception object helpers are emitted only when a raise needed
+        // one, so a program without them carries no dead code.
+        if self.exception_runtime_used {
+            output.extend(self.exception_runtime());
+        }
         output.join("\n") + "\n"
     }
 
@@ -532,10 +552,7 @@ impl Generator {
             "store i64 0, ptr %retval".to_string(),
         ];
         // Slot pour l'exception courante, utilisé par `raise` et bare `raise`.
-        let exc_slot = self.temp("exc_slot");
-        lines.push(format!("%{} = alloca i64", exc_slot));
-        lines.push(format!("store i64 0, ptr %{}", exc_slot));
-        self.exception_slot = Some(format!("%{}", exc_slot));
+        self.begin_exception_slots(&mut lines);
         let mut env = Env::new();
         self.slots.clear();
         self.allocas.clear();
@@ -577,10 +594,7 @@ impl Generator {
             "%retval = alloca i64".to_string(),
             "store i64 0, ptr %retval".to_string(),
         ];
-        let exc_slot = self.temp("exc_slot");
-        lines.push(format!("%{} = alloca i64", exc_slot));
-        lines.push(format!("store i64 0, ptr %{}", exc_slot));
-        self.exception_slot = Some(format!("%{}", exc_slot));
+        self.begin_exception_slots(&mut lines);
         // floor(x) == x for integers: store the argument into the result slot,
         // then branch to exit.
         lines.push("store i64 %x, ptr %retval".to_string());
@@ -606,10 +620,7 @@ impl Generator {
             "%retval = alloca ptr".to_string(),
             "store ptr null, ptr %retval".to_string(),
         ];
-        let exc_slot = self.temp("exc_slot");
-        lines.push(format!("%{} = alloca i64", exc_slot));
-        lines.push(format!("store i64 0, ptr %{}", exc_slot));
-        self.exception_slot = Some(format!("%{}", exc_slot));
+        self.begin_exception_slots(&mut lines);
         // %len = call i64 @strlen(ptr %s)
         let len = self.temp("len");
         lines.push(format!("%{len} = call i64 @strlen(ptr %s)"));
@@ -737,10 +748,7 @@ impl Generator {
             lines.push("call i32 @_setmode(i32 2, i32 32768)".to_string());
         }
         // Slot pour l'exception courante, utilisé par `raise` et bare `raise`.
-        let exc_slot = self.temp("exc_slot");
-        lines.push(format!("%{} = alloca i64", exc_slot));
-        lines.push(format!("store i64 0, ptr %{}", exc_slot));
-        self.exception_slot = Some(format!("%{}", exc_slot));
+        self.begin_exception_slots(&mut lines);
         let exit = self.block("exit");
         self.slots.clear();
         self.allocas.clear();
@@ -1073,8 +1081,49 @@ impl Generator {
                         self.handler_stack.pop();
                         lines.push(format!("{}:", handler_label));
                         let mut handler_env = body_env.clone();
+                        // `except Type as name` binds the heap object when the
+                        // body only raises that exact type, because the
+                        // compiled handler runs for every raise in the body.
+                        let binding = handler
+                            .name
+                            .as_ref()
+                            .zip(handler.exception.as_ref())
+                            .and_then(|(name, exception)| {
+                                let Expr::Name(type_name) = exception else {
+                                    return None;
+                                };
+                                for statement in body {
+                                    if let Stmt::Raise(Some(expr)) = statement {
+                                        let (raised, _) = Self::raised_exception(expr)?;
+                                        if &raised != type_name {
+                                            return None;
+                                        }
+                                    }
+                                }
+                                Some(name.clone())
+                            });
+                        if let Some(name) = &binding {
+                            if let Some(slot) = self.exception_object_slot.clone() {
+                                let pointer = self.temp("exc_bound");
+                                lines.push(format!("%{pointer} = load ptr, ptr {slot}"));
+                                handler_env.insert(
+                                    name.clone(),
+                                    CgValue::Exception {
+                                        pointer: format!("%{pointer}"),
+                                    },
+                                );
+                            }
+                        }
                         let handler_terminated =
                             self.statements(lines, &handler.body, &mut handler_env, &after_handler);
+                        if binding.is_some() && !handler_terminated {
+                            // The handler owned the object; releasing it here
+                            // is the first `free` the compiled path emits.
+                            if let Some(slot) = self.exception_object_slot.clone() {
+                                lines.push(format!("call void @rune_exc_free(ptr {slot})"));
+                                lines.push(format!("store ptr null, ptr {slot}"));
+                            }
+                        }
                         let handler_pred =
                             self.close_branch(lines, &after_handler, handler_terminated);
                         if has_else {
@@ -1167,6 +1216,24 @@ impl Generator {
                     let Some(handler_label) = self.handler_stack.last().cloned() else {
                         panic!("an unhandled raise is not compiled");
                     };
+                    // A builtin exception built from one string becomes a heap
+                    // object, so an `except Type as name` handler can bind it.
+                    if let Some((type_name, message)) = Self::raised_exception(expr) {
+                        let type_global = self.string_global(&type_name);
+                        let message_global = self.string_global(&message);
+                        let type_ptr = self.text_pointer(lines, &type_global);
+                        let message_ptr = self.text_pointer(lines, &message_global);
+                        let object = self.temp("exc_raise");
+                        lines.push(format!(
+                            "%{object} = call ptr @rune_exc_new(ptr {type_ptr}, ptr {message_ptr})"
+                        ));
+                        if let Some(slot) = &self.exception_object_slot {
+                            lines.push(format!("store ptr %{object}, ptr {slot}"));
+                        }
+                        self.exception_runtime_used = true;
+                        lines.push(format!("br label %{}", handler_label));
+                        return true;
+                    }
                     let value = self.expression(lines, expr, env);
                     let value_i = self.as_i64(lines, value);
                     if let Some(slot) = &self.exception_slot {
@@ -2043,6 +2110,11 @@ impl Generator {
                     match self.expression(lines, expression, env) {
                         // None interpolates as the literal text "None".
                         CgValue::None => format.push_str("None"),
+                        // An exception in an f-string declines: the compiled
+                        // path has no `str()` for it yet.
+                        CgValue::Exception { .. } => {
+                            panic!("an exception in an f-string is not compiled");
+                        }
                         CgValue::Str(global) => {
                             format.push_str("%s");
                             let pointer = self.temp("str");
@@ -2419,6 +2491,9 @@ impl Generator {
     /// Tests a value the way Python tests it in a condition.
     fn truth_test(&mut self, lines: &mut Vec<String>, value: CgValue) -> String {
         match value {
+            // Testing an exception declines: CPython always reads an
+            // exception as true, whatever its message holds.
+            CgValue::Exception { .. } => panic!("an exception cannot be tested"),
             CgValue::Int(value) | CgValue::Bool(value) => {
                 let test = self.temp("test");
                 lines.push(format!("%{test} = icmp ne i64 {value}, 0"));
@@ -2493,6 +2568,7 @@ impl Generator {
         match value {
             // None renders as the literal text "None".
             CgValue::None => format.push_str("None"),
+            CgValue::Exception { .. } => panic!("an exception cannot be formatted"),
             CgValue::Int(value) => {
                 format.push_str("%lld");
                 arguments.push(format!("i64 {value}"));
@@ -5257,6 +5333,20 @@ impl Generator {
                         lines.push(format!("%{count} = load i64, ptr {pointer}"));
                         self.print_int_list(lines, pointer, &format!("%{count}"), bools, '[');
                     }
+                    CgValue::Exception { pointer } => {
+                        // `print(e)` shows what `str(e)` shows: the message the
+                        // exception was built from, read from the object.
+                        let message = self.temp("exc_message");
+                        let slot = self.temp("exc_message_slot");
+                        lines.push(format!(
+                            "%{slot} = getelementptr inbounds i8, ptr {pointer}, i64 24"
+                        ));
+                        lines.push(format!("%{message} = load ptr, ptr %{slot}"));
+                        let temp = self.temp("call");
+                        lines.push(format!(
+                            "%{temp} = call i32 (ptr, ...) @printf(ptr @rune_str_raw, ptr %{message})"
+                        ));
+                    }
                     CgValue::Dict { .. } | CgValue::Fn { .. } | CgValue::Instance { .. } => {
                         panic!("print of this value not supported in codegen")
                     }
@@ -5398,6 +5488,9 @@ impl Generator {
     fn as_ptr(&mut self, lines: &mut Vec<String>, value: CgValue) -> String {
         match value {
             CgValue::None => unreachable!("None has no pointer form"),
+            // An exception has no pointer form the caller could use; the
+            // panic declines the program.
+            CgValue::Exception { .. } => panic!("an exception has no pointer form"),
             CgValue::Str(global) => {
                 let len = self.string_len(&global);
                 let pointer = self.temp("str");
@@ -5437,6 +5530,8 @@ impl Generator {
             // None has no i64 form; the panic declines the program (the
             // fallback raises the TypeError like CPython).
             CgValue::None => unreachable!("None has no i64 form"),
+            // An exception has no i64 form either; the panic declines.
+            CgValue::Exception { .. } => panic!("an exception has no i64 form"),
             CgValue::Str(global) => {
                 let len = self.string_len(&global);
                 let pointer = self.temp("str");
@@ -5774,6 +5869,126 @@ impl Generator {
             "%{call} = call ptr @rune_str_repeat(ptr {pointer}, i64 {count})"
         ));
         CgValue::StrPtr(format!("%{call}"))
+    }
+
+    /// The native pointer of a string value, or `None` for any other value.
+    /// Allocates the two exception slots every function carries: the integer
+    /// the current `raise` holds and the heap object a handler can bind.
+    fn begin_exception_slots(&mut self, lines: &mut Vec<String>) {
+        let exc_slot = self.temp("exc_slot");
+        lines.push(format!("%{exc_slot} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{exc_slot}"));
+        self.exception_slot = Some(format!("%{exc_slot}"));
+        let object_slot = self.temp("exc_object");
+        lines.push(format!("%{object_slot} = alloca ptr"));
+        lines.push(format!("store ptr null, ptr %{object_slot}"));
+        self.exception_object_slot = Some(format!("%{object_slot}"));
+    }
+
+    /// The builtin exception names the compiled path can raise. A name outside
+    /// this set declines, because the fallback owns its behaviour.
+    const BUILTIN_EXCEPTIONS: &'static [&'static str] = &[
+        "Exception",
+        "ValueError",
+        "TypeError",
+        "RuntimeError",
+        "NameError",
+        "KeyError",
+        "IndexError",
+        "AttributeError",
+        "ZeroDivisionError",
+        "AssertionError",
+        "FileNotFoundError",
+        "StopIteration",
+    ];
+
+    /// The exception type and message of a `raise` argument, when the argument
+    /// is a builtin exception built from one string. Anything else returns
+    /// `None` and the source declines.
+    fn raised_exception(expression: &Expr) -> Option<(String, String)> {
+        let Expr::Call { name, args } = expression else {
+            return None;
+        };
+        if !Self::BUILTIN_EXCEPTIONS.contains(&name.as_str()) {
+            return None;
+        }
+        let [argument] = args.as_slice() else {
+            return None;
+        };
+        if argument.name.is_some() {
+            return None;
+        }
+        match &argument.value {
+            Expr::String(message) => Some((name.clone(), message.clone())),
+            _ => None,
+        }
+    }
+
+    /// Emits the heap exception object helpers of the stage 1 runtime: a
+    /// reference counted object holding the type name, the message and a null
+    /// traceback, plus the release that frees it once the last reference goes.
+    fn exception_runtime(&mut self) -> Vec<String> {
+        let mut lines = vec![
+            "define ptr @rune_exc_new(ptr %type_name, ptr %message) {".to_string(),
+            "entry:".to_string(),
+        ];
+        let object = self.temp("exc_new");
+        // Reference count, kind tag (5 is the exception kind), type name,
+        // message and traceback slot.
+        lines.push(format!("%{object} = call ptr @malloc(i64 40)"));
+        lines.push(format!("store i64 1, ptr %{object}"));
+        let kind = self.temp("exc_kind");
+        lines.push(format!(
+            "%{kind} = getelementptr inbounds i8, ptr %{object}, i64 8"
+        ));
+        lines.push(format!("store i8 5, ptr %{kind}"));
+        let type_slot = self.temp("exc_type_slot");
+        lines.push(format!(
+            "%{type_slot} = getelementptr inbounds i8, ptr %{object}, i64 16"
+        ));
+        lines.push(format!("store ptr %type_name, ptr %{type_slot}"));
+        let message_slot = self.temp("exc_message_slot");
+        lines.push(format!(
+            "%{message_slot} = getelementptr inbounds i8, ptr %{object}, i64 24"
+        ));
+        lines.push(format!("store ptr %message, ptr %{message_slot}"));
+        let traceback_slot = self.temp("exc_traceback_slot");
+        lines.push(format!(
+            "%{traceback_slot} = getelementptr inbounds i8, ptr %{object}, i64 32"
+        ));
+        lines.push(format!("store ptr null, ptr %{traceback_slot}"));
+        lines.push(format!("ret ptr %{object}"));
+        lines.push("}".to_string());
+        lines.push("define void @rune_exc_free(ptr %object) {".to_string());
+        lines.push("entry:".to_string());
+        let absent = self.temp("exc_absent");
+        lines.push(format!("%{absent} = icmp eq ptr %object, null"));
+        let release = self.block("exc_release");
+        let finished = self.block("exc_finished");
+        lines.push(format!(
+            "br i1 %{absent}, label %{finished}, label %{release}"
+        ));
+        lines.push(format!("{release}:"));
+        let count_slot = self.temp("exc_count_slot");
+        lines.push(format!(
+            "%{count_slot} = getelementptr inbounds i8, ptr %object, i64 0"
+        ));
+        let count = self.temp("exc_count");
+        lines.push(format!("%{count} = load i64, ptr %{count_slot}"));
+        let spent = self.temp("exc_spent");
+        lines.push(format!("%{spent} = sub i64 %{count}, 1"));
+        lines.push(format!("store i64 %{spent}, ptr %{count_slot}"));
+        let empty = self.temp("exc_empty");
+        lines.push(format!("%{empty} = icmp eq i64 %{spent}, 0"));
+        let freed = self.block("exc_freed");
+        lines.push(format!("br i1 %{empty}, label %{freed}, label %{finished}"));
+        lines.push(format!("{freed}:"));
+        lines.push("call void @free(ptr %object)".to_string());
+        lines.push(format!("br label %{finished}"));
+        lines.push(format!("{finished}:"));
+        lines.push("ret void".to_string());
+        lines.push("}".to_string());
+        lines
     }
 
     /// The native pointer of a string value, or `None` for any other value.
@@ -7016,6 +7231,29 @@ mod tests {
         // The count limits how many swaps happen, so the source declines and
         // the fallback computes it.
         let source = "print('abc'.replace('a', 'b', 1))\n";
+        let items = parser::parse(source).unwrap();
+        assert_eq!(try_emit_ir(&items), None);
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_a_bound_exception() {
+        // Stage 1 of #264: the raised exception is a heap object and the
+        // handler releases it, which is the first `free` the compiled path
+        // emits.
+        let source =
+            "try:\n    raise ValueError(\"boom\")\nexcept ValueError as e:\n    print(e)\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("a bound exception should be native");
+        assert!(ir.contains("@rune_exc_new"), "{ir}");
+        assert!(ir.contains("@rune_exc_free"), "{ir}");
+        assert!(ir.contains("call void @free"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_a_handler_of_another_type() {
+        // The compiled handler runs for every raise in the body, so a handler
+        // naming a type the body does not raise declines.
+        let source = "try:\n    raise ValueError(\"boom\")\nexcept KeyError as e:\n    print(e)\n";
         let items = parser::parse(source).unwrap();
         assert_eq!(try_emit_ir(&items), None);
     }
