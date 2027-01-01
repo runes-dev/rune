@@ -1715,6 +1715,30 @@ fn native_compiles_raise_bare() {
 }
 
 #[test]
+fn native_compiles_list_concatenation() {
+    // The result is a fresh buffer holding both element runs, so neither
+    // source list is touched.
+    let source = write_local_workload(
+        "list-concat",
+        "xs = [1, 2]\nys = [3]\nprint(xs + ys)\nprint([] + [])\nprint([1] + [])\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_bool_list_concatenation() {
+    let source = write_local_workload(
+        "list-concat-bool",
+        "xs = [True, False]\nprint(xs + xs)\nprint([True] + [])\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_dict_get_with_a_default() {
     // The default is written into the result slot before the scan, so a
     // missing key leaves it there.

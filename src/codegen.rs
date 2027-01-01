@@ -4257,6 +4257,52 @@ impl Generator {
                 {
                     return self.string_concat(lines, &left_val, &right_val);
                 }
+                // List concatenation over two plain int or bool lists: the
+                // result is a fresh buffer holding both element runs, and the
+                // header carries the combined count. A nested, mixed or set
+                // list, or two lists that disagree on bool-ness, declines,
+                // because CPython would print a shape this path cannot.
+                if op == BinaryOp::Add {
+                    if let (
+                        CgValue::IntList {
+                            ptr: left_ptr,
+                            len: left_len,
+                            element: None,
+                            bools: left_bools,
+                        },
+                        CgValue::IntList {
+                            ptr: right_ptr,
+                            len: right_len,
+                            element: None,
+                            bools: right_bools,
+                        },
+                    ) = (&left_val, &right_val)
+                    {
+                        // An empty list carries no bool-ness of its own, so
+                        // it takes the bool-ness of the side that has
+                        // elements; two lists that disagree on bool-ness would
+                        // print a mixed shape this path cannot.
+                        let bools = match (left_len, right_len, left_bools, right_bools) {
+                            (0, 0, _, right) => *right,
+                            (0, _, _, right) => *right,
+                            (_, 0, left, _) => *left,
+                            (left, right, left_bools, right_bools) => {
+                                if left_bools != right_bools {
+                                    panic!("concatenating lists of mixed bool-ness declines");
+                                }
+                                let _ = (left, right);
+                                *left_bools
+                            }
+                        };
+                        {
+                            let (left_ptr, left_len) = (left_ptr.clone(), *left_len);
+                            let (right_ptr, right_len) = (right_ptr.clone(), *right_len);
+                            return self.list_concat(
+                                lines, &left_ptr, left_len, &right_ptr, right_len, bools,
+                            );
+                        }
+                    }
+                }
                 // String repetition, on either side of the operator:
                 // `'ab' * 3` and `3 * 'ab'` both copy the string three times
                 // into a fresh buffer. A bool count declines, because CPython
@@ -6234,6 +6280,79 @@ impl Generator {
         CgValue::Int(format!("%{result}"))
     }
 
+    /// Lowers `left + right` over two plain int or bool lists.
+    ///
+    /// The result is a fresh buffer: the header holds the combined count and
+    /// the two element runs follow, so neither source list is touched.
+    fn list_concat(
+        &mut self,
+        lines: &mut Vec<String>,
+        left: &str,
+        left_len: usize,
+        right: &str,
+        right_len: usize,
+        bools: bool,
+    ) -> CgValue {
+        let total = left_len + right_len;
+        let out = self.temp("lcat_out");
+        lines.push(format!(
+            "%{out} = call ptr @malloc(i64 {})",
+            (total + 1) * 8
+        ));
+        let header = self.temp("lcat_header");
+        lines.push(format!(
+            "%{header} = getelementptr inbounds i64, ptr %{out}, i64 0"
+        ));
+        lines.push(format!("store i64 {total}, ptr %{header}"));
+        // The first run keeps its offsets, the second shifts past it.
+        for (source, offset) in [(left, 1usize), (right, left_len + 1)] {
+            let index = self.temp("lcat_index");
+            lines.push(format!("%{index} = alloca i64"));
+            lines.push(format!("store i64 0, ptr %{index}"));
+            let check = self.block("lcat_check");
+            let body = self.block("lcat_body");
+            let done = self.block("lcat_done");
+            lines.push(format!("br label %{check}"));
+            lines.push(format!("{check}:"));
+            let counter = self.temp("lcat_counter");
+            lines.push(format!("%{counter} = load i64, ptr %{index}"));
+            let length = if offset == 1 { left_len } else { right_len };
+            let inside = self.temp("lcat_inside");
+            lines.push(format!("%{inside} = icmp slt i64 %{counter}, {length}"));
+            lines.push(format!("br i1 %{inside}, label %{body}, label %{done}"));
+            lines.push(format!("{body}:"));
+            let from = self.temp("lcat_from");
+            lines.push(format!(
+                "%{from} = getelementptr inbounds i64, ptr %{source}, i64 %{counter}"
+            ));
+            // Source index 0 holds the count, so element i lives at i + 1.
+            let shifted = self.temp("lcat_shifted");
+            lines.push(format!("%{shifted} = add i64 %{counter}, 1"));
+            let from_slot = self.temp("lcat_from_slot");
+            lines.push(format!("%{from_slot} = add i64 %{shifted}, 0"));
+            let value = self.temp("lcat_value");
+            lines.push(format!("%{value} = load i64, ptr %{from_slot}"));
+            let to = self.temp("lcat_to");
+            let destination = self.temp("lcat_destination");
+            lines.push(format!("%{destination} = add i64 %{counter}, {offset}"));
+            lines.push(format!(
+                "%{to} = getelementptr inbounds i64, ptr %{out}, i64 %{destination}"
+            ));
+            lines.push(format!("store i64 %{value}, ptr %{to}"));
+            let stepped = self.temp("lcat_stepped");
+            lines.push(format!("%{stepped} = add i64 %{counter}, 1"));
+            lines.push(format!("store i64 %{stepped}, ptr %{index}"));
+            lines.push(format!("br label %{check}"));
+            lines.push(format!("{done}:"));
+        }
+        CgValue::IntList {
+            ptr: out,
+            len: total,
+            element: None,
+            bools,
+        }
+    }
+
     /// Lowers `dict.get(key, default)`: the value stored under `key`, or the
     /// default when the key is absent.
     ///
@@ -7321,6 +7440,23 @@ mod tests {
         // The count limits how many swaps happen, so the source declines and
         // the fallback computes it.
         let source = "print('abc'.replace('a', 'b', 1))\n";
+        let items = parser::parse(source).unwrap();
+        assert_eq!(try_emit_ir(&items), None);
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_list_concatenation() {
+        let source = "xs = [1, 2]\nys = [3]\nprint(xs + ys)\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("list concatenation should be native");
+        assert!(ir.contains("lcat_check"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_list_concatenation_of_mixed_boolness() {
+        // CPython prints `[1, True]`, a shape the plain list printer cannot
+        // reproduce, so the concatenation declines.
+        let source = "print([1] + [True])\n";
         let items = parser::parse(source).unwrap();
         assert_eq!(try_emit_ir(&items), None);
     }
