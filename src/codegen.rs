@@ -3607,6 +3607,18 @@ impl Generator {
             lines.push(format!("%{found_i} = zext i1 %{found} to i64"));
             return CgValue::Int(found_i);
         }
+        // Dict membership tests the keys, never the values, which is what
+        // CPython does for `key in dict`. The scan walks the flat key and
+        // value array the same way the subscript does.
+        if let CgValue::Dict { ptr, .. } = container_val {
+            let ptr = ptr.clone();
+            let key = self.expression(lines, key, env);
+            if !matches!(key, CgValue::Int(_) | CgValue::Bool(_)) {
+                panic!("dict membership needs an integer key");
+            }
+            let key_val = self.as_i64(lines, key);
+            return self.dict_contains(lines, &ptr, &key_val);
+        }
         let CgValue::IntList { ptr, len, .. } = container_val else {
             panic!("set membership needs a set in codegen");
         };
@@ -6432,6 +6444,60 @@ impl Generator {
         }
     }
 
+    /// Lowers `key in dict`: whether the dict holds `key`.
+    ///
+    /// Only the keys are compared, which is what CPython does; the values sit
+    /// one slot after each key in the flat array, so the scan reads index
+    /// `2i + 1` and stops at the first match.
+    fn dict_contains(&mut self, lines: &mut Vec<String>, ptr: &str, key: &str) -> CgValue {
+        let count = self.temp("dmem_count");
+        lines.push(format!("%{count} = load i64, ptr %{ptr}"));
+        let index = self.temp("dmem_index");
+        lines.push(format!("%{index} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{index}"));
+        let found = self.temp("dmem_found");
+        lines.push(format!("%{found} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{found}"));
+        let check = self.block("dmem_check");
+        let body = self.block("dmem_body");
+        let hit = self.block("dmem_hit");
+        let step = self.block("dmem_step");
+        let done = self.block("dmem_done");
+        lines.push(format!("br label %{check}"));
+        lines.push(format!("{check}:"));
+        let counter = self.temp("dmem_counter");
+        lines.push(format!("%{counter} = load i64, ptr %{index}"));
+        let inside = self.temp("dmem_inside");
+        lines.push(format!("%{inside} = icmp slt i64 %{counter}, %{count}"));
+        lines.push(format!("br i1 %{inside}, label %{body}, label %{done}"));
+        lines.push(format!("{body}:"));
+        let doubled = self.temp("dmem_doubled");
+        lines.push(format!("%{doubled} = mul i64 %{counter}, 2"));
+        let key_slot = self.temp("dmem_key_slot");
+        lines.push(format!("%{key_slot} = add i64 %{doubled}, 1"));
+        let key_gep = self.temp("dmem_key_gep");
+        lines.push(format!(
+            "%{key_gep} = getelementptr inbounds i64, ptr %{ptr}, i64 %{key_slot}"
+        ));
+        let stored = self.temp("dmem_stored");
+        lines.push(format!("%{stored} = load i64, ptr %{key_gep}"));
+        let equal = self.temp("dmem_equal");
+        lines.push(format!("%{equal} = icmp eq i64 %{stored}, {key}"));
+        lines.push(format!("br i1 %{equal}, label %{hit}, label %{step}"));
+        lines.push(format!("{hit}:"));
+        lines.push(format!("store i64 1, ptr %{found}"));
+        lines.push(format!("br label %{done}"));
+        lines.push(format!("{step}:"));
+        let next = self.temp("dmem_next");
+        lines.push(format!("%{next} = add i64 %{counter}, 1"));
+        lines.push(format!("store i64 %{next}, ptr %{index}"));
+        lines.push(format!("br label %{check}"));
+        lines.push(format!("{done}:"));
+        let answer = self.temp("dmem_answer");
+        lines.push(format!("%{answer} = load i64, ptr %{found}"));
+        CgValue::Int(format!("%{answer}"))
+    }
+
     /// Lowers `list.count(value)`: how many elements equal `value`.
     ///
     /// The counter starts at zero and every match adds one, so an absent value
@@ -7579,6 +7645,21 @@ mod tests {
         // The count limits how many swaps happen, so the source declines and
         // the fallback computes it.
         let source = "print('abc'.replace('a', 'b', 1))\n";
+        let items = parser::parse(source).unwrap();
+        assert_eq!(try_emit_ir(&items), None);
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_dict_membership() {
+        let source = "print(1 in {1: 2})\nprint(3 in {1: 2})\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("dict membership should be native-compilable");
+        assert!(ir.contains("dmem_check"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_dict_membership_of_a_non_integer() {
+        let source = "print('a' in {1: 2})\n";
         let items = parser::parse(source).unwrap();
         assert_eq!(try_emit_ir(&items), None);
     }
