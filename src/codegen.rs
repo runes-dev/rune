@@ -396,6 +396,12 @@ impl Generator {
         self.pointer_signatures
             .insert("rune_str_strip".to_string(), Vec::new());
         function_lines.extend(self.str_strip());
+        // `'ab' * 3` shares one run-time helper.
+        self.signatures
+            .insert("rune_str_repeat".to_string(), vec!["s".to_string()]);
+        self.pointer_signatures
+            .insert("rune_str_repeat".to_string(), Vec::new());
+        function_lines.extend(self.str_repeat());
         // Built-in `open()` returns a file object (`rune_file` instance with
         // `__enter__`/`__exit__`). `__exit__` is a no-op: the file is closed
         // when the process exits.
@@ -4155,6 +4161,23 @@ impl Generator {
                 {
                     return self.string_concat(lines, &left_val, &right_val);
                 }
+                // String repetition, on either side of the operator:
+                // `'ab' * 3` and `3 * 'ab'` both copy the string three times
+                // into a fresh buffer. A bool count declines, because CPython
+                // reads it as an int and the compiled path keeps the two
+                // apart on purpose.
+                if op == BinaryOp::Mul {
+                    let left_string = Self::string_pointer_of(&left_val);
+                    let right_string = Self::string_pointer_of(&right_val);
+                    let left_count = Self::int_operand_of(&left_val);
+                    let right_count = Self::int_operand_of(&right_val);
+                    if let (Some(pointer), Some(count)) = (left_string, right_count) {
+                        return self.string_repeat(lines, &pointer, &count);
+                    }
+                    if let (Some(pointer), Some(count)) = (right_string, left_count) {
+                        return self.string_repeat(lines, &pointer, &count);
+                    }
+                }
                 if is_float {
                     let left_f = match left_val {
                         CgValue::Float(v) => self.float_operand(&v),
@@ -5744,6 +5767,144 @@ impl Generator {
         lines.push(format!("store i64 %{next}, ptr %{write}"));
     }
 
+    /// Lowers `string * count`: the run-time helper returns a fresh buffer.
+    fn string_repeat(&mut self, lines: &mut Vec<String>, pointer: &str, count: &str) -> CgValue {
+        let call = self.temp("call");
+        lines.push(format!(
+            "%{call} = call ptr @rune_str_repeat(ptr {pointer}, i64 {count})"
+        ));
+        CgValue::StrPtr(format!("%{call}"))
+    }
+
+    /// The native pointer of a string value, or `None` for any other value.
+    fn string_pointer_of(value: &CgValue) -> Option<String> {
+        match value {
+            CgValue::Str(global) => Some(format!("@{global}")),
+            CgValue::StrPtr(pointer) => Some(pointer.clone()),
+            _ => None,
+        }
+    }
+
+    /// The integer operand of a value, or `None` for anything else. A bool is
+    /// deliberately not an integer operand here: CPython reads `True` as `1`,
+    /// and the compiled path declines rather than blur the two.
+    fn int_operand_of(value: &CgValue) -> Option<String> {
+        match value {
+            CgValue::Int(operand) => Some(operand.clone()),
+            _ => None,
+        }
+    }
+
+    /// Emits the run-time string repetition helper: `%s` copied `%n` times
+    /// into a fresh buffer.
+    ///
+    /// A count below one yields the empty string, which is what CPython
+    /// returns. The length is checked for wrap-around before the allocation,
+    /// because a wrapped size would hand back a short buffer holding a
+    /// truncated string; an absurd count reports the OverflowError CPython
+    /// raises instead.
+    fn str_repeat(&mut self) -> Vec<String> {
+        self.overflow_used = false;
+        let mut lines = vec![
+            "define ptr @rune_str_repeat(ptr %s, i64 %n) {".to_string(),
+            "entry:".to_string(),
+        ];
+        let nothing = self.temp("sr_nothing");
+        lines.push(format!("%{nothing} = icmp slt i64 %n, 1"));
+        let empty = self.block("sr_empty");
+        let sized = self.block("sr_sized");
+        lines.push(format!("br i1 %{nothing}, label %{empty}, label %{sized}"));
+        lines.push(format!("{empty}:"));
+        let empty_buffer = self.temp("sr_empty_buffer");
+        lines.push(format!("%{empty_buffer} = call ptr @malloc(i64 1)"));
+        lines.push(format!("store i8 0, ptr %{empty_buffer}"));
+        lines.push(format!("ret ptr %{empty_buffer}"));
+        lines.push(format!("{sized}:"));
+        let length = self.temp("sr_length");
+        lines.push(format!("%{length} = call i64 @strlen(ptr %s)"));
+        let total = self.temp("sr_total");
+        lines.push(format!("%{total} = mul i64 %n, %{length}"));
+        let quotient = self.temp("sr_quotient");
+        lines.push(format!("%{quotient} = sdiv i64 %{total}, %n"));
+        let wrapped = self.temp("sr_wrapped");
+        lines.push(format!("%{wrapped} = icmp ne i64 %{quotient}, %{length}"));
+        let too_big = self.block("sr_too_big");
+        let allocate = self.block("sr_allocate");
+        lines.push(format!(
+            "br i1 %{wrapped}, label %{too_big}, label %{allocate}"
+        ));
+        lines.push(format!("{too_big}:"));
+        let message =
+            self.string_global("OverflowError: cannot fit 'int' into an index-sized integer\n");
+        let call = self.temp("call");
+        lines.push(format!(
+            "%{call} = call i32 (ptr, ...) @printf(ptr @{message})"
+        ));
+        lines.push("call void @exit(i32 1)".to_string());
+        lines.push("unreachable".to_string());
+        lines.push(format!("{allocate}:"));
+        let bytes = self.temp("sr_bytes");
+        lines.push(format!("%{bytes} = add i64 %{total}, 1"));
+        let buffer = self.temp("sr_buffer");
+        lines.push(format!("%{buffer} = call ptr @malloc(i64 %{bytes})"));
+        // A count that fits an integer can still ask for more memory than the
+        // host has. CPython raises MemoryError there, so the helper reports
+        // the same error instead of copying into a null buffer.
+        let exhausted = self.temp("sr_exhausted");
+        lines.push(format!("%{exhausted} = icmp eq ptr %{buffer}, null"));
+        let memory_error = self.block("sr_memory_error");
+        let copied = self.block("sr_copied");
+        lines.push(format!(
+            "br i1 %{exhausted}, label %{memory_error}, label %{copied}"
+        ));
+        lines.push(format!("{memory_error}:"));
+        let failure = self.string_global("MemoryError\n");
+        let failure_call = self.temp("call");
+        lines.push(format!(
+            "%{failure_call} = call i32 (ptr, ...) @printf(ptr @{failure})"
+        ));
+        lines.push("call void @exit(i32 1)".to_string());
+        lines.push("unreachable".to_string());
+        lines.push(format!("{copied}:"));
+        let index = self.temp("sr_index");
+        lines.push(format!("%{index} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{index}"));
+        let check = self.block("sr_check");
+        let body = self.block("sr_body");
+        lines.push(format!("br label %{check}"));
+        lines.push(format!("{check}:"));
+        let counter = self.temp("sr_counter");
+        lines.push(format!("%{counter} = load i64, ptr %{index}"));
+        let room = self.temp("sr_room");
+        lines.push(format!("%{room} = icmp slt i64 %{counter}, %n"));
+        let done = self.block("sr_done");
+        lines.push(format!("br i1 %{room}, label %{body}, label %{done}"));
+        lines.push(format!("{body}:"));
+        let offset = self.temp("sr_offset");
+        lines.push(format!("%{offset} = mul i64 %{counter}, %{length}"));
+        let target = self.temp("sr_target");
+        lines.push(format!(
+            "%{target} = getelementptr inbounds i8, ptr %{buffer}, i64 %{offset}"
+        ));
+        // A void call carries no result, so it takes no name.
+        lines.push(format!(
+            "call void @memcpy(ptr %{target}, ptr %s, i64 %{length})"
+        ));
+        let stepped = self.temp("sr_stepped");
+        lines.push(format!("%{stepped} = add i64 %{counter}, 1"));
+        lines.push(format!("store i64 %{stepped}, ptr %{index}"));
+        lines.push(format!("br label %{check}"));
+        lines.push(format!("{done}:"));
+        let terminator = self.temp("sr_terminator");
+        lines.push(format!(
+            "%{terminator} = getelementptr inbounds i8, ptr %{buffer}, i64 %{total}"
+        ));
+        lines.push(format!("store i8 0, ptr %{terminator}"));
+        lines.push(format!("ret ptr %{buffer}"));
+        lines.push("}".to_string());
+        lines
+    }
+
     /// Evaluates a string expression and returns the native pointer a
     /// run-time helper takes, or `None` when it is not a string.
     fn string_operand(
@@ -6855,6 +7016,24 @@ mod tests {
         // The count limits how many swaps happen, so the source declines and
         // the fallback computes it.
         let source = "print('abc'.replace('a', 'b', 1))\n";
+        let items = parser::parse(source).unwrap();
+        assert_eq!(try_emit_ir(&items), None);
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_string_repetition() {
+        // Both sides of the operator repeat the string.
+        let source = "print('ab' * 3)\nprint(3 * 'ab')\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("string repetition should be native");
+        assert!(ir.contains("@rune_str_repeat"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_string_repetition_by_a_bool() {
+        // CPython reads True as 1; the compiled path declines rather than
+        // blur the two.
+        let source = "print('ab' * True)\n";
         let items = parser::parse(source).unwrap();
         assert_eq!(try_emit_ir(&items), None);
     }
