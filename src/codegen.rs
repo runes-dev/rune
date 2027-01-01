@@ -1431,6 +1431,27 @@ impl Generator {
                 return;
             }
         }
+        // `for target in d.items()` and `for target in d.values()` walk the
+        // dict's pairs directly. The view is never a value of its own here, so
+        // the loop reads the flat array instead of building a list.
+        if let Expr::MethodCall { object, name, args } = iterable {
+            if matches!(name.as_str(), "items" | "values") && args.is_empty() {
+                let evaluated = self.expression(lines, object, env);
+                if let CgValue::Dict { ptr, .. } = evaluated {
+                    self.for_dict_view(
+                        lines,
+                        target,
+                        &format!("%{ptr}"),
+                        name == "values",
+                        body,
+                        env,
+                        exit,
+                    );
+                    return;
+                }
+                panic!("dict views need a dict");
+            }
+        }
         let iterable_val = self.expression(lines, iterable, env);
         // String iteration: each character becomes a freshly allocated
         // one-byte string bound to the target (#220).
@@ -1543,6 +1564,95 @@ impl Generator {
         lines.push(format!("{done_label}:"));
         for name in target.split(',') {
             env.remove(name.trim());
+        }
+    }
+
+    /// Lowers `for target in d.items()` and `for target in d.values()`.
+    ///
+    /// The counter walks the entries and each slot holds a key followed by its
+    /// value, so the key sits at `2i + 1` and the value at `2i + 2`. A two
+    /// target loop needs `items`; `values` binds the single target to the value.
+    fn for_dict_view(
+        &mut self,
+        lines: &mut Vec<String>,
+        target: &str,
+        ptr: &str,
+        values_only: bool,
+        body: &[Stmt],
+        env: &mut Env,
+        exit: &str,
+    ) {
+        let names: Vec<String> = target.split(',').map(|n| n.trim().to_string()).collect();
+        if values_only && names.len() != 1 {
+            panic!("a values loop takes one target");
+        }
+        if !values_only && names.len() != 2 {
+            panic!("an items loop takes two targets");
+        }
+        let count = self.temp("dv_count");
+        lines.push(format!("%{count} = load i64, ptr {ptr}"));
+        let index_reg = self.temp("dv_index");
+        lines.push(format!("%{index_reg} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{index_reg}"));
+        let check_label = self.block("dv_check");
+        let body_label = self.block("dv_body");
+        let cont_label = self.block("dv_cont");
+        let done_label = self.block("dv_done");
+        lines.push(format!("br label %{check_label}"));
+        lines.push(format!("{check_label}:"));
+        let current_idx = self.temp("dv_counter");
+        lines.push(format!("%{current_idx} = load i64, ptr %{index_reg}"));
+        let cond = self.temp("dv_cond");
+        lines.push(format!("%{cond} = icmp slt i64 %{current_idx}, %{count}"));
+        lines.push(format!(
+            "br i1 %{cond}, label %{body_label}, label %{done_label}"
+        ));
+        lines.push(format!("{body_label}:"));
+        let doubled = self.temp("dv_doubled");
+        lines.push(format!("%{doubled} = mul i64 %{current_idx}, 2"));
+        // The key slot comes first, so `items` reads it and `values` skips it.
+        let key_slot = self.temp("dv_key_slot");
+        lines.push(format!("%{key_slot} = add i64 %{doubled}, 1"));
+        let key_gep = self.temp("dv_key_gep");
+        lines.push(format!(
+            "%{key_gep} = getelementptr inbounds i64, ptr {ptr}, i64 %{key_slot}"
+        ));
+        let key = self.temp("dv_key");
+        lines.push(format!("%{key} = load i64, ptr %{key_gep}"));
+        let value_slot = self.temp("dv_value_slot");
+        lines.push(format!("%{value_slot} = add i64 %{doubled}, 2"));
+        let value_gep = self.temp("dv_value_gep");
+        lines.push(format!(
+            "%{value_gep} = getelementptr inbounds i64, ptr {ptr}, i64 %{value_slot}"
+        ));
+        let value = self.temp("dv_value");
+        lines.push(format!("%{value} = load i64, ptr %{value_gep}"));
+        if names.len() == 2 {
+            self.store_int(&names[0], lines, &format!("%{key}"), false);
+            self.store_int(&names[1], lines, &format!("%{value}"), false);
+            env.remove(&names[0]);
+            env.remove(&names[1]);
+        } else {
+            self.store_int(&names[0], lines, &format!("%{value}"), false);
+            env.remove(&names[0]);
+        }
+        self.loop_stack
+            .push((cont_label.clone(), done_label.clone()));
+        let terminated = self.statements(lines, body, env, exit);
+        self.loop_stack.pop();
+        if !terminated {
+            lines.push(format!("br label %{cont_label}"));
+        }
+        lines.push(format!("{cont_label}:"));
+        let next_idx = self.temp("dv_next");
+        let current2 = self.temp("dv_counter2");
+        lines.push(format!("%{current2} = load i64, ptr %{index_reg}"));
+        lines.push(format!("%{next_idx} = add i64 %{current2}, 1"));
+        lines.push(format!("store i64 %{next_idx}, ptr %{index_reg}"));
+        lines.push(format!("br label %{check_label}"));
+        lines.push(format!("{done_label}:"));
+        for name in &names {
+            env.remove(name);
         }
     }
 
@@ -7754,6 +7864,15 @@ mod tests {
         let source = "print('abc'.replace('a', 'b', 1))\n";
         let items = parser::parse(source).unwrap();
         assert_eq!(try_emit_ir(&items), None);
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_dict_view_loops() {
+        let source =
+            "d = {1: 2}\nfor k, v in d.items():\n    print(k, v)\nfor v in d.values():\n    print(v)\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("dict view loops should be native");
+        assert!(ir.contains("dv_check"), "{ir}");
     }
 
     #[test]
