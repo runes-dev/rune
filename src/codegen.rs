@@ -2771,6 +2771,26 @@ impl Generator {
             }
             panic!("method call on string not supported: {name}");
         }
+        // `dict.get(key, default)`: the default lands in the result slot first,
+        // so a missing key simply leaves it there.
+        if name == "get" && args.len() == 2 {
+            if let CgValue::Dict { ptr, .. } = &object {
+                let ptr = ptr.clone();
+                let key = self.expression(lines, &args[0].value, env);
+                let default = self.expression(lines, &args[1].value, env);
+                // A string key would reach the scan as a pointer, where it
+                // could match a value by accident, so anything that is not an
+                // integer declines.
+                if !matches!(key, CgValue::Int(_) | CgValue::Bool(_))
+                    || !matches!(default, CgValue::Int(_) | CgValue::Bool(_))
+                {
+                    panic!("dict.get needs integer keys and defaults");
+                }
+                let key_val = self.as_i64(lines, key);
+                let default_val = self.as_i64(lines, default);
+                return self.dict_get_or(lines, &ptr, &key_val, &default_val);
+            }
+        }
         let class = match &object {
             CgValue::Instance { class, .. } => class.clone(),
             _ => panic!("method call needs an instance or string literal"),
@@ -6214,6 +6234,76 @@ impl Generator {
         CgValue::Int(format!("%{result}"))
     }
 
+    /// Lowers `dict.get(key, default)`: the value stored under `key`, or the
+    /// default when the key is absent.
+    ///
+    /// The default is written into the result slot before the scan starts, so
+    /// a missing key needs no extra branch at the end. The scan is the same
+    /// linear walk the subscript uses, because the native dict is a flat array
+    /// of key and value pairs.
+    fn dict_get_or(
+        &mut self,
+        lines: &mut Vec<String>,
+        ptr: &str,
+        key: &str,
+        default: &str,
+    ) -> CgValue {
+        let result = self.temp("dget_result");
+        lines.push(format!("%{result} = alloca i64"));
+        lines.push(format!("store i64 {default}, ptr %{result}"));
+        let count = self.temp("dget_count");
+        lines.push(format!("%{count} = load i64, ptr %{ptr}"));
+        let index = self.temp("dget_index");
+        lines.push(format!("%{index} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{index}"));
+        let check = self.block("dget_check");
+        let body = self.block("dget_body");
+        let hit = self.block("dget_hit");
+        let step = self.block("dget_step");
+        let done = self.block("dget_done");
+        lines.push(format!("br label %{check}"));
+        lines.push(format!("{check}:"));
+        let counter = self.temp("dget_counter");
+        lines.push(format!("%{counter} = load i64, ptr %{index}"));
+        let inside = self.temp("dget_inside");
+        lines.push(format!("%{inside} = icmp slt i64 %{counter}, %{count}"));
+        lines.push(format!("br i1 %{inside}, label %{body}, label %{done}"));
+        lines.push(format!("{body}:"));
+        let doubled = self.temp("dget_doubled");
+        lines.push(format!("%{doubled} = mul i64 %{counter}, 2"));
+        let key_slot = self.temp("dget_key_slot");
+        lines.push(format!("%{key_slot} = add i64 %{doubled}, 1"));
+        let key_gep = self.temp("dget_key_gep");
+        lines.push(format!(
+            "%{key_gep} = getelementptr inbounds i64, ptr %{ptr}, i64 %{key_slot}"
+        ));
+        let stored = self.temp("dget_stored");
+        lines.push(format!("%{stored} = load i64, ptr %{key_gep}"));
+        let equal = self.temp("dget_equal");
+        lines.push(format!("%{equal} = icmp eq i64 %{stored}, {key}"));
+        lines.push(format!("br i1 %{equal}, label %{hit}, label %{step}"));
+        lines.push(format!("{hit}:"));
+        let value_slot = self.temp("dget_value_slot");
+        lines.push(format!("%{value_slot} = add i64 %{doubled}, 2"));
+        let value_gep = self.temp("dget_value_gep");
+        lines.push(format!(
+            "%{value_gep} = getelementptr inbounds i64, ptr %{ptr}, i64 %{value_slot}"
+        ));
+        let value = self.temp("dget_value");
+        lines.push(format!("%{value} = load i64, ptr %{value_gep}"));
+        lines.push(format!("store i64 %{value}, ptr %{result}"));
+        lines.push(format!("br label %{done}"));
+        lines.push(format!("{step}:"));
+        let next = self.temp("dget_next");
+        lines.push(format!("%{next} = add i64 %{counter}, 1"));
+        lines.push(format!("store i64 %{next}, ptr %{index}"));
+        lines.push(format!("br label %{check}"));
+        lines.push(format!("{done}:"));
+        let found = self.temp("dget_found");
+        lines.push(format!("%{found} = load i64, ptr %{result}"));
+        CgValue::Int(format!("%{found}"))
+    }
+
     /// Emits the run-time strip helper. Bit 0 of `%mode` strips the left
     /// edge, bit 1 the right edge. Whitespace is the set CPython strips by
     /// default: space, tab, newline, carriage return, vertical tab and form
@@ -7231,6 +7321,32 @@ mod tests {
         // The count limits how many swaps happen, so the source declines and
         // the fallback computes it.
         let source = "print('abc'.replace('a', 'b', 1))\n";
+        let items = parser::parse(source).unwrap();
+        assert_eq!(try_emit_ir(&items), None);
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_dict_get_with_a_default() {
+        let source = "d = {1: 10}\nprint(d.get(2, 0))\nprint(d.get(1, 0))\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("dict.get should be native-compilable");
+        assert!(ir.contains("dget_check"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_dict_get_without_a_default() {
+        // The one argument form returns None for a missing key, and the
+        // compiled path cannot hold a None next to an int in one value.
+        let source = "d = {1: 10}\nprint(d.get(1))\n";
+        let items = parser::parse(source).unwrap();
+        assert_eq!(try_emit_ir(&items), None);
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_dict_get_with_a_string_key() {
+        // A string key would reach the scan as a pointer, where it could match
+        // a value by accident.
+        let source = "d = {1: 10}\nprint(d.get('a', 0))\n";
         let items = parser::parse(source).unwrap();
         assert_eq!(try_emit_ir(&items), None);
     }

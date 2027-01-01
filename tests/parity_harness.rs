@@ -1715,6 +1715,19 @@ fn native_compiles_raise_bare() {
 }
 
 #[test]
+fn native_compiles_dict_get_with_a_default() {
+    // The default is written into the result slot before the scan, so a
+    // missing key leaves it there.
+    let source = write_local_workload(
+        "dict-get",
+        "d = {1: 10, 2: 20}\nprint(d.get(2, -1))\nprint(d.get(9, -1))\nprint({}.get(5, 7))\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_a_bound_exception() {
     // Stage 1 of #264: `except Type as name` binds the heap exception object
     // and prints what `str(e)` shows.
