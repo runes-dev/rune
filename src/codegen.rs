@@ -4134,7 +4134,11 @@ impl Generator {
             return self.string_slice(lines, &container_value, start, stop, env);
         }
         let CgValue::IntList {
-            ptr, len, bools, ..
+            ptr,
+            len,
+            bools,
+            element,
+            ..
         } = container_value
         else {
             panic!("slice needs a list");
@@ -4264,6 +4268,12 @@ impl Generator {
         lines.push(format!("br label %{copy_check}"));
         lines.push(format!("{copy_done}:"));
 
+        // The slice is a run-time list, so the printer needs its bool-ness to
+        // know whether to write True and False. A nested, mixed or set source
+        // has no single bool-ness, so the slice stays unprintable.
+        if element.is_none() {
+            self.list_bools.insert(new_ptr.clone(), bools);
+        }
         CgValue::ListPtr(format!("%{new_ptr}"))
     }
 
@@ -7563,9 +7573,12 @@ mod tests {
     }
 
     #[test]
-    fn test_try_emit_ir_declines_slice_subscript() {
+    fn test_try_emit_ir_compiles_slice_subscript() {
+        // A slice is a run-time list, so it carries its bool-ness for the
+        // printer instead of declining.
         let items = parser::parse("print([1, 2][0:1])\n").unwrap();
-        assert_eq!(try_emit_ir(&items), None);
+        let ir = try_emit_ir(&items).expect("a slice should be printable");
+        assert!(ir.contains("lp_count"), "{ir}");
     }
 
     #[cfg(windows)]

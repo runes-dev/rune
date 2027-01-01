@@ -1715,6 +1715,19 @@ fn native_compiles_raise_bare() {
 }
 
 #[test]
+fn native_compiles_print_of_a_list_slice() {
+    // A slice is a run-time list, so it carries its bool-ness for the printer
+    // and an empty range prints as two brackets.
+    let source = write_local_workload(
+        "list-slice-print",
+        "xs = [1, 2, 3]\nprint(xs[0:2])\nprint(xs[1:])\nprint(xs[:2])\nprint(xs[2:1])\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_dict_view_loops() {
     // The counter walks the entries and each slot holds a key followed by its
     // value, so the key sits at 2i + 1 and the value at 2i + 2.
