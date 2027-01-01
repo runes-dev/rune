@@ -5506,6 +5506,11 @@ impl Generator {
                         lines.push(format!("%{count} = load i64, ptr {pointer}"));
                         self.print_int_list(lines, pointer, &format!("%{count}"), bools, '[');
                     }
+                    CgValue::Dict { ptr, len } => {
+                        // A dict prints as `{key: value, ...}` in insertion
+                        // order, which is the order the flat array holds.
+                        self.print_dict(lines, &format!("%{ptr}"), *len);
+                    }
                     CgValue::Exception { pointer } => {
                         // `print(e)` shows what `str(e)` shows: the message the
                         // exception was built from, read from the object.
@@ -6526,6 +6531,68 @@ impl Generator {
         let answer = self.temp("dmem_answer");
         lines.push(format!("%{answer} = load i64, ptr %{found}"));
         CgValue::Int(format!("%{answer}"))
+    }
+
+    /// Prints a flat int dict as `{key: value, ...}`.
+    ///
+    /// The array holds key and value pairs in insertion order, so the walk
+    /// prints them in the order CPython prints them, and the braces are two
+    /// more strings around the run. An empty dict prints `{}`.
+    fn print_dict(&mut self, lines: &mut Vec<String>, ptr: &str, len: usize) {
+        let open = self.string_global("{");
+        let close = self.string_global("}");
+        let colon = self.string_global(": ");
+        let comma = self.string_global(", ");
+        self.print_text(lines, &open);
+        let index = self.temp("pd_index");
+        lines.push(format!("%{index} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{index}"));
+        let check = self.block("pd_check");
+        let body = self.block("pd_body");
+        let sep = self.block("pd_sep");
+        let no_sep = self.block("pd_nosep");
+        let step = self.block("pd_step");
+        let done = self.block("pd_done");
+        lines.push(format!("br label %{check}"));
+        lines.push(format!("{check}:"));
+        let counter = self.temp("pd_counter");
+        lines.push(format!("%{counter} = load i64, ptr %{index}"));
+        let inside = self.temp("pd_inside");
+        lines.push(format!("%{inside} = icmp slt i64 %{counter}, {len}"));
+        lines.push(format!("br i1 %{inside}, label %{body}, label %{done}"));
+        lines.push(format!("{body}:"));
+        let first = self.temp("pd_first");
+        lines.push(format!("%{first} = icmp eq i64 %{counter}, 0"));
+        lines.push(format!("br i1 %{first}, label %{no_sep}, label %{sep}"));
+        lines.push(format!("{sep}:"));
+        self.print_text(lines, &comma);
+        lines.push(format!("br label %{no_sep}"));
+        lines.push(format!("{no_sep}:"));
+        let doubled = self.temp("pd_doubled");
+        lines.push(format!("%{doubled} = mul i64 %{counter}, 2"));
+        for (offset, name) in [(1usize, "key"), (2, "value")] {
+            let slot = self.temp("pd_{name}_slot");
+            lines.push(format!("%{slot} = add i64 %{doubled}, {offset}"));
+            let gep = self.temp("pd_{name}_gep");
+            lines.push(format!(
+                "%{gep} = getelementptr inbounds i64, ptr {ptr}, i64 %{slot}"
+            ));
+            let loaded = self.temp("pd_{name}");
+            lines.push(format!("%{loaded} = load i64, ptr %{gep}"));
+            let call = self.temp("call");
+            lines.push(format!(
+                "%{call} = call i32 (ptr, ...) @printf(ptr @rune_fmt_raw, i64 %{loaded})"
+            ));
+            if name == "key" {
+                self.print_text(lines, &colon);
+            }
+        }
+        let next = self.temp("pd_next");
+        lines.push(format!("%{next} = add i64 %{counter}, 1"));
+        lines.push(format!("store i64 %{next}, ptr %{index}"));
+        lines.push(format!("br label %{check}"));
+        lines.push(format!("{done}:"));
+        self.print_text(lines, &close);
     }
 
     /// Lowers `list.count(value)`: how many elements equal `value`.
@@ -7677,6 +7744,14 @@ mod tests {
         let source = "print('abc'.replace('a', 'b', 1))\n";
         let items = parser::parse(source).unwrap();
         assert_eq!(try_emit_ir(&items), None);
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_print_of_a_dict() {
+        let source = "d = {1: 2}\nprint(d)\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("print of a dict should be native");
+        assert!(ir.contains("pd_check"), "{ir}");
     }
 
     #[test]
