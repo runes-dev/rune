@@ -494,6 +494,17 @@ impl Checker<'_> {
         if self.is_string(object) && matches!(name, "upper" | "lower") && args.is_empty() {
             return false;
         }
+        // `find(needle)` returns the byte index of the first occurrence or
+        // -1. The start and end arguments change the searched window, so a
+        // call that carries them declines below.
+        if self.is_string(object)
+            && name == "find"
+            && args.len() == 1
+            && args[0].name.is_none()
+            && self.is_string(&args[0].value)
+        {
+            return false;
+        }
         // `strip()`, `lstrip()` and `rstrip()` with no argument remove the
         // default whitespace set. A character set changes the result, so it
         // declines below.

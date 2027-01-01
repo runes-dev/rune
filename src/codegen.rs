@@ -2633,6 +2633,18 @@ impl Generator {
                 ));
                 return CgValue::StrPtr(format!("%{call}"));
             }
+            if name == "find" && args.len() == 1 && args[0].name.is_none() {
+                let needle = self.expression(lines, &args[0].value, env);
+                let needle = match &needle {
+                    CgValue::Str(global) => Some(format!("@{global}")),
+                    CgValue::StrPtr(pointer) => Some(pointer.clone()),
+                    _ => None,
+                };
+                let Some(needle) = needle else {
+                    panic!("find needs a string needle");
+                };
+                return self.str_find(lines, &operand, &needle);
+            }
             if matches!(name, "strip" | "lstrip" | "rstrip") && args.is_empty() {
                 // Bit 0 strips the left edge, bit 1 the right edge. A strip
                 // with a character set declines, because the set changes the
@@ -5463,6 +5475,85 @@ impl Generator {
             .collect()
     }
 
+    /// Lowers `find`: the index of the first occurrence, or -1.
+    ///
+    /// CPython counts characters, not bytes, so a byte offset is not the
+    /// answer once the subject holds a multi-byte character. `strstr` finds
+    /// the substring at the byte level; the walk then counts the bytes that
+    /// are not UTF-8 continuation bytes before that offset, which is exactly
+    /// the number of characters ahead of it. A null result becomes -1 through
+    /// `select`, so the raw difference of a null pointer never reaches the
+    /// result.
+    fn str_find(&mut self, lines: &mut Vec<String>, subject: &str, needle: &str) -> CgValue {
+        let found = self.temp("sf_found");
+        lines.push(format!(
+            "%{found} = call ptr @strstr(ptr {subject}, ptr {needle})"
+        ));
+        let missing = self.temp("sf_missing");
+        lines.push(format!("%{missing} = icmp eq ptr %{found}, null"));
+        let subject_start = self.temp("sf_subject");
+        lines.push(format!("%{subject_start} = ptrtoint ptr {subject} to i64"));
+        let found_start = self.temp("sf_needle_at");
+        lines.push(format!("%{found_start} = ptrtoint ptr %{found} to i64"));
+        let offset = self.temp("sf_offset");
+        lines.push(format!(
+            "%{offset} = sub i64 %{found_start}, %{subject_start}"
+        ));
+        let index = self.temp("sf_index");
+        lines.push(format!("%{index} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{index}"));
+        let position = self.temp("sf_position");
+        lines.push(format!("%{position} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{position}"));
+        let check = self.block("sf_check");
+        let body = self.block("sf_body");
+        let step = self.block("sf_step");
+        let done = self.block("sf_done");
+        lines.push(format!("br label %{check}"));
+        lines.push(format!("{check}:"));
+        let counter = self.temp("sf_counter");
+        lines.push(format!("%{counter} = load i64, ptr %{position}"));
+        let inside = self.temp("sf_inside");
+        lines.push(format!("%{inside} = icmp slt i64 %{counter}, %{offset}"));
+        lines.push(format!("br i1 %{inside}, label %{body}, label %{done}"));
+        lines.push(format!("{body}:"));
+        let pointer = self.temp("sf_pointer");
+        lines.push(format!(
+            "%{pointer} = getelementptr inbounds i8, ptr {subject}, i64 %{counter}"
+        ));
+        let character = self.temp("sf_character");
+        lines.push(format!("%{character} = load i8, ptr %{pointer}"));
+        let widened = self.temp("sf_widened");
+        lines.push(format!("%{widened} = zext i8 %{character} to i64"));
+        let masked = self.temp("sf_masked");
+        lines.push(format!("%{masked} = and i64 %{widened}, 192"));
+        // A UTF-8 continuation byte carries the 10 prefix.
+        let continuation = self.temp("sf_continuation");
+        lines.push(format!("%{continuation} = icmp eq i64 %{masked}, 128"));
+        let leads = self.temp("sf_leads");
+        lines.push(format!("%{leads} = xor i1 %{continuation}, true"));
+        let bump = self.temp("sf_bump");
+        lines.push(format!("%{bump} = zext i1 %{leads} to i64"));
+        let counted = self.temp("sf_counted");
+        lines.push(format!("%{counted} = load i64, ptr %{index}"));
+        let total = self.temp("sf_total");
+        lines.push(format!("%{total} = add i64 %{counted}, %{bump}"));
+        lines.push(format!("store i64 %{total}, ptr %{index}"));
+        lines.push(format!("{step}:"));
+        let next = self.temp("sf_next");
+        lines.push(format!("%{next} = add i64 %{counter}, 1"));
+        lines.push(format!("store i64 %{next}, ptr %{position}"));
+        lines.push(format!("br label %{check}"));
+        lines.push(format!("{done}:"));
+        let counted_index = self.temp("sf_counted_index");
+        lines.push(format!("%{counted_index} = load i64, ptr %{index}"));
+        let result = self.temp("sf_result");
+        lines.push(format!(
+            "%{result} = select i1 %{missing}, i64 -1, i64 %{counted_index}"
+        ));
+        CgValue::Int(format!("%{result}"))
+    }
+
     /// Emits the run-time strip helper. Bit 0 of `%mode` strips the left
     /// edge, bit 1 the right edge. Whitespace is the set CPython strips by
     /// default: space, tab, newline, carriage return, vertical tab and form
@@ -6465,6 +6556,23 @@ mod tests {
         let items = parser::parse(source).unwrap();
         let ir = try_emit_ir(&items).expect("any/all(list) should be native-compilable");
         assert!(ir.contains("define i64 @main"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_str_find() {
+        let source = "print('hello'.find('ll'))\nprint('hello'.find('xyz'))\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("find should be native-compilable");
+        assert!(ir.contains("@strstr"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_str_find_with_a_window() {
+        // The start and end arguments change the searched window, so the
+        // source declines and the fallback computes it.
+        let source = "print('abc'.find('a', 1))\n";
+        let items = parser::parse(source).unwrap();
+        assert_eq!(try_emit_ir(&items), None);
     }
 
     #[test]
