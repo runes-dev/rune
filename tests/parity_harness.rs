@@ -1715,6 +1715,19 @@ fn native_compiles_raise_bare() {
 }
 
 #[test]
+fn native_compiles_dict_view_loops() {
+    // The counter walks the entries and each slot holds a key followed by its
+    // value, so the key sits at 2i + 1 and the value at 2i + 2.
+    let source = write_local_workload(
+        "dict-views",
+        "d = {1: 2, 3: 4}\nfor k, v in d.items():\n    print(k, v)\nfor v in d.values():\n    print(v)\nfor k, v in {}.items():\n    print(k)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_iteration_over_dict_keys() {
     // Iterating a dict walks its keys in insertion order, which is the order
     // the flat array holds them.

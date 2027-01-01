@@ -649,6 +649,14 @@ impl Checker<'_> {
                             && args.iter().all(|argument| argument.name.is_none())
                             && !args.iter().any(|argument| self.expression(&argument.value))
                     }
+                    // `for target in d.items()` and `for target in d.values()`
+                    // walk the dict's pairs directly; the codegen lowers them to
+                    // a counter loop over the flat array.
+                    Expr::MethodCall { object, name, args }
+                        if matches!(name.as_str(), "items" | "values") && args.is_empty() =>
+                    {
+                        matches!(&**object, Expr::Name(base) if self.dicts.contains(base))
+                    }
                     Expr::String(_) => true,
                     Expr::FString(parts) => !parts.iter().any(|part| match part {
                         FStringPart::Text(_) => false,
