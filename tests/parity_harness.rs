@@ -1715,6 +1715,19 @@ fn native_compiles_raise_bare() {
 }
 
 #[test]
+fn native_compiles_int_of_a_decimal_literal() {
+    // The value is known at compile time, so the call folds; a runtime string
+    // or a text the fold cannot prove declines and the fallback computes it.
+    let source = write_local_workload(
+        "int-literal",
+        "print(int('3'))\nprint(int('-3'))\nprint(int('007'))\nprint(int('3') + 1)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_dict_membership() {
     // Only the keys are compared, which is what CPython does: a value that
     // happens to equal the tested key is not a hit.

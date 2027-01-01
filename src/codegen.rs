@@ -4738,6 +4738,22 @@ impl Generator {
             };
         }
 
+        // `int(text)` on a string literal whose text is a plain decimal
+        // integer: the value is known here, so the call folds to that integer.
+        // A runtime string declines, because it can hold a float, whitespace or
+        // a sequence CPython rejects with ValueError, and the compiled path has
+        // no way to raise yet.
+        if resolved_name == "int" && !self.signatures.contains_key(resolved_name) {
+            if evaluated.len() == 1 && evaluated[0].0.is_none() {
+                if let Expr::String(text) = &args[0].value {
+                    if let Some(value) = Self::plain_decimal(text) {
+                        return CgValue::Int(value.to_string());
+                    }
+                }
+                panic!("int() of a string the compile-time check cannot prove");
+            }
+        }
+
         // `abs(x)` on an int: negate when negative through the shared
         // overflow check, so the most negative i64 raises OverflowError like
         // every other overflow path. A user-defined `abs` keeps the generic
@@ -6146,6 +6162,20 @@ impl Generator {
         lines.push("ret void".to_string());
         lines.push("}".to_string());
         lines
+    }
+
+    /// The integer a decimal string literal stands for, or `None` when the
+    /// text holds anything else.
+    ///
+    /// Only a sign followed by digits counts. Python also reads whitespace,
+    /// underscores and a `0x` prefix there, and each of those needs a rule the
+    /// fold does not have, so the text declines and the fallback computes it.
+    fn plain_decimal(text: &str) -> Option<i64> {
+        let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
+        if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        text.parse::<i64>().ok()
     }
 
     /// The native pointer of a string value, or `None` for any other value.
@@ -7647,6 +7677,28 @@ mod tests {
         let source = "print('abc'.replace('a', 'b', 1))\n";
         let items = parser::parse(source).unwrap();
         assert_eq!(try_emit_ir(&items), None);
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_int_of_a_decimal_literal() {
+        let source = "print(int('3') + int('-4'))\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("int of a decimal literal should be native");
+        assert!(ir.contains("define i64 @main"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_int_of_a_string_it_cannot_prove() {
+        // Whitespace, underscores and a float all decline: the compiled path
+        // has no way to raise the ValueError CPython raises.
+        for source in [
+            "print(int(' 3 '))\n",
+            "print(int('1_0'))\n",
+            "print(int('12.5'))\n",
+        ] {
+            let items = parser::parse(source).unwrap();
+            assert_eq!(try_emit_ir(&items), None, "{source}");
+        }
     }
 
     #[test]

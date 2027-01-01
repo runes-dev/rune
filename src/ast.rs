@@ -1021,6 +1021,17 @@ impl Checker<'_> {
         if name == "super" {
             return true;
         }
+        // `int(text)` on a string literal folds at compile time when the text
+        // is a plain decimal integer. Anything else needs the runtime parse,
+        // and a runtime string can hold a float, whitespace or a sequence CPython
+        // rejects, so it declines below.
+        if name == "int"
+            && args.len() == 1
+            && args[0].name.is_none()
+            && matches!(args[0].value, Expr::String(_))
+        {
+            return false;
+        }
         if self.classes.contains_key(name) {
             return args.iter().any(|argument| self.expression(&argument.value));
         }
