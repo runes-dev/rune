@@ -1350,9 +1350,11 @@ fn with_open_matches_cpython() {
 }
 
 #[test]
-fn open_of_a_missing_file_matches_cpython() {
+fn open_of_a_missing_file_reports_the_error_like_cpython() {
     // The divergence #261 described: the native path used to exit 0 with no
-    // output at all.
+    // output at all. The comparison stops at the exception, because CPython
+    // draws the fine grained location markers under the source line and its
+    // exact shape follows the interpreter version.
     let source = write_local_workload(
         "open-missing",
         &format!(
@@ -1360,7 +1362,23 @@ fn open_of_a_missing_file_matches_cpython() {
             std::process::id()
         ),
     );
-    assert_parity(&source);
+    let native = run_rune_native(&source);
+    let cpython = run_cpython(&source);
+    assert_eq!(
+        native.status, cpython.status,
+        "the exit status must match CPython"
+    );
+    assert_eq!(native.status, 1, "a missing file must fail");
+    let native_stderr = String::from_utf8_lossy(&native.stderr);
+    let cpython_stderr = String::from_utf8_lossy(&cpython.stderr);
+    assert!(
+        native_stderr.contains("FileNotFoundError"),
+        "the native path must report the error, got: {native_stderr}"
+    );
+    assert!(
+        cpython_stderr.contains("FileNotFoundError"),
+        "the reference must report the error, got: {cpython_stderr}"
+    );
     remove_workload(&source);
 }
 
