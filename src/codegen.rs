@@ -1445,14 +1445,18 @@ impl Generator {
             &iterable_val,
             CgValue::IntList { element: Some(tag), .. } if tag == "list"
         );
-        let (base_ptr, len) = match iterable_val {
-            CgValue::IntList { ptr, len, .. } => (format!("%{ptr}"), len),
+        // Iterating a dict walks its keys, which is what CPython does; the
+        // keys sit one slot apart in pairs, so the walk uses a stride of two
+        // where a list uses one. The count lives at index 0 either way.
+        let (base_ptr, len, stride) = match iterable_val {
+            CgValue::IntList { ptr, len, .. } => (format!("%{ptr}"), len, 1usize),
+            CgValue::Dict { ptr, .. } => (format!("%{ptr}"), 0, 2usize),
             CgValue::ListPtr(pointer) => {
                 let len_reg = self.temp("len");
                 lines.push(format!("%{len_reg} = load i64, ptr {pointer}"));
-                (pointer, 0) // len will be loaded dynamically
+                (pointer, 0, 1) // len will be loaded dynamically
             }
-            _ => panic!("for loop iterable must be a list"),
+            _ => panic!("for loop iterable must be a list or a dict"),
         };
 
         let index_reg = self.temp("idx");
@@ -1488,7 +1492,13 @@ impl Generator {
 
         let elem_ptr = self.temp("elem_ptr");
         let offset = self.temp("offset");
-        lines.push(format!("%{offset} = add i64 %{current_idx}, 1"));
+        if stride == 1 {
+            lines.push(format!("%{offset} = add i64 %{current_idx}, 1"));
+        } else {
+            let scaled = self.temp("offset_scaled");
+            lines.push(format!("%{scaled} = mul i64 %{current_idx}, {stride}"));
+            lines.push(format!("%{offset} = add i64 %{scaled}, 1"));
+        }
         lines.push(format!(
             "%{elem_ptr} = getelementptr inbounds i64, ptr {base_ptr}, i64 %{offset}"
         ));
@@ -7744,6 +7754,14 @@ mod tests {
         let source = "print('abc'.replace('a', 'b', 1))\n";
         let items = parser::parse(source).unwrap();
         assert_eq!(try_emit_ir(&items), None);
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_iteration_over_dict_keys() {
+        let source = "d = {1: 2}\nfor k in d:\n    print(k)\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("iterating dict keys should be native");
+        assert!(ir.contains("offset_scaled"), "{ir}");
     }
 
     #[test]
