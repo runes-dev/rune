@@ -1715,6 +1715,31 @@ fn native_compiles_raise_bare() {
 }
 
 #[test]
+fn native_compiles_string_repetition() {
+    // Both sides of the operator repeat the string into a fresh buffer.
+    let source = write_local_workload(
+        "str-repeat",
+        "print('ab' * 3)\nprint(3 * 'ab')\ns = 'x'\nprint(s * 4)\nprint('a' * 2 + 'b')\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_string_repetition_edges() {
+    // A count below one yields the empty string, and a repeated empty string
+    // stays empty.
+    let source = write_local_workload(
+        "str-repeat-edge",
+        "print(len('ab' * 0))\nprint(len('ab' * -1))\nprint(len('' * 5))\nprint(len('ab' * 1))\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_str_replace() {
     // Swaps happen left to right without overlapping, and the result is a
     // fresh buffer, so the subject keeps its own bytes.
