@@ -1331,13 +1331,12 @@ fn native_compiles_with_statement() {
 }
 
 #[test]
-fn native_compiles_with_open() {
-    // Open a file that exists on every platform. /dev/null is Unix-only:
-    // on Windows CPython raises FileNotFoundError for it while the native
-    // open() does not check fopen's result yet (#261), so the exit
-    // statuses diverged. The test creates a data file next to the source
-    // and the workload opens it through a repo-root-relative path with
-    // forward slashes, which both platforms accept.
+fn with_open_matches_cpython() {
+    // `open` needs the interpreter (#261): the compiled helper stored
+    // whatever `fopen` returned without checking it, so a missing file
+    // exited 0 in silence while CPython raised FileNotFoundError. The
+    // workload opens a data file that exists on every platform, through a
+    // repo-root-relative path with forward slashes.
     let source = write_local_workload(
         "with-open",
         &format!(
@@ -1346,7 +1345,21 @@ fn native_compiles_with_open() {
         ),
     );
     std::fs::write(source.parent().unwrap().join("data.txt"), "x").unwrap();
-    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn open_of_a_missing_file_matches_cpython() {
+    // The divergence #261 described: the native path used to exit 0 with no
+    // output at all.
+    let source = write_local_workload(
+        "open-missing",
+        &format!(
+            "with open('tmp/rune-parity-open-missing-{}/absent.txt') as f:\n    pass\n",
+            std::process::id()
+        ),
+    );
     assert_parity(&source);
     remove_workload(&source);
 }
