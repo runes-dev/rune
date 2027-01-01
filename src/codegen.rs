@@ -4762,9 +4762,20 @@ impl Generator {
         // elements live at index 1 and up. A user-defined `sorted` keeps the
         // generic path; a nested or mixed list declines.
         if resolved_name == "sorted" && !self.signatures.contains_key(resolved_name) {
-            if evaluated.len() != 1 || evaluated[0].0.is_some() {
-                panic!("sorted() form is not supported in codegen");
-            }
+            // `reverse=True` sorts descending. The ascending run is reversed
+            // afterwards, which is observationally the same as CPython's
+            // stable descending sort for a list of ints and bools, where equal
+            // elements are indistinguishable. Any other keyword declines.
+            let descending = match evaluated.as_slice() {
+                [(None, _)] => false,
+                [(None, _), (Some(keyword), CgValue::Bool(flag))] if keyword == "reverse" => {
+                    flag != "0"
+                }
+                [(None, _), (Some(keyword), _)] if keyword == "reverse" => {
+                    panic!("sorted(reverse=) needs a boolean literal");
+                }
+                _ => panic!("sorted() form is not supported in codegen"),
+            };
             let (source, len, bools, element) = match &evaluated[0].1 {
                 CgValue::IntList {
                     ptr,
@@ -4909,6 +4920,54 @@ impl Generator {
             lines.push(format!("store i64 %{next_outer}, ptr %{index}"));
             lines.push(format!("br label %{outer_check}"));
             lines.push(format!("{done}:"));
+            if descending {
+                // Reverse the element run in place; index 0 holds the count.
+                let low = self.temp("srev_low");
+                lines.push(format!("%{low} = alloca i64"));
+                lines.push(format!("store i64 1, ptr %{low}"));
+                let high = self.temp("srev_high");
+                lines.push(format!("%{high} = alloca i64"));
+                lines.push(format!("store i64 {len}, ptr %{high}"));
+                let swap_test = self.block("srev_test");
+                let swap_body = self.block("srev_body");
+                let swap_done = self.block("srev_done");
+                lines.push(format!("br label %{swap_test}"));
+                lines.push(format!("{swap_test}:"));
+                let low_value = self.temp("srev_low_value");
+                lines.push(format!("%{low_value} = load i64, ptr %{low}"));
+                let high_value = self.temp("srev_high_value");
+                lines.push(format!("%{high_value} = load i64, ptr %{high}"));
+                let crossed = self.temp("srev_crossed");
+                lines.push(format!(
+                    "%{crossed} = icmp uge i64 %{low_value}, %{high_value}"
+                ));
+                lines.push(format!(
+                    "br i1 %{crossed}, label %{swap_done}, label %{swap_body}"
+                ));
+                lines.push(format!("{swap_body}:"));
+                let low_gep = self.temp("srev_low_gep");
+                lines.push(format!(
+                    "%{low_gep} = getelementptr inbounds i64, ptr %{out}, i64 %{low_value}"
+                ));
+                let high_gep = self.temp("srev_high_gep");
+                lines.push(format!(
+                    "%{high_gep} = getelementptr inbounds i64, ptr %{out}, i64 %{high_value}"
+                ));
+                let left = self.temp("srev_left");
+                lines.push(format!("%{left} = load i64, ptr %{low_gep}"));
+                let right = self.temp("srev_right");
+                lines.push(format!("%{right} = load i64, ptr %{high_gep}"));
+                lines.push(format!("store i64 %{right}, ptr %{low_gep}"));
+                lines.push(format!("store i64 %{left}, ptr %{high_gep}"));
+                let next_low = self.temp("srev_next_low");
+                lines.push(format!("%{next_low} = add i64 %{low_value}, 1"));
+                lines.push(format!("store i64 %{next_low}, ptr %{low}"));
+                let next_high = self.temp("srev_next_high");
+                lines.push(format!("%{next_high} = sub i64 %{high_value}, 1"));
+                lines.push(format!("store i64 %{next_high}, ptr %{high}"));
+                lines.push(format!("br label %{swap_test}"));
+                lines.push(format!("{swap_done}:"));
+            }
             return CgValue::IntList {
                 ptr: out,
                 len,
@@ -7440,6 +7499,21 @@ mod tests {
         // The count limits how many swaps happen, so the source declines and
         // the fallback computes it.
         let source = "print('abc'.replace('a', 'b', 1))\n";
+        let items = parser::parse(source).unwrap();
+        assert_eq!(try_emit_ir(&items), None);
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_sorted_in_reverse() {
+        let source = "xs = [3, 1, 2]\nprint(sorted(xs, reverse=True))\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("sorted(reverse=True) should be native");
+        assert!(ir.contains("srev_test"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_sorted_with_another_keyword() {
+        let source = "print(sorted([3, 1], key=len))\n";
         let items = parser::parse(source).unwrap();
         assert_eq!(try_emit_ir(&items), None);
     }

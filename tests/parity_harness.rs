@@ -1715,6 +1715,20 @@ fn native_compiles_raise_bare() {
 }
 
 #[test]
+fn native_compiles_sorted_in_reverse() {
+    // The ascending run is reversed in place, which is observationally the
+    // same as CPython's stable descending sort for a list of ints and bools,
+    // where equal elements are indistinguishable.
+    let source = write_local_workload(
+        "sorted-reverse",
+        "xs = [5, 3, 9, 1]\nys = sorted(xs, reverse=True)\nprint(ys)\nprint(xs)\nprint(sorted([], reverse=True))\nprint(sorted([2, 2, 1], reverse=True))\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_list_concatenation() {
     // The result is a fresh buffer holding both element runs, so neither
     // source list is touched.
