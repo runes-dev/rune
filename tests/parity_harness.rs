@@ -1684,6 +1684,33 @@ fn native_compiles_raise_bare() {
 }
 
 #[test]
+fn native_compiles_str_strip_variants() {
+    // The three forms share one run-time helper driven by a mode bit, and the
+    // helper copies the kept slice into a fresh buffer.
+    let source = write_local_workload(
+        "str-strip",
+        "print(len('  x '.strip()))\nprint(len('  x'.lstrip()))\nprint(len('x  '.rstrip()))\nprint('[' + ' a b '.strip() + ']')\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_str_strip_of_blank_and_empty_strings() {
+    // A blank string strips to nothing and an empty string stays empty; the
+    // default set covers space, tab, newline, carriage return, vertical tab
+    // and form feed.
+    let source = write_local_workload(
+        "str-strip-edge",
+        "print(len('   '.strip()))\nprint(len(''.strip()))\nprint(len('\\ta\\r\\n'.strip()))\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_str_startswith_and_endswith() {
     // The subject and the prefix are both native strings, so the comparison
     // runs on bytes; the suffix path proves the subject is long enough
