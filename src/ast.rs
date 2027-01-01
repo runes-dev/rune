@@ -771,12 +771,12 @@ impl Checker<'_> {
             Stmt::Raise(Some(expr)) => self.expression(expr),
             Stmt::Raise(None) => false,
             Stmt::With { items, body } => {
-                // `with` is native when the context manager expression and the
-                // body are native. `__enter__`/`__exit__` handling is done in
-                // codegen; a non-instance context manager panics there and
-                // falls back to the interpreter.
-                items.iter().all(|(expr, _)| !self.expression(expr))
-                    && body.iter().any(|s| self.statement(s))
+                // `with` needs the interpreter when the context manager
+                // expression or the body does. `__enter__`/`__exit__` handling
+                // is done in codegen; a non-instance context manager panics
+                // there and falls back to the interpreter.
+                items.iter().any(|(expr, _)| self.expression(expr))
+                    || body.iter().any(|s| self.statement(s))
             }
             Stmt::FunctionDef(function) => {
                 // A nested function is native when its body is native; it will
@@ -929,12 +929,13 @@ impl Checker<'_> {
             }
             Expr::Call { name, args } => {
                 if name == "open" {
-                    // `open(path)` returns a file object and is compiled natively;
-                    // only a string literal path is supported. Returns `true`
-                    // (needs the interpreter) when the path is not a string.
-                    return args
-                        .iter()
-                        .any(|argument| !matches!(&argument.value, Expr::String(_)));
+                    // `open(path)` needs the interpreter (#261). The compiled
+                    // helper stores whatever `fopen` returns without checking
+                    // it, so a missing file would exit 0 in silence while
+                    // CPython raises FileNotFoundError. The reading and closing
+                    // methods decline anyway, so nothing usable is lost.
+                    let _ = args;
+                    return true;
                 }
                 self.call(name, args, result_used)
             }
