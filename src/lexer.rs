@@ -278,16 +278,7 @@ impl Lexer {
                             "line {number}, byte {index}: unterminated f-string"
                         ));
                     };
-                    text.push(match escaped {
-                        'n' => '\n',
-                        't' => '\t',
-                        '\\' => '\\',
-                        '"' => '"',
-                        '\'' => '\'',
-                        '{' => '{',
-                        '}' => '}',
-                        other => other,
-                    });
+                    text.push(escape_character(escaped));
                 }
                 '{' if chars.peek().is_some_and(|(_, next)| *next == '{') => {
                     chars.next();
@@ -388,15 +379,7 @@ impl Lexer {
                 let Some((_, escaped)) = chars.next() else {
                     return Err(format!("line {number}, byte {index}: unterminated string"));
                 };
-                let mapped = match escaped {
-                    'n' => '\n',
-                    't' => '\t',
-                    '\\' => '\\',
-                    '"' => '"',
-                    '\'' => '\'',
-                    other => other,
-                };
-                value.push(mapped);
+                value.push(escape_character(escaped));
             } else {
                 value.push(ch);
             }
@@ -499,6 +482,28 @@ impl Lexer {
 }
 
 /// Drops a trailing comment, ignoring `#` inside a string literal.
+/// Maps the character after a backslash to the character the escape stands
+/// for. CPython's numeric escapes (`\x41`, `\101`, `\u0041`) need to read
+/// more characters than the lexer consumes here, so they keep the literal
+/// character an unknown escape keeps.
+fn escape_character(escaped: char) -> char {
+    match escaped {
+        'n' => '\n',
+        't' => '\t',
+        'r' => '\r',
+        'a' => '\u{7}',
+        'b' => '\u{8}',
+        'f' => '\u{c}',
+        'v' => '\u{b}',
+        '\\' => '\\',
+        '"' => '"',
+        '\'' => '\'',
+        '{' => '{',
+        '}' => '}',
+        other => other,
+    }
+}
+
 fn strip_comment(line: &str) -> &str {
     let mut quote: Option<char> = None;
     let mut characters = line.char_indices();
@@ -659,6 +664,24 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn test_string_escapes_cover_the_control_characters() {
+        // CPython maps every single character escape; `\r` used to fall
+        // through to the literal letter, so `'\r'` held an `r`.
+        assert_eq!(escape_character('r'), '\r');
+        assert_eq!(escape_character('a'), '\u{7}');
+        assert_eq!(escape_character('b'), '\u{8}');
+        assert_eq!(escape_character('f'), '\u{c}');
+        assert_eq!(escape_character('v'), '\u{b}');
+        assert_eq!(escape_character('n'), '\n');
+        assert_eq!(escape_character('t'), '\t');
+    }
+
+    #[test]
+    fn test_an_unknown_escape_keeps_its_literal_character() {
+        assert_eq!(escape_character('q'), 'q');
+    }
+
     fn test_tokenize_keeps_a_dot_after_an_int_when_no_digit_follows() {
         let tokens = tokenize("1 .name\n").unwrap();
         assert_eq!(tokens[0], Token::Int(1));
