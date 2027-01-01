@@ -1684,6 +1684,32 @@ fn native_compiles_raise_bare() {
 }
 
 #[test]
+fn native_compiles_str_replace() {
+    // Swaps happen left to right without overlapping, and the result is a
+    // fresh buffer, so the subject keeps its own bytes.
+    let source = write_local_workload(
+        "str-replace",
+        "print('a-b-c'.replace('-', '+'))\nprint('aaa'.replace('aa', 'x'))\nprint('abc'.replace('xyz', 'Q'))\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_str_replace_insertion_and_deletion() {
+    // An empty needle is the insertion case CPython defines, and an empty
+    // replacement deletes every match.
+    let source = write_local_workload(
+        "str-replace-edge",
+        "print('abc'.replace('', '-'))\nprint('a-b'.replace('-', ''))\nprint('abc'.replace('', ''))\nprint(''.replace('a', 'b'))\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_str_find() {
     // CPython counts characters, so a subject holding a multi-byte character
     // must not report a byte offset.

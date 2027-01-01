@@ -494,6 +494,17 @@ impl Checker<'_> {
         if self.is_string(object) && matches!(name, "upper" | "lower") && args.is_empty() {
             return false;
         }
+        // `replace(old, new)` swaps every non-overlapping occurrence. The
+        // count limited form changes how many swaps happen, so a call that
+        // carries it declines below.
+        if self.is_string(object)
+            && name == "replace"
+            && args.len() == 2
+            && args.iter().all(|argument| argument.name.is_none())
+            && args.iter().all(|argument| self.is_string(&argument.value))
+        {
+            return false;
+        }
         // `find(needle)` returns the byte index of the first occurrence or
         // -1. The start and end arguments change the searched window, so a
         // call that carries them declines below.

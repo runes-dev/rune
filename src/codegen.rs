@@ -2633,6 +2633,18 @@ impl Generator {
                 ));
                 return CgValue::StrPtr(format!("%{call}"));
             }
+            if name == "replace" && args.len() == 2 && args.iter().all(|a| a.name.is_none()) {
+                let old = self.string_operand(lines, &args[0].value, env);
+                let new = self.string_operand(lines, &args[1].value, env);
+                let (Some(old), Some(new)) = (old, new) else {
+                    panic!("replace needs two string arguments");
+                };
+                let call = self.temp("call");
+                lines.push(format!(
+                    "%{call} = call ptr @rune_str_replace(ptr {operand}, ptr {old}, ptr {new})"
+                ));
+                return CgValue::StrPtr(format!("%{call}"));
+            }
             if name == "find" && args.len() == 1 && args[0].name.is_none() {
                 let needle = self.expression(lines, &args[0].value, env);
                 let needle = match &needle {
@@ -5475,6 +5487,278 @@ impl Generator {
             .collect()
     }
 
+    /// Emits the run-time `replace` helper: every non-overlapping occurrence
+    /// of `%from` in `%s` becomes `%to`, left to right, in a fresh buffer.
+    ///
+    /// An empty `%from` is the insertion case CPython defines: `'abc'` with
+    /// `'-'` becomes `-a-b-c-`, because an empty match sits between every
+    /// character and at the end. The general path counts the matches first so
+    /// the buffer size is exact, then copies each kept segment with `memcpy`.
+    fn str_replace(&mut self) -> Vec<String> {
+        self.overflow_used = false;
+        let mut lines = vec![
+            "define ptr @rune_str_replace(ptr %s, ptr %from, ptr %to) {".to_string(),
+            "entry:".to_string(),
+        ];
+        let length = self.temp("rp_len");
+        lines.push(format!("%{length} = call i64 @strlen(ptr %s)"));
+        let from_len = self.temp("rp_from_len");
+        lines.push(format!("%{from_len} = call i64 @strlen(ptr %from)"));
+        let to_len = self.temp("rp_to_len");
+        lines.push(format!("%{to_len} = call i64 @strlen(ptr %to)"));
+        let empty = self.temp("rp_empty");
+        lines.push(format!("%{empty} = icmp eq i64 %{from_len}, 0"));
+        let insert = self.block("rp_insert");
+        let count = self.block("rp_count");
+        lines.push(format!("br i1 %{empty}, label %{insert}, label %{count}"));
+        // Insertion path: the replacement sits before every character and at
+        // the end, so the buffer holds k * (n + 1) + n bytes of content.
+        lines.push(format!("{insert}:"));
+        let last = self.temp("rp_last");
+        lines.push(format!("%{last} = add i64 %{length}, 1"));
+        let pieces = self.temp("rp_pieces");
+        lines.push(format!("%{pieces} = mul i64 %{to_len}, %{last}"));
+        let inserted = self.temp("rp_inserted");
+        lines.push(format!("%{inserted} = add i64 %{pieces}, %{length}"));
+        let insert_bytes = self.temp("rp_insert_bytes");
+        lines.push(format!("%{insert_bytes} = add i64 %{inserted}, 1"));
+        let insert_buffer = self.temp("rp_insert_buffer");
+        lines.push(format!(
+            "%{insert_buffer} = call ptr @malloc(i64 %{insert_bytes})"
+        ));
+        let write = self.temp("rp_insert_write");
+        lines.push(format!("%{write} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{write}"));
+        let read = self.temp("rp_insert_read");
+        lines.push(format!("%{read} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{read}"));
+        let insert_test = self.block("rp_insert_test");
+        let insert_body = self.block("rp_insert_body");
+        let insert_tail = self.block("rp_insert_tail");
+        lines.push(format!("br label %{insert_test}"));
+        lines.push(format!("{insert_test}:"));
+        let position = self.temp("rp_insert_i");
+        lines.push(format!("%{position} = load i64, ptr %{read}"));
+        let room = self.temp("rp_insert_room");
+        lines.push(format!("%{room} = icmp slt i64 %{position}, %{length}"));
+        lines.push(format!(
+            "br i1 %{room}, label %{insert_body}, label %{insert_tail}"
+        ));
+        lines.push(format!("{insert_body}:"));
+        self.copy_length(&mut lines, &insert_buffer, "%to", &to_len, &write);
+        let source = self.temp("rp_insert_source");
+        lines.push(format!(
+            "%{source} = getelementptr inbounds i8, ptr %s, i64 %{position}"
+        ));
+        let character = self.temp("rp_insert_char");
+        lines.push(format!("%{character} = load i8, ptr %{source}"));
+        let target = self.temp("rp_insert_target");
+        lines.push(format!(
+            "%{target} = getelementptr inbounds i8, ptr %{insert_buffer}, i64 %{write}"
+        ));
+        lines.push(format!("store i8 %{character}, ptr %{target}"));
+        let after = self.temp("rp_insert_after");
+        lines.push(format!("%{after} = load i64, ptr %{write}"));
+        let bumped = self.temp("rp_insert_bumped");
+        lines.push(format!("%{bumped} = add i64 %{after}, 1"));
+        lines.push(format!("store i64 %{bumped}, ptr %{write}"));
+        let stepped = self.temp("rp_insert_step");
+        lines.push(format!("%{stepped} = add i64 %{position}, 1"));
+        lines.push(format!("store i64 %{stepped}, ptr %{read}"));
+        lines.push(format!("br label %{insert_test}"));
+        lines.push(format!("{insert_tail}:"));
+        self.copy_length(&mut lines, &insert_buffer, "%to", &to_len, &write);
+        let terminator = self.temp("rp_insert_end");
+        lines.push(format!(
+            "%{terminator} = getelementptr inbounds i8, ptr %{insert_buffer}, i64 %{inserted}"
+        ));
+        lines.push(format!("store i8 0, ptr %{terminator}"));
+        lines.push(format!("ret ptr %{insert_buffer}"));
+        // General path: count the matches so the buffer size is exact.
+        lines.push(format!("{count}:"));
+        let limit = self.temp("rp_limit");
+        lines.push(format!("%{limit} = sub i64 %{length}, %{from_len}"));
+        let matches = self.temp("rp_matches");
+        lines.push(format!("%{matches} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{matches}"));
+        let cursor = self.temp("rp_cursor");
+        lines.push(format!("%{cursor} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{cursor}"));
+        let count_test = self.block("rp_count_test");
+        let count_body = self.block("rp_count_body");
+        let count_hit = self.block("rp_count_hit");
+        let count_done = self.block("rp_count_done");
+        lines.push(format!("br label %{count_test}"));
+        lines.push(format!("{count_test}:"));
+        let seen = self.temp("rp_seen");
+        lines.push(format!("%{seen} = load i64, ptr %{cursor}"));
+        let reachable = self.temp("rp_reachable");
+        lines.push(format!("%{reachable} = icmp ule i64 %{seen}, %{limit}"));
+        lines.push(format!(
+            "br i1 %{reachable}, label %{count_body}, label %{count_done}"
+        ));
+        lines.push(format!("{count_body}:"));
+        let window = self.temp("rp_window");
+        lines.push(format!(
+            "%{window} = getelementptr inbounds i8, ptr %s, i64 %{seen}"
+        ));
+        let found = self.temp("rp_found");
+        lines.push(format!(
+            "%{found} = call ptr @strstr(ptr %{window}, ptr %from)"
+        ));
+        let absent = self.temp("rp_absent");
+        lines.push(format!("%{absent} = icmp eq ptr %{found}, null"));
+        lines.push(format!(
+            "br i1 %{absent}, label %{count_done}, label %{count_hit}"
+        ));
+        lines.push(format!("{count_hit}:"));
+        let tally = self.temp("rp_tally");
+        lines.push(format!("%{tally} = load i64, ptr %{matches}"));
+        let grown = self.temp("rp_grown");
+        lines.push(format!("%{grown} = add i64 %{tally}, 1"));
+        lines.push(format!("store i64 %{grown}, ptr %{matches}"));
+        let advance = self.temp("rp_advance");
+        lines.push(format!(
+            "%{advance} = call i64 @rune_offset(ptr %{found}, ptr %s)"
+        ));
+        let past = self.temp("rp_past");
+        lines.push(format!("%{past} = add i64 %{advance}, %{from_len}"));
+        lines.push(format!("store i64 %{past}, ptr %{cursor}"));
+        lines.push(format!("br label %{count_test}"));
+        lines.push(format!("{count_done}:"));
+        let total = self.temp("rp_total");
+        lines.push(format!("%{total} = load i64, ptr %{matches}"));
+        let shrink = self.temp("rp_shrink");
+        lines.push(format!("%{shrink} = sub i64 %{to_len}, %{from_len}"));
+        let grown_total = self.temp("rp_grown_total");
+        lines.push(format!("%{grown_total} = mul i64 %{total}, %{shrink}"));
+        let out_len = self.temp("rp_out_len");
+        lines.push(format!("%{out_len} = add i64 %{length}, %{grown_total}"));
+        let out_bytes = self.temp("rp_out_bytes");
+        lines.push(format!("%{out_bytes} = add i64 %{out_len}, 1"));
+        let buffer = self.temp("rp_buffer");
+        lines.push(format!("%{buffer} = call ptr @malloc(i64 %{out_bytes})"));
+        let write_slot = self.temp("rp_write");
+        lines.push(format!("%{write_slot} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{write_slot}"));
+        let read_slot = self.temp("rp_read");
+        lines.push(format!("%{read_slot} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{read_slot}"));
+        let build_test = self.block("rp_build_test");
+        let build_body = self.block("rp_build_body");
+        let build_hit = self.block("rp_build_hit");
+        let build_tail = self.block("rp_build_tail");
+        lines.push(format!("br label %{build_test}"));
+        lines.push(format!("{build_test}:"));
+        let seen_again = self.temp("rp_seen_again");
+        lines.push(format!("%{seen_again} = load i64, ptr %{read_slot}"));
+        let reachable_again = self.temp("rp_reachable_again");
+        lines.push(format!(
+            "%{reachable_again} = icmp ule i64 %{seen_again}, %{limit}"
+        ));
+        lines.push(format!(
+            "br i1 %{reachable_again}, label %{build_body}, label %{build_tail}"
+        ));
+        lines.push(format!("{build_body}:"));
+        let window_again = self.temp("rp_window_again");
+        lines.push(format!(
+            "%{window_again} = getelementptr inbounds i8, ptr %s, i64 %{seen_again}"
+        ));
+        let found_again = self.temp("rp_found_again");
+        lines.push(format!(
+            "%{found_again} = call ptr @strstr(ptr %{window_again}, ptr %from)"
+        ));
+        let absent_again = self.temp("rp_absent_again");
+        lines.push(format!(
+            "%{absent_again} = icmp eq ptr %{found_again}, null"
+        ));
+        lines.push(format!(
+            "br i1 %{absent_again}, label %{build_tail}, label %{build_hit}"
+        ));
+        lines.push(format!("{build_hit}:"));
+        let hit_offset = self.temp("rp_hit_offset");
+        lines.push(format!(
+            "%{hit_offset} = call i64 @rune_offset(ptr %{found_again}, ptr %s)"
+        ));
+        let kept = self.temp("rp_kept");
+        lines.push(format!("%{kept} = sub i64 %{hit_offset}, %{seen_again}"));
+        self.copy_length(&mut lines, &buffer, &window_again, &kept, &write_slot);
+        self.copy_length(&mut lines, &buffer, "%to", &to_len, &write_slot);
+        let next_read = self.temp("rp_next_read");
+        lines.push(format!("%{next_read} = add i64 %{hit_offset}, %{from_len}"));
+        lines.push(format!("store i64 %{next_read}, ptr %{read_slot}"));
+        lines.push(format!("br label %{build_test}"));
+        lines.push(format!("{build_tail}:"));
+        let tail_start = self.temp("rp_tail_start");
+        lines.push(format!("%{tail_start} = load i64, ptr %{read_slot}"));
+        let tail_length = self.temp("rp_tail_length");
+        lines.push(format!("%{tail_length} = sub i64 %{length}, %{tail_start}"));
+        let tail_source = self.temp("rp_tail_source");
+        lines.push(format!(
+            "%{tail_source} = getelementptr inbounds i8, ptr %s, i64 %{tail_start}"
+        ));
+        self.copy_length(&mut lines, &buffer, &tail_source, &tail_length, &write_slot);
+        let end = self.temp("rp_end");
+        lines.push(format!(
+            "%{end} = getelementptr inbounds i8, ptr %{buffer}, i64 %{out_len}"
+        ));
+        lines.push(format!("store i8 0, ptr %{end}"));
+        lines.push(format!("ret ptr %{buffer}"));
+        lines.push("}".to_string());
+        // The byte distance between two pointers in the same buffer.
+        lines.push("define i64 @rune_offset(ptr %hit, ptr %base) {".to_string());
+        lines.push("entry:".to_string());
+        let hit_index = self.temp("ro_hit");
+        lines.push(format!("%{hit_index} = ptrtoint ptr %hit to i64"));
+        let base_index = self.temp("ro_base");
+        lines.push(format!("%{base_index} = ptrtoint ptr %base to i64"));
+        let distance = self.temp("ro_distance");
+        lines.push(format!("%{distance} = sub i64 %{hit_index}, %{base_index}"));
+        lines.push(format!("ret i64 %{distance}"));
+        lines.push("}".to_string());
+        lines
+    }
+
+    /// Copies `len` bytes from a fixed source pointer into the buffer at the
+    /// write slot, then advances the slot.
+    fn copy_length(
+        &mut self,
+        lines: &mut Vec<String>,
+        buffer: &str,
+        source: &str,
+        len: &str,
+        write: &str,
+    ) {
+        let target = self.temp("cp_target");
+        lines.push(format!(
+            "%{target} = getelementptr inbounds i8, ptr %{buffer}, i64 %{write}"
+        ));
+        let call = self.temp("call");
+        lines.push(format!(
+            "%{call} = call void @memcpy(ptr %{target}, ptr %{source}, i64 {len})"
+        ));
+        let current = self.temp("cp_current");
+        lines.push(format!("%{current} = load i64, ptr %{write}"));
+        let next = self.temp("cp_next");
+        lines.push(format!("%{next} = add i64 %{current}, {len}"));
+        lines.push(format!("store i64 %{next}, ptr %{write}"));
+    }
+
+    /// Evaluates a string expression and returns the native pointer a
+    /// run-time helper takes, or `None` when it is not a string.
+    fn string_operand(
+        &mut self,
+        lines: &mut Vec<String>,
+        expression: &Expr,
+        env: &mut Env,
+    ) -> Option<String> {
+        match self.expression(lines, expression, env) {
+            CgValue::Str(global) => Some(format!("@{global}")),
+            CgValue::StrPtr(pointer) => Some(pointer),
+            _ => None,
+        }
+    }
+
     /// Lowers `find`: the index of the first occurrence, or -1.
     ///
     /// CPython counts characters, not bytes, so a byte offset is not the
@@ -6556,6 +6840,23 @@ mod tests {
         let items = parser::parse(source).unwrap();
         let ir = try_emit_ir(&items).expect("any/all(list) should be native-compilable");
         assert!(ir.contains("define i64 @main"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_str_replace() {
+        let source = "print('a-b'.replace('-', '+'))\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("replace should be native-compilable");
+        assert!(ir.contains("@rune_str_replace"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_str_replace_with_a_count() {
+        // The count limits how many swaps happen, so the source declines and
+        // the fallback computes it.
+        let source = "print('abc'.replace('a', 'b', 1))\n";
+        let items = parser::parse(source).unwrap();
+        assert_eq!(try_emit_ir(&items), None);
     }
 
     #[test]
