@@ -1715,6 +1715,19 @@ fn native_compiles_raise_bare() {
 }
 
 #[test]
+fn native_compiles_a_bound_exception() {
+    // Stage 1 of #264: `except Type as name` binds the heap exception object
+    // and prints what `str(e)` shows.
+    let source = write_local_workload(
+        "bound-exception",
+        "try:\n    raise ValueError(\"boom\")\nexcept ValueError as e:\n    print(e)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_string_repetition() {
     // Both sides of the operator repeat the string into a fresh buffer.
     let source = write_local_workload(
