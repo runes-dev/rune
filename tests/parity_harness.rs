@@ -1715,6 +1715,19 @@ fn native_compiles_raise_bare() {
 }
 
 #[test]
+fn native_compiles_print_of_a_dict() {
+    // The flat array holds key and value pairs in insertion order, which is
+    // the order CPython prints them.
+    let source = write_local_workload(
+        "dict-print",
+        "print({1: 2})\nprint({})\nprint({10: 20, 3: 40})\nprint({-1: 2})\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_int_of_a_decimal_literal() {
     // The value is known at compile time, so the call folds; a runtime string
     // or a text the fold cannot prove declines and the fallback computes it.
