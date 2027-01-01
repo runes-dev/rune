@@ -1715,6 +1715,30 @@ fn native_compiles_raise_bare() {
 }
 
 #[test]
+fn native_compiles_dict_membership() {
+    // Only the keys are compared, which is what CPython does: a value that
+    // happens to equal the tested key is not a hit.
+    let source = write_local_workload(
+        "dict-membership",
+        "print(1 in {1: 2})\nprint(3 in {1: 2})\nprint(1 in {})\nprint(10 in {1: 10})\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_dict_membership_with_not_in() {
+    let source = write_local_workload(
+        "dict-membership-not",
+        "d = {1: 2, 3: 4}\nprint(1 not in d)\nprint(9 not in d)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_list_count() {
     // The counter starts at zero and every match adds one, so an absent value
     // needs no special case.
