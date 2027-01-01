@@ -196,8 +196,11 @@ pub enum Stmt {
         else_body: Vec<Stmt>,
         finally_body: Vec<Stmt>,
     },
-    /// `raise` with an optional exception value.
-    Raise(Option<Expr>),
+    /// `raise` with an optional exception value and the line it sits on.
+    ///
+    /// A traceback names that line; the compiled path does not render one
+    /// yet, so only the interpreter reads it today.
+    Raise(Option<Expr>, usize),
     /// `assert condition[, message]`.
     Assert {
         condition: Expr,
@@ -768,8 +771,8 @@ impl Checker<'_> {
                         .any(|s| self.statement(s))
                     || finally_body.iter().any(|s| self.statement(s))
             }
-            Stmt::Raise(Some(expr)) => self.expression(expr),
-            Stmt::Raise(None) => false,
+            Stmt::Raise(Some(expr), _) => self.expression(expr),
+            Stmt::Raise(None, _) => false,
             Stmt::With { items, body } => {
                 // `with` needs the interpreter when the context manager
                 // expression or the body does. `__enter__`/`__exit__` handling

@@ -125,6 +125,9 @@ struct Parser {
     tokens: Vec<Token>,
     templates: Vec<Vec<Node>>,
     position: usize,
+    /// The line the token at `position` sits on, counted from the `Newline`
+    /// tokens the lexer emits.
+    line: usize,
 }
 
 impl Parser {
@@ -133,6 +136,7 @@ impl Parser {
             tokens,
             templates,
             position: 0,
+            line: 1,
         }
     }
 
@@ -439,14 +443,17 @@ impl Parser {
                 Ok(Stmt::Assert { condition, message })
             }
             Token::Raise => {
+                // The line is read before the keyword is consumed, because a
+                // traceback names the line the raise sits on.
+                let line = self.line;
                 self.advance();
-                let value = if matches!(self.peek(), Token::Newline) {
+                let value = if matches!(self.peek(), Token::Newline(_)) {
                     None
                 } else {
                     Some(self.expression()?)
                 };
                 self.end_statement()?;
-                Ok(Stmt::Raise(value))
+                Ok(Stmt::Raise(value, line))
             }
             Token::Return => {
                 self.advance();
@@ -514,7 +521,7 @@ impl Parser {
             self.advance();
             if matches!(
                 self.peek(),
-                Token::Newline | Token::Eq | Token::Eof | Token::RParen
+                Token::Newline(_) | Token::Eq | Token::Eof | Token::RParen
             ) {
                 break;
             }
@@ -666,7 +673,7 @@ impl Parser {
 
     fn header(&mut self) -> Result<(), String> {
         self.expect(&Token::Colon)?;
-        self.expect(&Token::Newline)?;
+        self.expect_newline()?;
         self.expect(&Token::Indent)
     }
 
@@ -1215,11 +1222,11 @@ impl Parser {
     }
 
     fn end_statement(&mut self) -> Result<(), String> {
-        self.expect(&Token::Newline)
+        self.expect_newline()
     }
 
     fn skip_newlines(&mut self) {
-        while self.peek() == &Token::Newline {
+        while matches!(self.peek(), Token::Newline(_)) {
             self.advance();
         }
     }
@@ -1242,12 +1249,26 @@ impl Parser {
         Ok(())
     }
 
+    /// Consumes the end of a statement. The line number the token carries is
+    /// not part of the match: any line ends a statement.
+    fn expect_newline(&mut self) -> Result<(), String> {
+        if !matches!(self.peek(), Token::Newline(_)) {
+            return Err(format!("expected a newline, found {:?}", self.peek()));
+        }
+        self.advance();
+        Ok(())
+    }
+
     fn peek(&self) -> &Token {
         self.tokens.get(self.position).unwrap_or(&Token::Eof)
     }
 
     fn advance(&mut self) {
         if self.position < self.tokens.len() {
+            // Leaving a line puts the next token on the line after it.
+            if let Token::Newline(ended) = &self.tokens[self.position] {
+                self.line = *ended + 1;
+            }
             self.position += 1;
         }
     }
@@ -1845,6 +1866,32 @@ mod tests {
         };
         assert_eq!(object, "d");
         assert_eq!(index, &Expr::String("k".to_string()));
+    }
+
+    #[test]
+    fn test_a_raise_carries_the_line_it_sits_on() {
+        // Blank lines and comments still end a line, so the count must not
+        // drift over them.
+        let source = "x = 1\n\n# a comment\nraise ValueError(\"boom\")\n";
+        let items = parse(source).unwrap();
+        let Item::Stmt(Stmt::Raise(_, line)) = &items[1] else {
+            panic!("expected a raise as the second item, got {items:?}");
+        };
+        assert_eq!(*line, 4, "{source}");
+    }
+
+    #[test]
+    fn test_a_bare_raise_carries_its_line() {
+        let source = "try:\n    pass\nexcept:\n    raise\n";
+        let items = parse(source).unwrap();
+        let Item::Stmt(Stmt::Try { handlers, .. }) = &items[0] else {
+            panic!("expected a try, got {items:?}");
+        };
+        let handler = &handlers[0];
+        let Some(Stmt::Raise(_, line)) = handler.body.first() else {
+            panic!("expected a raise in the handler");
+        };
+        assert_eq!(*line, 4, "{source}");
     }
 
     #[test]
