@@ -1804,6 +1804,30 @@ fn native_compiles_dict_membership_with_not_in() {
 }
 
 #[test]
+fn native_compiles_zip_loop() {
+    // The loop stops at the shorter list, and a single target binds a fresh
+    // two-element tuple per iteration.
+    let source = write_local_workload(
+        "zip-loop",
+        "for a, b in zip([1, 2, 3], [10, 20]):\n    print(a, b)\nfor p in zip([1, 2], [3, 4]):\n    print(p)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_zip_loop_over_grown_and_bool_lists() {
+    let source = write_local_workload(
+        "zip-loop-grown",
+        "xs = []\nfor i in range(3):\n    xs.append(i)\nfor a, b in zip(xs, [10, 20, 30, 40]):\n    print(a, b)\nfor a, b in zip([True, False], [1, 2]):\n    print(a, b)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_list_append() {
     // Growth doubles through realloc, and every name sharing the buffer
     // follows it.
