@@ -2891,6 +2891,27 @@ impl Generator {
             }
             panic!("method call on string not supported: {name}");
         }
+        // `list.reverse()`: swap the slots in place and return None. The buffer
+        // already holds every element, so no capacity tracking is needed; a
+        // nested, mixed or set list declines, because its slots are not plain
+        // integers.
+        if name == "reverse" && args.is_empty() {
+            if let CgValue::IntList {
+                ptr,
+                len,
+                element: None,
+                ..
+            } = &object
+            {
+                let (ptr, len) = (ptr.clone(), *len);
+                // Printing a literal reads its folded form keyed by this
+                // buffer, so a mutation must drop that entry or the print
+                // would show the list before the reversal.
+                self.list_consts.remove(&ptr);
+                return self.list_reverse(lines, &ptr, len);
+            }
+            panic!("reverse needs a plain int list");
+        }
         // `list.count(value)`: the same linear walk `in` uses, counting every
         // match instead of stopping at the first. A nested, mixed or set list,
         // or a non-integer value, declines.
@@ -6725,6 +6746,60 @@ impl Generator {
         self.print_text(lines, &close);
     }
 
+    /// Lowers `list.reverse()`: swap the outermost elements inward.
+    ///
+    /// Index 0 of the buffer holds the count, so the elements live at index 1
+    /// through `len` and the walk swaps those, stopping when the ends cross.
+    /// An empty or one-element list takes no swap and still returns None.
+    fn list_reverse(&mut self, lines: &mut Vec<String>, ptr: &str, len: usize) -> CgValue {
+        let low = self.temp("lrev_low");
+        lines.push(format!("%{low} = alloca i64"));
+        lines.push(format!("store i64 1, ptr %{low}"));
+        let high = self.temp("lrev_high");
+        lines.push(format!("%{high} = alloca i64"));
+        lines.push(format!("store i64 {len}, ptr %{high}"));
+        let test_label = self.block("lrev_test");
+        let body_label = self.block("lrev_body");
+        let done_label = self.block("lrev_done");
+        lines.push(format!("br label %{test_label}"));
+        lines.push(format!("{test_label}:"));
+        let low_value = self.temp("lrev_low_value");
+        lines.push(format!("%{low_value} = load i64, ptr %{low}"));
+        let high_value = self.temp("lrev_high_value");
+        lines.push(format!("%{high_value} = load i64, ptr %{high}"));
+        let crossed = self.temp("lrev_crossed");
+        lines.push(format!(
+            "%{crossed} = icmp uge i64 %{low_value}, %{high_value}"
+        ));
+        lines.push(format!(
+            "br i1 %{crossed}, label %{done_label}, label %{body_label}"
+        ));
+        lines.push(format!("{body_label}:"));
+        let low_gep = self.temp("lrev_low_gep");
+        lines.push(format!(
+            "%{low_gep} = getelementptr inbounds i64, ptr %{ptr}, i64 %{low_value}"
+        ));
+        let high_gep = self.temp("lrev_high_gep");
+        lines.push(format!(
+            "%{high_gep} = getelementptr inbounds i64, ptr %{ptr}, i64 %{high_value}"
+        ));
+        let left = self.temp("lrev_left");
+        lines.push(format!("%{left} = load i64, ptr %{low_gep}"));
+        let right = self.temp("lrev_right");
+        lines.push(format!("%{right} = load i64, ptr %{high_gep}"));
+        lines.push(format!("store i64 %{right}, ptr %{low_gep}"));
+        lines.push(format!("store i64 %{left}, ptr %{high_gep}"));
+        let next_low = self.temp("lrev_next_low");
+        lines.push(format!("%{next_low} = add i64 %{low_value}, 1"));
+        lines.push(format!("store i64 %{next_low}, ptr %{low}"));
+        let next_high = self.temp("lrev_next_high");
+        lines.push(format!("%{next_high} = sub i64 %{high_value}, 1"));
+        lines.push(format!("store i64 %{next_high}, ptr %{high}"));
+        lines.push(format!("br label %{test_label}"));
+        lines.push(format!("{done_label}:"));
+        CgValue::None
+    }
+
     /// Lowers `list.count(value)`: how many elements equal `value`.
     ///
     /// The counter starts at zero and every match adds one, so an absent value
@@ -7937,6 +8012,21 @@ mod tests {
     #[test]
     fn test_try_emit_ir_declines_dict_membership_of_a_non_integer() {
         let source = "print('a' in {1: 2})\n";
+        let items = parser::parse(source).unwrap();
+        assert_eq!(try_emit_ir(&items), None);
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_list_reverse() {
+        let source = "xs = [1, 2, 3]\nxs.reverse()\nprint(xs)\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("list.reverse should be native-compilable");
+        assert!(ir.contains("lrev_test"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_list_reverse_of_a_nested_list() {
+        let source = "xs = [[1], [2]]\nxs.reverse()\nprint(xs)\n";
         let items = parser::parse(source).unwrap();
         assert_eq!(try_emit_ir(&items), None);
     }

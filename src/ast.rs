@@ -501,6 +501,16 @@ impl Checker<'_> {
         if self.is_string(object) && matches!(name, "upper" | "lower") && args.is_empty() {
             return false;
         }
+        // `list.reverse()` reverses the elements in place and returns None.
+        // It needs no extra capacity, because it swaps slots the list already
+        // owns; anything but a tracked list or a list literal declines below.
+        if name == "reverse"
+            && args.is_empty()
+            && (matches!(object, Expr::List(_))
+                || matches!(object, Expr::Name(base) if self.is_list(base)))
+        {
+            return false;
+        }
         // `list.count(value)` counts the elements equal to `value`. It has no
         // error path, unlike `index`, which raises when the value is absent.
         if name == "count"
