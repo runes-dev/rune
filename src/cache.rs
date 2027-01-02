@@ -96,6 +96,19 @@ pub fn build_in_memory(
 ) -> Result<std::fs::File, String> {
     let flags = crate::hardware::Profile::detect().clang_flags();
     let directory = cache_dir.join(key(source, runtime_version, &compiler_id(), &flags));
+    let binary_path = directory.join(program_name());
+    // A cached binary skips clang entirely: recompiling the cached IR on
+    // every run cost more wall time than the program itself took to run.
+    if !no_cache && binary_path.is_file() {
+        use std::io::{Seek, SeekFrom, Write};
+        let bytes = std::fs::read(&binary_path)
+            .map_err(|error| format!("cannot read {}: {error}", binary_path.display()))?;
+        let mut file = crate::memfd::create()?;
+        file.write_all(&bytes)
+            .and_then(|()| file.seek(SeekFrom::Start(0)))
+            .map_err(|error| error.to_string())?;
+        return Ok(file);
+    }
     let ir_path = directory.join("program.ll");
     let ir = if !no_cache && ir_path.is_file() {
         std::fs::read_to_string(&ir_path)
@@ -116,7 +129,45 @@ pub fn build_in_memory(
     };
     let file = crate::memfd::create()?;
     compile_ir_into(&ir, &crate::memfd::output_path(&file), &flags)?;
+    if !no_cache {
+        // Keep the compiled binary next to the IR so the next run skips clang,
+        // the same key `build` uses. A failure here only costs the next run
+        // its shortcut, never this one.
+        let _ = publish_memfd(&file, &directory, &binary_path);
+    }
     Ok(file)
+}
+
+/// Copies a compiled memfd into the cache through a staging directory, so a
+/// concurrent reader sees either no binary or a complete one.
+#[cfg(target_os = "linux")]
+fn publish_memfd(file: &std::fs::File, directory: &Path, binary: &Path) -> Result<(), String> {
+    // Seeking needs a mutable handle; the shared offset is the caller's to
+    // reset, and the caller seeks back to the start before executing.
+    use std::io::{Read, Seek, SeekFrom};
+    let mut bytes = Vec::new();
+    let mut reader = file;
+    reader
+        .seek(SeekFrom::Start(0))
+        .and_then(|_| reader.read_to_end(&mut bytes))
+        .map_err(|error| error.to_string())?;
+    let _ = reader.seek(SeekFrom::Start(0));
+    let staging = staging_directory(directory);
+    std::fs::create_dir_all(&staging).map_err(|error| error.to_string())?;
+    let staged = staging.join(program_name());
+    let result = std::fs::write(&staged, &bytes)
+        .map_err(|error| error.to_string())
+        .and_then(|()| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))
+                    .map_err(|error| error.to_string())?;
+            }
+            publish(&staged, binary)
+        });
+    let _ = std::fs::remove_dir_all(&staging);
+    result
 }
 
 #[cfg(target_os = "linux")]
@@ -244,6 +295,44 @@ mod tests {
             key("print(1)\n", "3.12.7", "compiler-a", &["-O2".to_string()]),
             key("print(1)\n", "3.12.7", "compiler-b", &["-O2".to_string()])
         );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn test_build_in_memory_caches_the_binary() {
+        use std::io::{Read, Seek, SeekFrom};
+        let directory = temporary_dir("in-memory");
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let source = "print(1)\n";
+        let mut first = build_in_memory(source, &directory, false, "3.14.4").unwrap();
+        let mut first_bytes = Vec::new();
+        first
+            .seek(SeekFrom::Start(0))
+            .and_then(|_| first.read_to_end(&mut first_bytes))
+            .unwrap();
+        assert!(!first_bytes.is_empty());
+        // The binary now sits next to the IR under the same key `build` uses,
+        // so a second call loads it instead of invoking clang again.
+        let key_dir = std::fs::read_dir(&directory)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.path())
+            .find(|path| path.join(program_name()).is_file())
+            .expect("a cached binary next to the IR");
+        assert!(key_dir.join("program.ll").is_file());
+        let mut second = build_in_memory(source, &directory, false, "3.14.4").unwrap();
+        let mut second_bytes = Vec::new();
+        second
+            .seek(SeekFrom::Start(0))
+            .and_then(|_| second.read_to_end(&mut second_bytes))
+            .unwrap();
+        assert_eq!(first_bytes.len(), { second_bytes.len() });
+        assert_eq!(
+            &first_bytes[..4.min(first_bytes.len())],
+            &second_bytes[..4.min(second_bytes.len())]
+        );
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]
