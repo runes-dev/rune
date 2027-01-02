@@ -140,6 +140,42 @@ clang -O3 -march=native -Wno-override-module -o fib-native fib.ll
 
 Detected profile from `rune build examples/fib.py`: `hardware: cpus=6 ram_mb=6784 simd=avx2 flags=-O3 -march=native`. The fib(35) difference between `-O2` and the hardware-selected flags is below timer resolution, so no speed improvement is claimed. Compatibility gate: 13/13 selected CPython `Lib/test` modules match on both default and `--fallback` after the bridge PYTHONPATH fix.
 
+## Interleaved comparison against rustc -O (2027-01-02)
+
+Median-of-3 wall times on this shared machine vary by roughly 30 percent
+between sessions (the same rustc binary measured 34 ms, then 47 ms), so
+this run interleaves the binaries round-robin on one pinned core and
+reports the minimum alongside the median. Workload: fib(35) from
+examples/fib.py, whose compiled form is a naive two-call recursion.
+
+| Binary | Median (21 runs) | Min (21 runs) |
+| --- | --- | --- |
+| rune IR compiled by clang -O3 -march=native | 51.7 ms | 49.7 ms |
+| same IR at -O1, -O2, -Os | 51.9-52.3 ms | 50.0-50.6 ms |
+| benchmarks/fib.rs with rustc -O | 31.1 ms | 29.3 ms |
+
+Two candidate causes were tested and ruled out:
+
+- Overflow checks: recompiling the same IR with every checked operation
+  replaced by a plain add/sub/mul measured 45.5 ms against 45.9 ms with
+  checks in the same session, which is inside the noise. The checks are
+  not the gap.
+- Opt level: no clang level from -O1 to -Os closes it.
+
+The rest is in the disassembly. rustc -O rewrites the recursion into a
+loop with an accumulator: one recursive call per level plus a Fibonacci
+summation identity. Clang keeps the naive two-call form at every opt
+level, and so does rune, whose generated fib is already the tight
+two-call shape (compare at 50 ms against a hand-written C fib at
+43-52 ms in the same conditions). Closing the remaining distance to
+rustc on this workload needs that loop transform, not cheaper checks.
+
+Startup was the larger gap on short programs and is fixed separately:
+the Linux run path recompiled the cached IR with clang on every
+invocation (89.1 ms warm for a one-line script, debug binaries). It now
+caches the compiled binary next to the IR and still executes it from a
+memfd copy (5.7 ms warm, same machine and binaries).
+
 ## What is not measured yet
 
 - function level incremental rebuild, tracked in issue #17
