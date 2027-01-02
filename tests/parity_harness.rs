@@ -1817,6 +1817,19 @@ fn native_compiles_list_append() {
 }
 
 #[test]
+fn native_compiles_list_append_in_a_loop() {
+    // The variable is bound through a pointer slot, so growth inside the loop
+    // reloads the current buffer every iteration and aliases follow it.
+    let source = write_local_workload(
+        "list-append-loop",
+        "xs = [1]\nys = xs\nfor i in range(4):\n    xs.append(i)\nprint(xs)\nprint(ys)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_list_append_edges() {
     let source = write_local_workload(
         "list-append-edge",

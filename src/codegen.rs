@@ -64,6 +64,19 @@ enum CgValue {
     Exception {
         pointer: String,
     },
+    /// A literal list held through a stable pointer slot, for a variable that
+    /// `append` may grow inside a loop. Growth moves the buffer, so the slot
+    /// is allocated where the variable is bound and every use reloads the
+    /// current buffer from it. `buffer_key` is the pointer temp of the buffer
+    /// as last known to codegen, for the capacity and escape records.
+    ListSlot {
+        slot: String,
+        buffer_key: String,
+        bools: bool,
+        /// Whether the compile-time length is known to start empty, so the
+        /// first appended value decides the bool-ness.
+        empty: bool,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -79,7 +92,10 @@ impl CgValue {
             "bool" => matches!(self, CgValue::Bool(_)),
             "float" => matches!(self, CgValue::Float(_)),
             "str" => matches!(self, CgValue::Str(_) | CgValue::StrPtr(_)),
-            "list" => matches!(self, CgValue::IntList { .. } | CgValue::ListPtr(_)),
+            "list" => matches!(
+                self,
+                CgValue::IntList { .. } | CgValue::ListPtr(_) | CgValue::ListSlot { .. }
+            ),
             "dict" => matches!(self, CgValue::Dict { .. }),
             "tuple" => false, // no tuple runtime value in native CgValue today
             "range" => false, // range lowered to list in native path
@@ -101,7 +117,7 @@ impl CgValue {
     fn llvm_type(&self) -> &'static str {
         match self {
             CgValue::Int(_) | CgValue::Bool(_) => "i64",
-            CgValue::Exception { .. } => "ptr",
+            CgValue::Exception { .. } | CgValue::ListSlot { .. } => "ptr",
             // None never materializes as an LLVM value; the placeholder is
             // guarded by the as_int panics on every arithmetic path.
             CgValue::None => "i64",
@@ -121,6 +137,8 @@ impl CgValue {
         match self {
             CgValue::None => unreachable!("None has no LLVM operand"),
             CgValue::Exception { pointer } => pointer.clone(),
+            // A slotted list reaches operands through a load, never directly.
+            CgValue::ListSlot { .. } => panic!("a slotted list has no operand"),
             CgValue::Str(global) => format!("@{global}"),
             CgValue::Int(value)
             | CgValue::Bool(value)
@@ -138,6 +156,7 @@ impl CgValue {
         match self {
             CgValue::Int(_) => CgValue::Int(value),
             CgValue::Bool(_) => CgValue::Bool(value),
+            CgValue::ListSlot { .. } => panic!("a slotted list cannot merge"),
             CgValue::Float(_) => CgValue::Float(value),
             CgValue::Str(_) | CgValue::StrPtr(_) => CgValue::StrPtr(value),
             CgValue::None => CgValue::None,
@@ -238,6 +257,11 @@ struct Generator {
     /// with realloc would leave the stored copy pointing at freed memory, so
     /// `append` declines for them.
     escaped_ptrs: std::collections::HashSet<String>,
+    /// Names a method call appends to inside the current function. Their
+    /// literal lists are bound through a pointer slot so growth inside a loop
+    /// stays reachable; collected afresh per function, and a miss only makes
+    /// an append decline.
+    append_names: std::collections::HashSet<String>,
     signatures: HashMap<String, Vec<String>>,
     pointer_signatures: HashMap<String, Vec<String>>,
     pointer_returns: HashMap<String, PointerReturn>,
@@ -535,6 +559,7 @@ impl Generator {
     }
 
     fn function(&mut self, function: &Function) -> Vec<String> {
+        self.append_names = Self::collect_append_names(&function.body);
         let name = symbol(&function.name);
         let parameters: Vec<String> = function
             .parameters
@@ -744,6 +769,7 @@ impl Generator {
     }
 
     fn main(&mut self, body: &[Stmt]) -> Vec<String> {
+        self.append_names = Self::collect_append_names(body);
         let mut lines = vec![
             "define i64 @main() {".to_string(),
             "entry:".to_string(),
@@ -898,6 +924,41 @@ impl Generator {
                         let is_bool = matches!(value, CgValue::Bool(_));
                         self.store_int(name, lines, &value.as_int(), is_bool);
                         env.remove(name);
+                    } else if self.append_names.contains(name) {
+                        // A variable append may grow inside a loop: bind it
+                        // through a pointer slot allocated here, so every use
+                        // reloads the current buffer and a realloc cannot
+                        // strand an SSA pointer defined outside the loop.
+                        if let CgValue::IntList {
+                            ptr,
+                            element: None,
+                            bools,
+                            ..
+                        } = &value
+                        {
+                            if self.capped_ptrs.contains(ptr) {
+                                let slot = self.temp("lslot");
+                                lines.push(format!("%{slot} = alloca ptr"));
+                                lines.push(format!("store ptr %{ptr}, ptr %{slot}"));
+                                self.slots.remove(name);
+                                let empty = matches!(&value, CgValue::IntList { len: 0, .. });
+                                env.insert(
+                                    name.clone(),
+                                    CgValue::ListSlot {
+                                        slot: format!("%{slot}"),
+                                        buffer_key: ptr.clone(),
+                                        bools: *bools,
+                                        empty,
+                                    },
+                                );
+                            } else {
+                                self.slots.remove(name);
+                                env.insert(name.clone(), value);
+                            }
+                        } else {
+                            self.slots.remove(name);
+                            env.insert(name.clone(), value);
+                        }
                     } else {
                         self.slots.remove(name);
                         env.insert(name.clone(), value);
@@ -988,6 +1049,9 @@ impl Generator {
                         CgValue::ListPtr(pointer) => {
                             self.escaped_ptrs
                                 .insert(pointer.trim_start_matches('%').to_string());
+                        }
+                        CgValue::ListSlot { buffer_key, .. } => {
+                            self.escaped_ptrs.insert(buffer_key.clone());
                         }
                         _ => {}
                     }
@@ -1492,6 +1556,10 @@ impl Generator {
         // keys sit one slot apart in pairs, so the walk uses a stride of two
         // where a list uses one. The count lives at index 0 either way.
         let (base_ptr, len, stride) = match iterable_val {
+            CgValue::ListSlot { slot, .. } => {
+                let buffer = self.slot_buffer(lines, &slot);
+                (format!("%{buffer}"), 0, 1usize)
+            }
             CgValue::IntList { ptr, len, .. } => (format!("%{ptr}"), len, 1usize),
             CgValue::Dict { ptr, .. } => (format!("%{ptr}"), 0, 2usize),
             CgValue::ListPtr(pointer) => {
@@ -2252,6 +2320,9 @@ impl Generator {
                     match self.expression(lines, expression, env) {
                         // None interpolates as the literal text "None".
                         CgValue::None => format.push_str("None"),
+                        CgValue::ListSlot { .. } => {
+                            panic!("a slotted list in an f-string declines")
+                        }
                         // An exception in an f-string declines: the compiled
                         // path has no `str()` for it yet.
                         CgValue::Exception { .. } => {
@@ -2636,6 +2707,7 @@ impl Generator {
             // Testing an exception declines: CPython always reads an
             // exception as true, whatever its message holds.
             CgValue::Exception { .. } => panic!("an exception cannot be tested"),
+            CgValue::ListSlot { .. } => panic!("a slotted list cannot be tested yet"),
             CgValue::Int(value) | CgValue::Bool(value) => {
                 let test = self.temp("test");
                 lines.push(format!("%{test} = icmp ne i64 {value}, 0"));
@@ -2711,6 +2783,7 @@ impl Generator {
             // None renders as the literal text "None".
             CgValue::None => format.push_str("None"),
             CgValue::Exception { .. } => panic!("an exception cannot be formatted"),
+            CgValue::ListSlot { .. } => panic!("a slotted list cannot be formatted yet"),
             CgValue::Int(value) => {
                 format.push_str("%lld");
                 arguments.push(format!("i64 {value}"));
@@ -2918,6 +2991,17 @@ impl Generator {
         // nested, mixed or set list declines, because its slots are not plain
         // integers.
         if name == "reverse" && args.is_empty() {
+            if let CgValue::ListSlot {
+                slot, buffer_key, ..
+            } = &object
+            {
+                let (slot, buffer_key) = (slot.clone(), buffer_key.clone());
+                self.list_consts.remove(&buffer_key);
+                let buffer = self.slot_buffer(lines, &slot);
+                let count = self.temp("lrev_count");
+                lines.push(format!("%{count} = load i64, ptr %{buffer}"));
+                return self.list_reverse(lines, &format!("%{buffer}"), &format!("%{count}"));
+            }
             if let CgValue::IntList {
                 ptr,
                 len,
@@ -2930,9 +3014,80 @@ impl Generator {
                 // buffer, so a mutation must drop that entry or the print
                 // would show the list before the reversal.
                 self.list_consts.remove(&ptr);
-                return self.list_reverse(lines, &ptr, len);
+                let len_str = len.to_string();
+                return self.list_reverse(lines, &format!("%{ptr}"), &len_str);
             }
             panic!("reverse needs a plain int list");
+        }
+        // `list.append(value)` on a slotted variable: the slot is stable, so
+        // growth inside a loop reloads the current buffer every iteration and
+        // stores the new one back.
+        if name == "append" && args.len() == 1 && args[0].name.is_none() {
+            if let CgValue::ListSlot {
+                slot,
+                buffer_key,
+                bools,
+                empty,
+            } = &object
+            {
+                let (slot, buffer_key) = (slot.clone(), buffer_key.clone());
+                let (bools, empty) = (*bools, *empty);
+                if !self.capped_ptrs.contains(&buffer_key)
+                    || self.escaped_ptrs.contains(&buffer_key)
+                {
+                    panic!("append form is not supported in codegen");
+                }
+                let value = self.expression(lines, &args[0].value, env);
+                let effective_bools = if empty {
+                    matches!(value, CgValue::Bool(_))
+                } else if bools {
+                    if !matches!(value, CgValue::Bool(_)) {
+                        panic!("appending an int to a bool list declines");
+                    }
+                    true
+                } else {
+                    if !matches!(value, CgValue::Int(_)) {
+                        panic!("appending a bool to an int list declines");
+                    }
+                    false
+                };
+                let value_i = self.as_i64(lines, value);
+                let buffer = self.slot_buffer(lines, &slot);
+                let current = self.list_append(lines, &buffer, &value_i);
+                let current_key = current.trim_start_matches('%').to_string();
+                lines.push(format!("store ptr {current}, ptr {slot}"));
+                self.capped_ptrs.remove(&buffer_key);
+                self.capped_ptrs.insert(current_key.clone());
+                self.list_bools.insert(current_key.clone(), effective_bools);
+                self.list_consts.remove(&buffer_key);
+                if let Some(open) = self.list_open.remove(&buffer_key) {
+                    self.list_open.insert(current_key.clone(), open);
+                }
+                for entry in env.values_mut() {
+                    match entry {
+                        CgValue::ListSlot {
+                            slot: entry_slot,
+                            buffer_key: entry_key,
+                            bools: entry_bools,
+                            empty: entry_empty,
+                        } if *entry_slot == slot => {
+                            *entry_key = current_key.clone();
+                            *entry_bools = effective_bools;
+                            *entry_empty = false;
+                        }
+                        CgValue::IntList { ptr, .. } if *ptr == buffer_key => {
+                            *entry = CgValue::ListPtr(format!("%{current_key}"));
+                        }
+                        CgValue::ListPtr(pointer)
+                            if pointer.trim_start_matches('%') == buffer_key =>
+                        {
+                            *entry = CgValue::ListPtr(format!("%{current_key}"));
+                        }
+                        _ => {}
+                    }
+                }
+                return CgValue::None;
+            }
         }
         // `list.append(value)`: write the value past the last element, growing
         // the buffer with realloc when it is full. Growth moves the buffer, so
@@ -3355,6 +3510,9 @@ impl Generator {
             if let CgValue::ListPtr(inner) = &value {
                 self.escaped_ptrs
                     .insert(inner.trim_start_matches('%').to_string());
+            }
+            if let CgValue::ListSlot { buffer_key, .. } = &value {
+                self.escaped_ptrs.insert(buffer_key.clone());
             }
             if matches!(value, CgValue::IntList { .. }) {
                 // The inner buffer's pointer is stored in this list's slot, so
@@ -3963,6 +4121,12 @@ impl Generator {
                 lines.push(format!("%{length} = load i64, ptr {pointer}"));
                 (pointer, format!("%{length}"), false)
             }
+            CgValue::ListSlot { slot, bools, .. } => {
+                let buffer = self.slot_buffer(lines, &slot);
+                let length = self.temp("len");
+                lines.push(format!("%{length} = load i64, ptr %{buffer}"));
+                (format!("%{buffer}"), format!("%{length}"), bools)
+            }
             _ => panic!("subscript needs a list in codegen"),
         };
         let idx = self.expression(lines, index, env).as_int();
@@ -4457,6 +4621,9 @@ impl Generator {
                 self.escaped_ptrs
                     .insert(pointer.trim_start_matches('%').to_string());
             }
+            CgValue::ListSlot { buffer_key, .. } => {
+                self.escaped_ptrs.insert(buffer_key.clone());
+            }
             _ => {}
         }
         let (slot, _) = self.list_slot(lines, &target, index, env);
@@ -4464,6 +4631,10 @@ impl Generator {
         lines.push(format!("store i64 {value}, ptr {slot}"));
         if let Some(CgValue::IntList { bools, .. }) = env.get_mut(object) {
             *bools = false;
+        }
+        if let Some(CgValue::ListSlot { bools, empty, .. }) = env.get_mut(object) {
+            *bools = false;
+            *empty = false;
         }
     }
 
@@ -5087,6 +5258,12 @@ impl Generator {
                 CgValue::ListPtr(pointer) => {
                     let call = self.temp("len_call");
                     lines.push(format!("%{call} = load i64, ptr {pointer}"));
+                    CgValue::Int(format!("%{call}"))
+                }
+                CgValue::ListSlot { slot, .. } => {
+                    let buffer = self.slot_buffer(lines, slot);
+                    let call = self.temp("len_call");
+                    lines.push(format!("%{call} = load i64, ptr %{buffer}"));
                     CgValue::Int(format!("%{call}"))
                 }
                 _ => panic!("len() of this value is not supported in codegen"),
@@ -5796,6 +5973,39 @@ impl Generator {
                         lines.push(format!("%{count} = load i64, ptr {pointer}"));
                         self.print_int_list(lines, pointer, &format!("%{count}"), bools, '[');
                     }
+                    CgValue::ListSlot {
+                        slot,
+                        buffer_key,
+                        bools,
+                        ..
+                    } => {
+                        // Reload the buffer, then print it like a run-time
+                        // list; the folded form still applies while the
+                        // buffer has not moved or grown.
+                        if let Some(text) = self.list_consts.get(buffer_key).cloned() {
+                            let global = self.string_global(&text);
+                            let text_len = self.string_len(&global);
+                            let str_ptr = self.temp("str");
+                            lines.push(format!(
+                                "%{str_ptr} = getelementptr inbounds [{text_len} x i8], ptr @{global}, i64 0, i64 0"
+                            ));
+                            let temp = self.temp("call");
+                            lines.push(format!(
+                                "%{temp} = call i32 (ptr, ...) @printf(ptr @rune_str_raw, ptr %{str_ptr})"
+                            ));
+                        } else {
+                            let buffer = self.slot_buffer(lines, slot);
+                            let count = self.temp("lp_count");
+                            lines.push(format!("%{count} = load i64, ptr %{buffer}"));
+                            self.print_int_list(
+                                lines,
+                                &format!("%{buffer}"),
+                                &format!("%{count}"),
+                                *bools,
+                                '[',
+                            );
+                        }
+                    }
                     CgValue::Dict { ptr, len } => {
                         // A dict prints as `{key: value, ...}` in insertion
                         // order, which is the order the flat array holds.
@@ -5959,6 +6169,10 @@ impl Generator {
             // An exception has no pointer form the caller could use; the
             // panic declines the program.
             CgValue::Exception { .. } => panic!("an exception has no pointer form"),
+            CgValue::ListSlot { slot, .. } => {
+                let buffer = self.slot_buffer(lines, &slot);
+                format!("%{buffer}")
+            }
             CgValue::Str(global) => {
                 let len = self.string_len(&global);
                 let pointer = self.temp("str");
@@ -6000,6 +6214,12 @@ impl Generator {
             CgValue::None => unreachable!("None has no i64 form"),
             // An exception has no i64 form either; the panic declines.
             CgValue::Exception { .. } => panic!("an exception has no i64 form"),
+            CgValue::ListSlot { slot, .. } => {
+                let buffer = self.slot_buffer(lines, &slot);
+                let integer = self.temp("int");
+                lines.push(format!("%{integer} = ptrtoint ptr %{buffer} to i64"));
+                format!("%{integer}")
+            }
             CgValue::Str(global) => {
                 let len = self.string_len(&global);
                 let pointer = self.temp("str");
@@ -6890,7 +7110,7 @@ impl Generator {
     /// Index 0 of the buffer holds the count, so the elements live at index 1
     /// through `len` and the walk swaps those, stopping when the ends cross.
     /// An empty or one-element list takes no swap and still returns None.
-    fn list_reverse(&mut self, lines: &mut Vec<String>, ptr: &str, len: usize) -> CgValue {
+    fn list_reverse(&mut self, lines: &mut Vec<String>, ptr: &str, len: &str) -> CgValue {
         let low = self.temp("lrev_low");
         lines.push(format!("%{low} = alloca i64"));
         lines.push(format!("store i64 1, ptr %{low}"));
@@ -6916,11 +7136,11 @@ impl Generator {
         lines.push(format!("{body_label}:"));
         let low_gep = self.temp("lrev_low_gep");
         lines.push(format!(
-            "%{low_gep} = getelementptr inbounds i64, ptr %{ptr}, i64 %{low_value}"
+            "%{low_gep} = getelementptr inbounds i64, ptr {ptr}, i64 %{low_value}"
         ));
         let high_gep = self.temp("lrev_high_gep");
         lines.push(format!(
-            "%{high_gep} = getelementptr inbounds i64, ptr %{ptr}, i64 %{high_value}"
+            "%{high_gep} = getelementptr inbounds i64, ptr {ptr}, i64 %{high_value}"
         ));
         let left = self.temp("lrev_left");
         lines.push(format!("%{left} = load i64, ptr %{low_gep}"));
@@ -6937,6 +7157,191 @@ impl Generator {
         lines.push(format!("br label %{test_label}"));
         lines.push(format!("{done_label}:"));
         CgValue::None
+    }
+
+    /// Collects the target names of every `name.append(...)` call in a body.
+    ///
+    /// A missed call only makes that append decline, never miscompile: the
+    /// variable then follows the straight-line path, which refuses to grow
+    /// inside a loop.
+    fn collect_append_names(statements: &[Stmt]) -> std::collections::HashSet<String> {
+        fn expr(expression: &Expr, names: &mut std::collections::HashSet<String>) {
+            match expression {
+                Expr::MethodCall { object, name, args } => {
+                    if name == "append" {
+                        if let Expr::Name(base) = &**object {
+                            names.insert(base.clone());
+                        }
+                    }
+                    expr(object, names);
+                    for argument in args {
+                        expr(&argument.value, names);
+                    }
+                }
+                Expr::Call { args, .. } => {
+                    for argument in args {
+                        expr(&argument.value, names);
+                    }
+                }
+                Expr::Binary { left, right, .. }
+                | Expr::And { left, right }
+                | Expr::Or { left, right } => {
+                    expr(left, names);
+                    expr(right, names);
+                }
+                Expr::Conditional {
+                    condition,
+                    then_value,
+                    else_value,
+                } => {
+                    expr(condition, names);
+                    expr(then_value, names);
+                    expr(else_value, names);
+                }
+                Expr::Not(inner) | Expr::Neg(inner) => expr(inner, names),
+                Expr::List(items) | Expr::Tuple(items) | Expr::Set(items) => {
+                    for item in items {
+                        expr(item, names);
+                    }
+                }
+                Expr::Dict(entries) => {
+                    for (key, value) in entries {
+                        expr(key, names);
+                        expr(value, names);
+                    }
+                }
+                Expr::ListComp { element, clauses }
+                | Expr::SetComp { element, clauses }
+                | Expr::GenExpr { element, clauses } => {
+                    expr(element, names);
+                    for clause in clauses {
+                        expr(&clause.iterable, names);
+                        for condition in &clause.condition {
+                            expr(condition, names);
+                        }
+                    }
+                }
+                Expr::DictComp {
+                    key,
+                    value,
+                    clauses,
+                } => {
+                    expr(key, names);
+                    expr(value, names);
+                    for clause in clauses {
+                        expr(&clause.iterable, names);
+                        for condition in &clause.condition {
+                            expr(condition, names);
+                        }
+                    }
+                }
+                Expr::Attribute { value, .. } => expr(value, names),
+                Expr::Subscript { value, index } => {
+                    expr(value, names);
+                    expr(index, names);
+                }
+                Expr::Slice { start, stop, step } => {
+                    for part in [start, stop, step].into_iter().flatten() {
+                        expr(part, names);
+                    }
+                }
+                Expr::FString(parts) => {
+                    for part in parts {
+                        if let crate::ast::FStringPart::Value { expression, .. } = part {
+                            expr(expression, names);
+                        }
+                    }
+                }
+                Expr::Named { value, .. } => expr(value, names),
+                _ => {}
+            }
+        }
+        fn body(statements: &[Stmt], names: &mut std::collections::HashSet<String>) {
+            for statement in statements {
+                match statement {
+                    Stmt::If {
+                        condition,
+                        then_body,
+                        else_body,
+                    } => {
+                        expr(condition, names);
+                        body(then_body, names);
+                        body(else_body, names);
+                    }
+                    Stmt::For {
+                        iterable,
+                        body: inner,
+                        else_body,
+                        ..
+                    }
+                    | Stmt::While {
+                        condition: iterable,
+                        body: inner,
+                        else_body,
+                    } => {
+                        expr(iterable, names);
+                        body(inner, names);
+                        body(else_body, names);
+                    }
+                    Stmt::Return(value) | Stmt::Expr(value) => expr(value, names),
+                    Stmt::Assign { value, .. } => expr(value, names),
+                    Stmt::AugAssign { value, .. } => expr(value, names),
+                    Stmt::AugAssignTarget { target, value, .. } => {
+                        expr(target, names);
+                        expr(value, names);
+                    }
+                    Stmt::AssignTargets { targets, value } => {
+                        expr(value, names);
+                        for target in targets {
+                            expr(target, names);
+                        }
+                    }
+                    Stmt::SetSubscript { index, value, .. } => {
+                        expr(index, names);
+                        expr(value, names);
+                    }
+                    Stmt::SetAttribute { value, .. } => expr(value, names),
+                    Stmt::Try {
+                        body: inner,
+                        handlers,
+                        else_body,
+                        finally_body,
+                    } => {
+                        body(inner, names);
+                        for handler in handlers {
+                            body(&handler.body, names);
+                        }
+                        body(else_body, names);
+                        body(finally_body, names);
+                    }
+                    Stmt::Raise(Some(value), _) => expr(value, names),
+                    Stmt::Assert { condition, message } => {
+                        expr(condition, names);
+                        if let Some(message) = message {
+                            expr(message, names);
+                        }
+                    }
+                    Stmt::With { items, body: inner } => {
+                        for (value, _) in items {
+                            expr(value, names);
+                        }
+                        body(inner, names);
+                    }
+                    Stmt::FunctionDef(_) => {}
+                    _ => {}
+                }
+            }
+        }
+        let mut names = std::collections::HashSet::new();
+        body(statements, &mut names);
+        names
+    }
+
+    /// Loads the current buffer pointer from a list slot.
+    fn slot_buffer(&mut self, lines: &mut Vec<String>, slot: &str) -> String {
+        let buffer = self.temp("slot_buffer");
+        lines.push(format!("%{buffer} = load ptr, ptr {slot}"));
+        buffer
     }
 
     /// Lowers the store behind `list.append(value)` and returns the register
@@ -8262,12 +8667,14 @@ mod tests {
     }
 
     #[test]
-    fn test_try_emit_ir_declines_append_in_a_loop() {
-        // Growth moves the buffer, and an SSA pointer defined before the loop
-        // would go stale on later iterations, so the loop form declines.
+    fn test_try_emit_ir_compiles_append_in_a_loop() {
+        // The variable is bound through a pointer slot, so growth inside the
+        // loop reloads the current buffer every iteration.
         let source = "xs = [1]\nfor i in range(3):\n    xs.append(i)\nprint(xs)\n";
         let items = parser::parse(source).unwrap();
-        assert_eq!(try_emit_ir(&items), None);
+        let ir = try_emit_ir(&items).expect("loop append should be native");
+        assert!(ir.contains("lslot"), "{ir}");
+        assert!(ir.contains("lapp_merge"), "{ir}");
     }
 
     #[test]
