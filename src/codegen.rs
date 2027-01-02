@@ -5420,6 +5420,31 @@ impl Generator {
             panic!("isinstance() form is not supported in codegen");
         }
 
+        // `round(number)` on a numeric literal folds at compile time, before
+        // the argument is evaluated: a negated float literal would otherwise
+        // decline in the negation lowering. A float rounds half to even,
+        // which is what CPython does, and only an int that fits i64 counts; a
+        // runtime float could overflow the conversion, and the two-argument
+        // form returns a float the printer declines.
+        if resolved_name == "round" && !self.signatures.contains_key(resolved_name) {
+            if args.len() == 1 && args[0].name.is_none() {
+                let folded = match &args[0].value {
+                    Expr::Int(value) => Some(*value),
+                    Expr::Neg(inner) => match &**inner {
+                        Expr::Int(value) => value.checked_neg(),
+                        Expr::Float(value) => Self::rounded_i64(-value),
+                        _ => None,
+                    },
+                    Expr::Float(value) => Self::rounded_i64(*value),
+                    _ => None,
+                };
+                if let Some(value) = folded {
+                    return CgValue::Int(value.to_string());
+                }
+                panic!("round() of a value the compile-time fold cannot prove");
+            }
+        }
+
         let mut evaluated = Vec::with_capacity(args.len());
         for arg in args {
             evaluated.push((arg.name.clone(), self.expression(lines, &arg.value, env)));
@@ -6927,6 +6952,19 @@ impl Generator {
         lines.push("ret void".to_string());
         lines.push("}".to_string());
         lines
+    }
+
+    /// The integer a finite float rounds half to even to, or `None` when that
+    /// integer does not fit an i64.
+    fn rounded_i64(value: f64) -> Option<i64> {
+        if !value.is_finite() {
+            return None;
+        }
+        let rounded = value.round_ties_even();
+        if rounded < -9223372036854775808.0 || rounded >= 9223372036854775808.0 {
+            return None;
+        }
+        Some(rounded as i64)
     }
 
     /// The integer a decimal string literal stands for, or `None` when the
@@ -9042,6 +9080,28 @@ mod tests {
         let source = "print('a' in {1: 2})\n";
         let items = parser::parse(source).unwrap();
         assert_eq!(try_emit_ir(&items), None);
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_round_of_a_literal() {
+        let source = "print(round(2.5), round(3.5), round(-2.5), round(3))\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("round of literals should be native");
+        assert!(ir.contains("define i64 @main"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_round_it_cannot_prove() {
+        // A runtime float could overflow i64, a huge literal does not fit,
+        // and the two-argument form returns a float.
+        for source in [
+            "x = 3.7\nprint(round(x))\n",
+            "print(round(1e30))\n",
+            "print(round(3.14159, 2))\n",
+        ] {
+            let items = parser::parse(source).unwrap();
+            assert_eq!(try_emit_ir(&items), None, "{source}");
+        }
     }
 
     #[test]
