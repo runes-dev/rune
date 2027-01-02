@@ -247,6 +247,12 @@ struct Generator {
     /// pointer. A comprehension over a bool list keeps the bool-ness of its
     /// elements, so the printer can render `True` and `False`.
     list_bools: HashMap<String, bool>,
+    /// Run-time lists whose elements are string pointers, keyed by the list
+    /// pointer temp. Only `str.split` produces them today.
+    strlists: std::collections::HashSet<String>,
+    /// Whether a string-list print lowered, which decides whether the repr
+    /// helper is emitted at all.
+    repr_used: bool,
     /// Opening delimiter and bool-ness of every plain inner list or tuple of
     /// a nested literal, keyed by the outer pointer temp. The printer reads
     /// it back when the outer shape holds its pointers at run time.
@@ -295,6 +301,9 @@ struct Generator {
     /// Whether a run-time exception object was lowered, which decides whether
     /// the object helpers are emitted at all.
     exception_runtime_used: bool,
+    /// Whether a `split` was lowered, which decides whether its run-time
+    /// helper is emitted at all.
+    split_used: bool,
     /// Nested functions lifted to module level: (synthetic name, function).
     nested_functions: Vec<(String, Function)>,
 }
@@ -529,6 +538,7 @@ impl Generator {
             "@rune_str_fmt = private constant [4 x i8] c\"%s\\0A\\00\"".to_string(),
             "@rune_str_raw = private constant [3 x i8] c\"%s\\00\"".to_string(),
             "declare i32 @printf(ptr, ...)".to_string(),
+            "declare i32 @putchar(i32)".to_string(),
             "declare i32 @snprintf(ptr, i64, ptr, ...)".to_string(),
             "declare ptr @malloc(i64)".to_string(),
             "declare ptr @strcat(ptr, ptr)".to_string(),
@@ -558,6 +568,12 @@ impl Generator {
         // one, so a program without them carries no dead code.
         if self.exception_runtime_used {
             output.extend(self.exception_runtime());
+        }
+        if self.split_used {
+            output.extend(self.str_split_runtime());
+        }
+        if self.repr_used {
+            output.extend(self.str_repr());
         }
         output.join("\n") + "\n"
     }
@@ -3186,6 +3202,28 @@ impl Generator {
                     panic!("startswith and endswith need a string argument");
                 };
                 return self.str_prefix(lines, &operand, &prefix, name == "endswith");
+            }
+            if name == "split" && args.len() == 1 && args[0].name.is_none() {
+                let Expr::String(separator) = &args[0].value else {
+                    panic!("split needs a literal separator");
+                };
+                if separator.is_empty() || separator.contains('\0') {
+                    panic!("split needs a non-empty separator without NUL");
+                }
+                if let CgValue::Str(global) = &object {
+                    if self
+                        .str_values
+                        .get(global)
+                        .is_some_and(|value| value.contains('\0'))
+                    {
+                        panic!("split of a string holding NUL declines");
+                    }
+                }
+                let separator_ptr = self.string_operand(lines, &args[0].value, env);
+                let Some(separator_ptr) = separator_ptr else {
+                    panic!("split needs a literal separator");
+                };
+                return self.str_split(lines, &operand, &separator_ptr);
             }
             panic!("method call on string not supported: {name}");
         }
@@ -6237,16 +6275,21 @@ impl Generator {
                     CgValue::ListPtr(pointer) => {
                         // A run-time list keeps its count in the header slot,
                         // so the printer loads it before walking the elements.
-                        let Some(bools) = self
-                            .list_bools
-                            .get(pointer.trim_start_matches('%'))
-                            .copied()
-                        else {
-                            panic!("print of this list is not supported in codegen");
-                        };
-                        let count = self.temp("lp_count");
-                        lines.push(format!("%{count} = load i64, ptr {pointer}"));
-                        self.print_int_list(lines, pointer, &format!("%{count}"), bools, '[');
+                        if self.strlists.contains(pointer.trim_start_matches('%')) {
+                            let pointer = pointer.clone();
+                            self.print_str_list(lines, &pointer);
+                        } else {
+                            let Some(bools) = self
+                                .list_bools
+                                .get(pointer.trim_start_matches('%'))
+                                .copied()
+                            else {
+                                panic!("print of this list is not supported in codegen");
+                            };
+                            let count = self.temp("lp_count");
+                            lines.push(format!("%{count} = load i64, ptr {pointer}"));
+                            self.print_int_list(lines, pointer, &format!("%{count}"), bools, '[');
+                        }
                     }
                     CgValue::ListSlot {
                         slot,
@@ -6566,6 +6609,311 @@ impl Generator {
             .into_iter()
             .map(|slot| slot.unwrap_or(CgValue::Int("0".to_string())))
             .collect()
+    }
+
+    /// Lowers `split(sep)`: a run-time list whose slots hold the field
+    /// pointers, in a fresh buffer whose count sits at index 0.
+    ///
+    /// The fields are counted first with the same `strstr` walk, so the
+    /// buffer size is exact, then copied out one by one. An empty subject
+    /// yields one empty field, which is what CPython does.
+    fn str_split(&mut self, lines: &mut Vec<String>, subject: &str, separator: &str) -> CgValue {
+        self.split_used = true;
+        let call = self.temp("call");
+        lines.push(format!(
+            "%{call} = call ptr @rune_str_split(ptr {subject}, ptr {separator})"
+        ));
+        self.strlists.insert(call.clone());
+        CgValue::ListPtr(format!("%{call}"))
+    }
+
+    /// Emits the run-time split helper: the fields of `%s` at `%sep`, each a
+    /// fresh NUL-terminated copy, in a buffer whose count sits at index 0.
+    fn str_split_runtime(&mut self) -> Vec<String> {
+        self.overflow_used = false;
+        let mut lines = vec![
+            "define ptr @rune_str_split(ptr %s, ptr %sep) {".to_string(),
+            "entry:".to_string(),
+        ];
+        let sep_len = self.temp("sp_sep_len");
+        lines.push(format!("%{sep_len} = call i64 @strlen(ptr %sep)"));
+        let subject_len = self.temp("sp_subject_len");
+        lines.push(format!("%{subject_len} = call i64 @strlen(ptr %s)"));
+        // Count the fields: one plus the non-overlapping occurrences.
+        let cursor = self.temp("sp_cursor");
+        lines.push(format!("%{cursor} = alloca ptr"));
+        lines.push(format!("store ptr %s, ptr %{cursor}"));
+        let fields = self.temp("sp_fields");
+        lines.push(format!("%{fields} = alloca i64"));
+        lines.push(format!("store i64 1, ptr %{fields}"));
+        let count_test = self.block("sp_count_test");
+        let count_hit = self.block("sp_count_hit");
+        let count_done = self.block("sp_count_done");
+        lines.push(format!("br label %{count_test}"));
+        lines.push(format!("{count_test}:"));
+        let at = self.temp("sp_at");
+        lines.push(format!("%{at} = load ptr, ptr %{cursor}"));
+        let found = self.temp("sp_found");
+        lines.push(format!("%{found} = call ptr @strstr(ptr %{at}, ptr %sep)"));
+        let absent = self.temp("sp_absent");
+        lines.push(format!("%{absent} = icmp eq ptr %{found}, null"));
+        lines.push(format!(
+            "br i1 %{absent}, label %{count_done}, label %{count_hit}"
+        ));
+        lines.push(format!("{count_hit}:"));
+        let tally = self.temp("sp_tally");
+        lines.push(format!("%{tally} = load i64, ptr %{fields}"));
+        let grown = self.temp("sp_grown");
+        lines.push(format!("%{grown} = add i64 %{tally}, 1"));
+        lines.push(format!("store i64 %{grown}, ptr %{fields}"));
+        let past = self.temp("sp_past");
+        lines.push(format!(
+            "%{past} = getelementptr inbounds i8, ptr %{found}, i64 %{sep_len}"
+        ));
+        lines.push(format!("store ptr %{past}, ptr %{cursor}"));
+        lines.push(format!("br label %{count_test}"));
+        lines.push(format!("{count_done}:"));
+        let total = self.temp("sp_total");
+        lines.push(format!("%{total} = load i64, ptr %{fields}"));
+        let words = self.temp("sp_words");
+        lines.push(format!("%{words} = add i64 %{total}, 1"));
+        let bytes = self.temp("sp_bytes");
+        lines.push(format!("%{bytes} = mul i64 %{words}, 8"));
+        let buffer = self.temp("sp_buffer");
+        lines.push(format!("%{buffer} = call ptr @malloc(i64 %{bytes})"));
+        let header = self.temp("sp_header");
+        lines.push(format!(
+            "%{header} = getelementptr inbounds i64, ptr %{buffer}, i64 0"
+        ));
+        lines.push(format!("store i64 %{total}, ptr %{header}"));
+        // Fill pass: prev and cursor both start at the subject.
+        let prev = self.temp("sp_prev");
+        lines.push(format!("%{prev} = alloca ptr"));
+        lines.push(format!("store ptr %s, ptr %{prev}"));
+        let cursor2 = self.temp("sp_cursor2");
+        lines.push(format!("%{cursor2} = alloca ptr"));
+        lines.push(format!("store ptr %s, ptr %{cursor2}"));
+        let index = self.temp("sp_index");
+        lines.push(format!("%{index} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{index}"));
+        let fill_test = self.block("sp_fill_test");
+        let fill_body = self.block("sp_fill_body");
+        let fill_tail = self.block("sp_fill_tail");
+        lines.push(format!("br label %{fill_test}"));
+        lines.push(format!("{fill_test}:"));
+        let at2 = self.temp("sp_at2");
+        lines.push(format!("%{at2} = load ptr, ptr %{cursor2}"));
+        let found2 = self.temp("sp_found2");
+        lines.push(format!(
+            "%{found2} = call ptr @strstr(ptr %{at2}, ptr %sep)"
+        ));
+        let absent2 = self.temp("sp_absent2");
+        lines.push(format!("%{absent2} = icmp eq ptr %{found2}, null"));
+        lines.push(format!(
+            "br i1 %{absent2}, label %{fill_tail}, label %{fill_body}"
+        ));
+        lines.push(format!("{fill_body}:"));
+        // One field: the bytes from prev up to the separator.
+        self.split_field(&mut lines, &buffer, &prev, &found2, &index);
+        let past2 = self.temp("sp_past2");
+        lines.push(format!(
+            "%{past2} = getelementptr inbounds i8, ptr %{found2}, i64 %{sep_len}"
+        ));
+        lines.push(format!("store ptr %{past2}, ptr %{prev}"));
+        lines.push(format!("store ptr %{past2}, ptr %{cursor2}"));
+        lines.push(format!("br label %{fill_test}"));
+        lines.push(format!("{fill_tail}:"));
+        let end = self.temp("sp_end");
+        lines.push(format!(
+            "%{end} = getelementptr inbounds i8, ptr %s, i64 %{subject_len}"
+        ));
+        self.split_field(&mut lines, &buffer, &prev, &end, &index);
+        lines.push(format!("ret ptr %{buffer}"));
+        lines.push("}".to_string());
+        lines
+    }
+
+    /// Emits one field copy inside `rune_str_split`: the bytes from the prev
+    /// slot up to the end pointer become a fresh string stored at the index.
+    fn split_field(
+        &mut self,
+        lines: &mut Vec<String>,
+        buffer: &str,
+        prev_slot: &str,
+        end_ptr: &str,
+        index_slot: &str,
+    ) {
+        let start = self.temp("sf_start");
+        lines.push(format!("%{start} = load ptr, ptr %{prev_slot}"));
+        let start_int = self.temp("sf_start_int");
+        lines.push(format!("%{start_int} = ptrtoint ptr %{start} to i64"));
+        let end_int = self.temp("sf_end_int");
+        lines.push(format!("%{end_int} = ptrtoint ptr {end_ptr} to i64"));
+        let length = self.temp("sf_length");
+        lines.push(format!("%{length} = sub i64 %{end_int}, %{start_int}"));
+        let bytes = self.temp("sf_bytes");
+        lines.push(format!("%{bytes} = add i64 %{length}, 1"));
+        let field = self.temp("sf_field");
+        lines.push(format!("%{field} = call ptr @malloc(i64 %{bytes})"));
+        let copy = self.temp("call");
+        lines.push(format!(
+            "call void @memcpy(ptr %{field}, ptr %{start}, i64 %{length})"
+        ));
+        let terminator = self.temp("sf_terminator");
+        lines.push(format!(
+            "%{terminator} = getelementptr inbounds i8, ptr %{field}, i64 %{length}"
+        ));
+        lines.push(format!("store i8 0, ptr %{terminator}"));
+        let position = self.temp("sf_position");
+        lines.push(format!("%{position} = load i64, ptr %{index_slot}"));
+        let slot = self.temp("sf_slot");
+        lines.push(format!("%{slot} = add i64 %{position}, 1"));
+        let target = self.temp("sf_target");
+        lines.push(format!(
+            "%{target} = getelementptr inbounds i64, ptr %{buffer}, i64 %{slot}"
+        ));
+        lines.push(format!("store ptr %{field}, ptr %{target}"));
+        let next = self.temp("sf_next");
+        lines.push(format!("%{next} = add i64 %{position}, 1"));
+        lines.push(format!("store i64 %{next}, ptr %{index_slot}"));
+    }
+
+    /// Emits the repr printer for one string: single quotes around the text,
+    /// with the escapes CPython uses for a list of strings.
+    fn str_repr(&mut self) -> Vec<String> {
+        self.overflow_used = false;
+        let mut lines = vec![
+            "define void @rune_print_repr(ptr %s) {".to_string(),
+            "entry:".to_string(),
+        ];
+        let opening = self.temp("call");
+        lines.push(format!("%{opening} = call i32 @putchar(i32 39)"));
+        let index = self.temp("repr_index");
+        lines.push(format!("%{index} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{index}"));
+        let length = self.temp("repr_length");
+        lines.push(format!("%{length} = call i64 @strlen(ptr %s)"));
+        let check = self.block("repr_check");
+        let body = self.block("repr_body");
+        let check_tab = self.block("repr_check_tab");
+        let check_cr = self.block("repr_check_cr");
+        let check_quote = self.block("repr_check_quote");
+        let check_hex = self.block("repr_check_hex");
+        let esc_n = self.block("repr_esc_n");
+        let esc_t = self.block("repr_esc_t");
+        let esc_r = self.block("repr_esc_r");
+        let esc_q = self.block("repr_esc_q");
+        let esc_hex = self.block("repr_esc_hex");
+        let plain = self.block("repr_plain");
+        let step = self.block("repr_step");
+        let done = self.block("repr_done");
+        lines.push(format!("br label %{check}"));
+        lines.push(format!("{check}:"));
+        let counter = self.temp("repr_counter");
+        lines.push(format!("%{counter} = load i64, ptr %{index}"));
+        let inside = self.temp("repr_inside");
+        lines.push(format!("%{inside} = icmp slt i64 %{counter}, %{length}"));
+        lines.push(format!("br i1 %{inside}, label %{body}, label %{done}"));
+        lines.push(format!("{body}:"));
+        let pointer = self.temp("repr_pointer");
+        lines.push(format!(
+            "%{pointer} = getelementptr inbounds i8, ptr %s, i64 %{counter}"
+        ));
+        let byte = self.temp("repr_byte");
+        lines.push(format!("%{byte} = load i8, ptr %{pointer}"));
+        let widened = self.temp("repr_widened");
+        lines.push(format!("%{widened} = zext i8 %{byte} to i32"));
+        let is_newline = self.temp("repr_is_newline");
+        lines.push(format!("%{is_newline} = icmp eq i32 %{widened}, 10"));
+        let is_tab = self.temp("repr_is_tab");
+        lines.push(format!("%{is_tab} = icmp eq i32 %{widened}, 9"));
+        let is_return = self.temp("repr_is_return");
+        lines.push(format!("%{is_return} = icmp eq i32 %{widened}, 13"));
+        let is_quote = self.temp("repr_is_quote");
+        lines.push(format!("%{is_quote} = icmp eq i32 %{widened}, 39"));
+        let is_slash = self.temp("repr_is_slash");
+        lines.push(format!("%{is_slash} = icmp eq i32 %{widened}, 92"));
+        let needs_escape = self.temp("repr_needs_escape");
+        lines.push(format!("%{needs_escape} = or i1 %{is_quote}, %{is_slash}"));
+        let below_space = self.temp("repr_below_space");
+        lines.push(format!("%{below_space} = icmp ult i32 %{widened}, 32"));
+        let is_del = self.temp("repr_is_del");
+        lines.push(format!("%{is_del} = icmp eq i32 %{widened}, 127"));
+        let needs_hex = self.temp("repr_needs_hex");
+        lines.push(format!("%{needs_hex} = or i1 %{below_space}, %{is_del}"));
+        lines.push(format!(
+            "br i1 %{is_newline}, label %{esc_n}, label %{check_tab}"
+        ));
+        lines.push(format!("{check_tab}:"));
+        lines.push(format!(
+            "br i1 %{is_tab}, label %{esc_t}, label %{check_cr}"
+        ));
+        lines.push(format!("{check_cr}:"));
+        lines.push(format!(
+            "br i1 %{is_return}, label %{esc_r}, label %{check_quote}"
+        ));
+        lines.push(format!("{check_quote}:"));
+        lines.push(format!(
+            "br i1 %{needs_escape}, label %{esc_q}, label %{check_hex}"
+        ));
+        lines.push(format!("{check_hex}:"));
+        lines.push(format!(
+            "br i1 %{needs_hex}, label %{esc_hex}, label %{plain}"
+        ));
+        // Named escapes: a backslash, then n, t or r.
+        for (label, letter) in [(&esc_n, 110), (&esc_t, 116), (&esc_r, 114)] {
+            lines.push(format!("{label}:"));
+            let slash = self.temp("call");
+            lines.push(format!("%{slash} = call i32 @putchar(i32 92)"));
+            let letter_call = self.temp("call");
+            lines.push(format!("%{letter_call} = call i32 @putchar(i32 {letter})"));
+            lines.push(format!("br label %{step}"));
+        }
+        lines.push(format!("{esc_q}:"));
+        let slash = self.temp("call");
+        lines.push(format!("%{slash} = call i32 @putchar(i32 92)"));
+        let escaped = self.temp("call");
+        lines.push(format!("%{escaped} = call i32 @putchar(i32 %{widened})"));
+        lines.push(format!("br label %{step}"));
+        lines.push(format!("{esc_hex}:"));
+        let slash = self.temp("call");
+        lines.push(format!("%{slash} = call i32 @putchar(i32 92)"));
+        let x_call = self.temp("call");
+        lines.push(format!("%{x_call} = call i32 @putchar(i32 120)"));
+        let high = self.temp("repr_high");
+        lines.push(format!("%{high} = lshr i32 %{widened}, 4"));
+        let low = self.temp("repr_low");
+        lines.push(format!("%{low} = and i32 %{widened}, 15"));
+        for nibble in [high, low] {
+            let small = self.temp("repr_small");
+            lines.push(format!("%{small} = icmp ult i32 %{nibble}, 10"));
+            let shifted = self.temp("repr_shifted");
+            lines.push(format!("%{shifted} = add i32 %{nibble}, 87"));
+            let adjusted = self.temp("repr_adjusted");
+            lines.push(format!("%{adjusted} = add i32 %{nibble}, 48"));
+            let digit = self.temp("repr_digit");
+            lines.push(format!(
+                "%{digit} = select i1 %{small}, i32 %{adjusted}, i32 %{shifted}"
+            ));
+            let out = self.temp("call");
+            lines.push(format!("%{out} = call i32 @putchar(i32 %{digit})"));
+        }
+        lines.push(format!("br label %{step}"));
+        lines.push(format!("{plain}:"));
+        let out = self.temp("call");
+        lines.push(format!("%{out} = call i32 @putchar(i32 %{widened})"));
+        lines.push(format!("br label %{step}"));
+        lines.push(format!("{step}:"));
+        let stepped = self.temp("repr_stepped");
+        lines.push(format!("%{stepped} = add i64 %{counter}, 1"));
+        lines.push(format!("store i64 %{stepped}, ptr %{index}"));
+        lines.push(format!("br label %{check}"));
+        lines.push(format!("{done}:"));
+        let closing = self.temp("call");
+        lines.push(format!("%{closing} = call i32 @putchar(i32 39)"));
+        lines.push("ret void".to_string());
+        lines.push("}".to_string());
+        lines
     }
 
     /// Emits the run-time `replace` helper: every non-overlapping occurrence
@@ -7377,6 +7725,61 @@ impl Generator {
             self.print_text(lines, &trailing);
         }
         self.print_text(lines, &close_global);
+    }
+
+    /// Prints a run-time list of strings as `['a', 'b']`.
+    ///
+    /// The count lives at index 0 and each slot holds a field pointer; the
+    /// repr helper writes the quotes and escapes for each field.
+    fn print_str_list(&mut self, lines: &mut Vec<String>, pointer: &str) {
+        self.repr_used = true;
+        let open = self.string_global("[");
+        let close = self.string_global("]");
+        let comma = self.string_global(", ");
+        self.print_text(lines, &open);
+        let count = self.temp("ps_count");
+        lines.push(format!("%{count} = load i64, ptr {pointer}"));
+        let index = self.temp("ps_index");
+        lines.push(format!("%{index} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{index}"));
+        let check = self.block("ps_check");
+        let body = self.block("ps_body");
+        let sep = self.block("ps_sep");
+        let no_sep = self.block("ps_nosep");
+        let step = self.block("ps_step");
+        let done = self.block("ps_done");
+        lines.push(format!("br label %{check}"));
+        lines.push(format!("{check}:"));
+        let counter = self.temp("ps_counter");
+        lines.push(format!("%{counter} = load i64, ptr %{index}"));
+        let inside = self.temp("ps_inside");
+        lines.push(format!("%{inside} = icmp slt i64 %{counter}, %{count}"));
+        lines.push(format!("br i1 %{inside}, label %{body}, label %{done}"));
+        lines.push(format!("{body}:"));
+        let first = self.temp("ps_first");
+        lines.push(format!("%{first} = icmp eq i64 %{counter}, 0"));
+        lines.push(format!("br i1 %{first}, label %{no_sep}, label %{sep}"));
+        lines.push(format!("{sep}:"));
+        self.print_text(lines, &comma);
+        lines.push(format!("br label %{no_sep}"));
+        lines.push(format!("{no_sep}:"));
+        let slot = self.temp("ps_slot");
+        lines.push(format!("%{slot} = add i64 %{counter}, 1"));
+        let gep = self.temp("ps_gep");
+        lines.push(format!(
+            "%{gep} = getelementptr inbounds i64, ptr {pointer}, i64 %{slot}"
+        ));
+        let field = self.temp("ps_field");
+        lines.push(format!("%{field} = load ptr, ptr %{gep}"));
+        lines.push(format!("call void @rune_print_repr(ptr %{field})"));
+        lines.push(format!("br label %{step}"));
+        lines.push(format!("{step}:"));
+        let next = self.temp("ps_next");
+        lines.push(format!("%{next} = add i64 %{counter}, 1"));
+        lines.push(format!("store i64 %{next}, ptr %{index}"));
+        lines.push(format!("br label %{check}"));
+        lines.push(format!("{done}:"));
+        self.print_text(lines, &close);
     }
 
     /// Prints a flat int dict as `{key: value, ...}`.
@@ -9080,6 +9483,30 @@ mod tests {
         let source = "print('a' in {1: 2})\n";
         let items = parser::parse(source).unwrap();
         assert_eq!(try_emit_ir(&items), None);
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_str_split() {
+        let source = "print('a,b,c'.split(','))\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("split should be native-compilable");
+        assert!(ir.contains("@rune_str_split"), "{ir}");
+        assert!(ir.contains("@rune_print_repr"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_str_split_forms() {
+        // The no-argument form splits on whitespace runs, an empty separator
+        // is a ValueError, and a runtime separator could be empty.
+        for source in [
+            "print('a,b'.split())\n",
+            "print('a,b'.split(''))\n",
+            "sep = ','\nprint('a,b'.split(sep))\n",
+            "print('a,b'.split(', ', ','))\n",
+        ] {
+            let items = parser::parse(source).unwrap();
+            assert_eq!(try_emit_ir(&items), None, "{source}");
+        }
     }
 
     #[test]
