@@ -3410,6 +3410,27 @@ impl Generator {
             }
             return CgValue::None;
         }
+        // `list.index(value)`: the first position of `value`. An absent value
+        // takes the runtime error branch, like a bad subscript does, instead
+        // of returning CPython's ValueError sentinel.
+        if name == "index" && args.len() == 1 && args[0].name.is_none() {
+            if let CgValue::IntList {
+                ptr,
+                len,
+                element: None,
+                ..
+            } = &object
+            {
+                let value = self.expression(lines, &args[0].value, env);
+                if !matches!(value, CgValue::Int(_) | CgValue::Bool(_)) {
+                    panic!("list.index needs an integer value");
+                }
+                let value_i = self.as_i64(lines, value);
+                let (ptr, len) = (ptr.clone(), *len);
+                return self.list_index(lines, &ptr, len, &value_i);
+            }
+            panic!("list.index needs a plain int list");
+        }
         // `list.count(value)`: the same linear walk `in` uses, counting every
         // match instead of stopping at the first. A nested, mixed or set list,
         // or a non-integer value, declines.
@@ -8269,6 +8290,82 @@ impl Generator {
         }
     }
 
+    /// Lowers `list.index(value)`: the first position of `value`.
+    ///
+    /// The walk stops at the first match, so it is `count` with the loop
+    /// short-circuited. Index 0 of the buffer holds the count, so element `i`
+    /// lives at index `i + 1`.
+    fn list_index(
+        &mut self,
+        lines: &mut Vec<String>,
+        ptr: &str,
+        len: usize,
+        value: &str,
+    ) -> CgValue {
+        let found = self.temp("lidx_found");
+        lines.push(format!("%{found} = alloca i64"));
+        lines.push(format!("store i64 -1, ptr %{found}"));
+        let hit = self.block("lidx_hit");
+        let done = self.block("lidx_done");
+        let index = self.temp("lidx_index");
+        lines.push(format!("%{index} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{index}"));
+        let check = self.block("lidx_check");
+        let body = self.block("lidx_body");
+        lines.push(format!("br label %{check}"));
+        lines.push(format!("{check}:"));
+        let counter = self.temp("lidx_counter");
+        lines.push(format!("%{counter} = load i64, ptr %{index}"));
+        let inside = self.temp("lidx_inside");
+        lines.push(format!("%{inside} = icmp slt i64 %{counter}, {len}"));
+        lines.push(format!("br i1 %{inside}, label %{body}, label %{done}"));
+        lines.push(format!("{body}:"));
+        let slot = self.temp("lidx_slot");
+        lines.push(format!("%{slot} = add i64 %{counter}, 1"));
+        let element = self.temp("lidx_element");
+        lines.push(format!(
+            "%{element} = getelementptr inbounds i64, ptr %{ptr}, i64 %{slot}"
+        ));
+        let stored = self.temp("lidx_stored");
+        lines.push(format!("%{stored} = load i64, ptr %{element}"));
+        let equal = self.temp("lidx_equal");
+        lines.push(format!("%{equal} = icmp eq i64 %{stored}, {value}"));
+        // A miss ends the walk at the end; the found case is checked after the
+        // step so both land in one block.
+        let step = self.block("lidx_step");
+        lines.push(format!("br i1 %{equal}, label %{hit}, label %{step}"));
+        lines.push(format!("{step}:"));
+        let next = self.temp("lidx_next");
+        lines.push(format!("%{next} = add i64 %{counter}, 1"));
+        lines.push(format!("store i64 %{next}, ptr %{index}"));
+        lines.push(format!("br label %{check}"));
+        lines.push(format!("{hit}:"));
+        lines.push(format!("store i64 %{counter}, ptr %{found}"));
+        lines.push(format!("br label %{done}"));
+        lines.push(format!("{done}:"));
+        // An absent value reports the error and stops, like a bad subscript
+        // does, instead of handing back the -1 sentinel as a result.
+        let answer = self.temp("lidx_answer");
+        lines.push(format!("%{answer} = load i64, ptr %{found}"));
+        let absent = self.temp("lidx_absent");
+        lines.push(format!("%{absent} = icmp eq i64 %{answer}, -1"));
+        let missing = self.block("lidx_missing");
+        let present = self.block("lidx_present");
+        lines.push(format!(
+            "br i1 %{absent}, label %{missing}, label %{present}"
+        ));
+        lines.push(format!("{missing}:"));
+        let message = self.string_global("ValueError: list.index(x): x not in list\n");
+        let call = self.temp("call");
+        lines.push(format!(
+            "%{call} = call i32 (ptr, ...) @printf(ptr @{message})"
+        ));
+        lines.push("call void @exit(i32 1)".to_string());
+        lines.push("unreachable".to_string());
+        lines.push(format!("{present}:"));
+        CgValue::Int(format!("%{answer}"))
+    }
+
     /// Lowers `list.count(value)`: how many elements equal `value`.
     ///
     /// The counter starts at zero and every match adds one, so an absent value
@@ -9610,6 +9707,22 @@ mod tests {
     #[test]
     fn test_try_emit_ir_declines_list_reverse_of_a_nested_list() {
         let source = "xs = [[1], [2]]\nxs.reverse()\nprint(xs)\n";
+        let items = parser::parse(source).unwrap();
+        assert_eq!(try_emit_ir(&items), None);
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_list_index() {
+        let source = "xs = [1, 2, 1]\nprint(xs.index(2))\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("list.index should be native-compilable");
+        assert!(ir.contains("lidx_check"), "{ir}");
+        assert!(ir.contains("lidx_missing"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_list_index_of_a_non_integer() {
+        let source = "print([1, 2].index('a'))\n";
         let items = parser::parse(source).unwrap();
         assert_eq!(try_emit_ir(&items), None);
     }

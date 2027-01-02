@@ -1964,6 +1964,47 @@ fn native_compiles_list_reverse_of_an_alias() {
 }
 
 #[test]
+fn native_compiles_list_index() {
+    // The walk stops at the first match, so a repeated value reports its
+    // first position.
+    let source = write_local_workload(
+        "list-index",
+        "xs = [1, 2, 1]\nprint(xs.index(2))\nprint(xs.index(1))\nprint([9, 9].index(9))\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn list_index_of_absent_value_reports_value_error() {
+    // CPython raises ValueError with a traceback on stderr; the compiled path
+    // reports the same message on stdout and exits 1, like every other
+    // documented runtime error. This test asserts that convention, not
+    // byte parity with CPython.
+    let source = write_local_workload("list-index-absent", "xs = [1, 2]\nprint(xs.index(9))\n");
+    let content = std::fs::read_to_string(&source).expect("read source");
+    let cache_dir = repo_root()
+        .join("tmp")
+        .join(format!("rune-listindex-absent-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+    let build = rune::cache::build(&content, &cache_dir, true, "3.14.4")
+        .expect("an absent index should build natively and fail at run time");
+    let output = std::process::Command::new(&build.binary)
+        .output()
+        .expect("run native binary");
+    assert_eq!(output.status.code().unwrap_or(-1), 1, "must exit 1");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("ValueError: list.index(x): x not in list"),
+        "must report ValueError, got: {stdout}"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_list_count() {
     // The counter starts at zero and every match adds one, so an absent value
     // needs no special case.
