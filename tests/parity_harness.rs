@@ -1804,6 +1804,30 @@ fn native_compiles_dict_membership_with_not_in() {
 }
 
 #[test]
+fn native_compiles_str_split() {
+    // The fields are counted with the same walk that copies them, so an empty
+    // subject yields one empty field and consecutive separators keep theirs.
+    let source = write_local_workload(
+        "str-split",
+        "print('a,b,c'.split(','))\nprint(''.split(','))\nprint('a,,b'.split(','))\nprint('abc'.split(','))\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_str_split_over_a_variable_and_newlines() {
+    let source = write_local_workload(
+        "str-split-variable",
+        "s = 'x-y-z'\nprint(s.split('-'))\nprint('a\\\\nb'.split('\\\\n'))\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_round_of_literals() {
     // Half rounds to even, which is what CPython does, and the fold happens
     // before the argument is evaluated so a negated literal folds too.

@@ -537,6 +537,19 @@ impl Checker<'_> {
         if name == "get" && args.len() == 2 && self.is_dict(object) {
             return false;
         }
+        // `split(separator)` with a literal separator: the result is a list
+        // of strings the codegen builds at run time. The no-argument form
+        // splits on whitespace runs with different emptiness rules, and a
+        // runtime separator could be empty, which CPython rejects, so both
+        // decline below.
+        if self.is_string(object)
+            && name == "split"
+            && args.len() == 1
+            && args[0].name.is_none()
+            && matches!(args[0].value, Expr::String(_))
+        {
+            return false;
+        }
         // `replace(old, new)` swaps every non-overlapping occurrence. The
         // count limited form changes how many swaps happen, so a call that
         // carries it declines below.
