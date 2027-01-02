@@ -164,7 +164,7 @@ impl Parser {
             self.skip_annotation()?;
         }
         self.header()?;
-        let body = self.body()?;
+        let body = self.suite()?;
         Ok(Function {
             name,
             parameters: parameters.names,
@@ -273,31 +273,7 @@ impl Parser {
             self.expect(&Token::RParen)?;
         }
         self.header()?;
-        let mut methods = Vec::new();
-        let mut attributes = Vec::new();
-        loop {
-            self.skip_newlines();
-            if self.peek() == &Token::Dedent || self.peek() == &Token::Eof {
-                break;
-            }
-            if self.peek() == &Token::Pass {
-                self.advance();
-                self.end_statement()?;
-                continue;
-            }
-            if self.peek() != &Token::Def {
-                let name = self.take_name()?;
-                self.expect(&Token::Eq)?;
-                let value = self.expression()?;
-                self.end_statement()?;
-                attributes.push((name, value));
-                continue;
-            }
-            methods.push(self.function()?);
-        }
-        if self.peek() == &Token::Dedent {
-            self.advance();
-        }
+        let (methods, attributes) = self.class_suite()?;
         Ok(ast::Class {
             name,
             bases,
@@ -421,7 +397,7 @@ impl Parser {
                     }
                 }
                 self.header()?;
-                let body = self.body()?;
+                let body = self.suite()?;
                 Ok(Stmt::With { items, body })
             }
             Token::Del => {
@@ -533,7 +509,7 @@ impl Parser {
     fn try_statement(&mut self) -> Result<Stmt, String> {
         self.expect(&Token::Try)?;
         self.header()?;
-        let body = self.body()?;
+        let body = self.suite()?;
         let mut handlers = Vec::new();
         while self.peek() == &Token::Except {
             self.advance();
@@ -549,7 +525,7 @@ impl Parser {
                 None
             };
             self.header()?;
-            let handler_body = self.body()?;
+            let handler_body = self.suite()?;
             handlers.push(ast::Handler {
                 exception,
                 name,
@@ -559,14 +535,14 @@ impl Parser {
         let else_body = if self.peek() == &Token::Else {
             self.advance();
             self.header()?;
-            self.body()?
+            self.suite()?
         } else {
             Vec::new()
         };
         let finally_body = if self.peek() == &Token::Finally {
             self.advance();
             self.header()?;
-            self.body()?
+            self.suite()?
         } else {
             Vec::new()
         };
@@ -603,7 +579,7 @@ impl Parser {
         self.expect(&Token::In)?;
         let iterable = self.expression()?;
         self.header()?;
-        let body = self.body()?;
+        let body = self.suite()?;
         let else_body = self.loop_else()?;
         Ok(Stmt::For {
             target,
@@ -620,14 +596,14 @@ impl Parser {
         }
         self.advance();
         self.header()?;
-        self.body()
+        self.suite()
     }
 
     fn while_loop(&mut self) -> Result<Stmt, String> {
         self.expect(&Token::While)?;
         let condition = self.expression()?;
         self.header()?;
-        let body = self.body()?;
+        let body = self.suite()?;
         let else_body = self.loop_else()?;
         Ok(Stmt::While {
             condition,
@@ -640,7 +616,7 @@ impl Parser {
         self.expect(&Token::If)?;
         let condition = self.expression()?;
         self.header()?;
-        let then_body = self.body()?;
+        let then_body = self.suite()?;
         let else_body = self.conditional_tail()?;
         Ok(Stmt::If {
             condition,
@@ -655,7 +631,7 @@ impl Parser {
             self.advance();
             let condition = self.expression()?;
             self.header()?;
-            let then_body = self.body()?;
+            let then_body = self.suite()?;
             let else_body = self.conditional_tail()?;
             return Ok(vec![Stmt::If {
                 condition,
@@ -666,15 +642,95 @@ impl Parser {
         if self.peek() == &Token::Else {
             self.advance();
             self.header()?;
-            return self.body();
+            return self.suite();
         }
         Ok(Vec::new())
     }
 
+    /// Consumes the colon that opens a suite. What follows is either a
+    /// statement on the same line or an indented block, which `suite` tells
+    /// apart; `header` itself only owns the colon.
     fn header(&mut self) -> Result<(), String> {
-        self.expect(&Token::Colon)?;
+        self.expect(&Token::Colon)
+    }
+
+    /// The statements after a colon, either on the same line or indented.
+    ///
+    /// CPython accepts both `if x: return 1` and an indented block; the
+    /// lexer only emits indentation tokens across lines, so a colon followed
+    /// by a statement on the same line ends at the next newline instead.
+    fn suite(&mut self) -> Result<Vec<Stmt>, String> {
+        if matches!(self.peek(), Token::Newline(_)) {
+            self.expect_newline()?;
+            self.expect(&Token::Indent)?;
+            return self.body();
+        }
+        if matches!(self.peek(), Token::Newline(_) | Token::Eof) {
+            return Ok(Vec::new());
+        }
+        // The statement consumes its own newline, so the inline suite holds
+        // one statement: the next token opens the following line, which
+        // belongs to the clause tail or the next statement.
+        let statements = vec![self.statement()?];
+        // The lexer closes every open indent level at the end of the file,
+        // and an inline suite never opened one, so those closers belong to
+        // nothing and are dropped here.
+        while self.peek() == &Token::Dedent {
+            self.advance();
+        }
+        Ok(statements)
+    }
+
+    /// The class body: methods and class attributes, either on the same line
+    /// as the colon or indented below it.
+    fn class_suite(&mut self) -> Result<(Vec<Function>, Vec<(String, Expr)>), String> {
+        let mut methods = Vec::new();
+        let mut attributes = Vec::new();
+        if !matches!(self.peek(), Token::Newline(_)) {
+            // An inline body holds one item and ends at the newline its
+            // statement already consumed; CPython allows only simple
+            // statements there, so `class A: x = 1` is the whole form.
+            self.class_member(&mut methods, &mut attributes)?;
+            if matches!(self.peek(), Token::Newline(_)) {
+                self.advance();
+            }
+            return Ok((methods, attributes));
+        }
         self.expect_newline()?;
-        self.expect(&Token::Indent)
+        self.expect(&Token::Indent)?;
+        loop {
+            self.skip_newlines();
+            if self.peek() == &Token::Dedent || self.peek() == &Token::Eof {
+                break;
+            }
+            self.class_member(&mut methods, &mut attributes)?;
+        }
+        if self.peek() == &Token::Dedent {
+            self.advance();
+        }
+        Ok((methods, attributes))
+    }
+
+    /// One class member: a method definition, a class attribute, or `pass`.
+    fn class_member(
+        &mut self,
+        methods: &mut Vec<Function>,
+        attributes: &mut Vec<(String, Expr)>,
+    ) -> Result<(), String> {
+        if self.peek() == &Token::Pass {
+            self.advance();
+            return self.end_statement();
+        }
+        if self.peek() != &Token::Def {
+            let name = self.take_name()?;
+            self.expect(&Token::Eq)?;
+            let value = self.expression()?;
+            self.end_statement()?;
+            attributes.push((name, value));
+            return Ok(());
+        }
+        methods.push(self.function()?);
+        Ok(())
     }
 
     fn body(&mut self) -> Result<Vec<Stmt>, String> {
@@ -1260,7 +1316,8 @@ impl Parser {
     }
 
     fn peek(&self) -> &Token {
-        self.tokens.get(self.position).unwrap_or(&Token::Eof)
+        let token = self.tokens.get(self.position).unwrap_or(&Token::Eof);
+        token
     }
 
     fn advance(&mut self) {
@@ -1279,6 +1336,30 @@ mod tests {
     use super::*;
 
     const FIB: &str = "def fib(n: int) -> int:\n    if n < 2:\n        return n\n    return fib(n - 1) + fib(n - 2)\n\nprint(fib(35))\n";
+
+    #[test]
+    fn test_parse_reads_an_inline_suite() {
+        // CPython accepts a statement on the same line as the colon; the
+        // lexer only emits indentation tokens across lines.
+        let items = parse("if 1: print(1)\n").unwrap();
+        assert!(matches!(&items[0], Item::Stmt(Stmt::If { .. })));
+        let items = parse("for i in [1, 2]: print(i)\n").unwrap();
+        assert!(matches!(&items[0], Item::Stmt(Stmt::For { .. })));
+        let items = parse("def f(): return 1\n").unwrap();
+        assert!(matches!(&items[0], Item::Function(_)));
+        let items = parse("class A: x = 1\n").unwrap();
+        assert!(matches!(&items[0], Item::Class(_)));
+    }
+
+    #[test]
+    fn test_parse_reads_an_inline_suite_with_a_tail() {
+        let source = "if 1: pass\nelse: pass\n";
+        let items = parse(source).unwrap();
+        let Item::Stmt(Stmt::If { else_body, .. }) = &items[0] else {
+            panic!("expected an if");
+        };
+        assert_eq!(else_body.len(), 1);
+    }
 
     #[test]
     fn test_parse_reads_a_function_and_a_call() {
