@@ -247,6 +247,10 @@ struct Generator {
     /// pointer. A comprehension over a bool list keeps the bool-ness of its
     /// elements, so the printer can render `True` and `False`.
     list_bools: HashMap<String, bool>,
+    /// Opening delimiter and bool-ness of every plain inner list or tuple of
+    /// a nested literal, keyed by the outer pointer temp. The printer reads
+    /// it back when the outer shape holds its pointers at run time.
+    list_inner_open: HashMap<String, Vec<(char, bool)>>,
     /// List buffers carrying a capacity word just below the count slot, keyed
     /// by the pointer temp. Only buffers allocated by `list` get one; every
     /// other producer (sorted, concatenation, slices, comprehensions) does
@@ -1560,6 +1564,12 @@ impl Generator {
             &iterable_val,
             CgValue::IntList { element: Some(tag), .. } if tag == "list"
         );
+        if matches!(
+            &iterable_val,
+            CgValue::IntList { element: Some(tag), .. } if tag == "zipped"
+        ) {
+            panic!("iterating a materialized zip declines");
+        }
         // Iterating a dict walks its keys, which is what CPython does; the
         // keys sit one slot apart in pairs, so the walk uses a stride of two
         // where a list uses one. The count lives at index 0 either way.
@@ -3695,6 +3705,7 @@ impl Generator {
         let mut consts: Option<Vec<String>> = printable.map(|_| Vec::new());
         let mut has_bool = false;
         let mut nested = 0usize;
+        let mut inner_shapes: Vec<(char, bool)> = Vec::new();
         for (index, item) in items.iter().enumerate() {
             let value = self.expression(lines, item, env);
             // Nested lists store their inner pointer in the slot; only a
@@ -3712,6 +3723,16 @@ impl Generator {
                 // it escapes: a later append must not move it under us.
                 if let CgValue::IntList { ptr: inner, .. } = &value {
                     self.escaped_ptrs.insert(inner.clone());
+                }
+                if let CgValue::IntList {
+                    ptr: inner,
+                    element: None,
+                    bools: inner_bools,
+                    ..
+                } = &value
+                {
+                    let open = self.list_open.get(inner).copied().unwrap_or('[');
+                    inner_shapes.push((open, *inner_bools));
                 }
                 if element.is_some() {
                     panic!("mixed list elements are not compiled");
@@ -3785,6 +3806,9 @@ impl Generator {
                 panic!("mixed list elements are not compiled");
             }
             element = Some("list".to_string());
+            if inner_shapes.len() == items.len() {
+                self.list_inner_open.insert(ptr.clone(), inner_shapes);
+            }
         }
         if has_bool && !bools {
             // A mixed bool/int list loses per-element bool-ness: a
@@ -4407,6 +4431,11 @@ impl Generator {
                 // True/False correctly.
                 panic!("subscripting a mixed list declines");
             }
+            if tag == "zipped" {
+                // A materialized zip element is a pointer the list view
+                // would hand back as raw bits; decline whole.
+                panic!("subscripting a materialized zip declines");
+            }
             if tag == "list" {
                 let (slot, _) = self.list_slot(lines, container, index, env);
                 let loaded = self.temp("nested_load");
@@ -4801,7 +4830,7 @@ impl Generator {
             element: Some(tag), ..
         } = &container_value
         {
-            if tag == "list" {
+            if tag == "list" || tag == "zipped" {
                 panic!("cannot assign into a nested list slot");
             }
         }
@@ -5305,6 +5334,25 @@ impl Generator {
             name.to_string()
         };
         let resolved_name = resolved_name.as_str();
+
+        // `list(zip(xs, ys))` materializes the pairs into a list of tuples.
+        // `zip` on its own declines, because CPython prints a zip object
+        // whose repr carries a run-time address no compiled path can match.
+        if resolved_name == "list"
+            && !self.signatures.contains_key("list")
+            && args.len() == 1
+            && args[0].name.is_none()
+        {
+            if let Expr::Call {
+                name: inner,
+                args: zip_args,
+            } = &args[0].value
+            {
+                if inner == "zip" && !self.signatures.contains_key("zip") {
+                    return self.zip_materialize(lines, zip_args, env);
+                }
+            }
+        }
 
         // `isinstance(value, type)` for builtin type names that the native
         // path already represents. Evaluate only the value arg; the type arg
@@ -6148,6 +6196,15 @@ impl Generator {
                                 *bools,
                                 open,
                             );
+                        } else if matches!(element.as_deref(), Some("list") | Some("zipped")) {
+                            let Some(shapes) = self.list_inner_open.get(ptr).cloned() else {
+                                panic!("print of this list is not supported in codegen");
+                            };
+                            if shapes.len() != *len {
+                                panic!("print of this list is not supported in codegen");
+                            }
+                            let open = self.list_open.get(ptr).copied().unwrap_or('[');
+                            self.print_nested(lines, &format!("%{ptr}"), *len, &shapes, open);
                         } else {
                             panic!("print of this list is not supported in codegen");
                         }
@@ -7236,6 +7293,54 @@ impl Generator {
         CgValue::Int(format!("%{answer}"))
     }
 
+    /// Prints a list or tuple of plain inner lists and tuples.
+    ///
+    /// Each inner shape was recorded when the outer literal (or a `zip`
+    /// materialization) was built, because at run time only the inner
+    /// pointers survive. An inner shape that was not recorded declines at
+    /// the call site instead of printing pointer bits as integers.
+    fn print_nested(
+        &mut self,
+        lines: &mut Vec<String>,
+        ptr: &str,
+        len: usize,
+        shapes: &[(char, bool)],
+        open: char,
+    ) {
+        let open_global = self.string_global(&open.to_string());
+        let close_global = self.string_global(if open == '(' { ")" } else { "]" });
+        let comma = self.string_global(", ");
+        self.print_text(lines, &open_global);
+        for (index, (inner_open, inner_bools)) in shapes.iter().enumerate() {
+            if index > 0 {
+                self.print_text(lines, &comma);
+            }
+            let slot = self.temp("pn_slot");
+            lines.push(format!(
+                "%{slot} = getelementptr inbounds i64, ptr {ptr}, i64 {}",
+                index + 1
+            ));
+            let raw = self.temp("pn_raw");
+            lines.push(format!("%{raw} = load i64, ptr %{slot}"));
+            let inner = self.temp("pn_inner");
+            lines.push(format!("%{inner} = inttoptr i64 %{raw} to ptr"));
+            let count = self.temp("pn_count");
+            lines.push(format!("%{count} = load i64, ptr %{inner}"));
+            self.print_int_list(
+                lines,
+                &format!("%{inner}"),
+                &format!("%{count}"),
+                *inner_bools,
+                *inner_open,
+            );
+        }
+        if open == '(' && len == 1 {
+            let trailing = self.string_global(",");
+            self.print_text(lines, &trailing);
+        }
+        self.print_text(lines, &close_global);
+    }
+
     /// Prints a flat int dict as `{key: value, ...}`.
     ///
     /// The array holds key and value pairs in insertion order, so the walk
@@ -7632,6 +7737,95 @@ impl Generator {
         lines.push(format!("%{grown_count} = add i64 %{count}, 1"));
         lines.push(format!("store i64 %{grown_count}, ptr %{header}"));
         format!("%{buffer}")
+    }
+
+    /// Materializes `zip(xs, ys)` behind `list(...)`: one fresh tuple buffer
+    /// per pair, pointers stored in an outer buffer tagged `zipped`.
+    ///
+    /// Only plain int lists qualify. A bool element pair would print as ints
+    /// inside the tuple, so it declines here and the loop form covers it
+    /// instead. Subscripting or iterating the result declines elsewhere,
+    /// because this path cannot rebuild a tuple view out of the stored bits.
+    fn zip_materialize(
+        &mut self,
+        lines: &mut Vec<String>,
+        args: &[crate::ast::Argument],
+        env: &mut Env,
+    ) -> CgValue {
+        if args.len() != 2 || args.iter().any(|argument| argument.name.is_some()) {
+            panic!("zip() form is not supported in codegen");
+        }
+        let mut sides: Vec<(String, usize)> = Vec::new();
+        for argument in args {
+            let value = self.expression(lines, &argument.value, env);
+            match value {
+                CgValue::IntList {
+                    ptr,
+                    len,
+                    element: None,
+                    bools,
+                } => {
+                    // An empty side has no elements whose bool-ness could be
+                    // misprinted.
+                    if bools && len > 0 {
+                        panic!("zip() of bool lists declines");
+                    }
+                    sides.push((ptr, len));
+                }
+                _ => panic!("zip() needs plain int lists"),
+            }
+        }
+        let total = sides[0].1.min(sides[1].1);
+        let outer = self.temp("zipm_out");
+        lines.push(format!(
+            "%{outer} = call ptr @malloc(i64 {})",
+            (total + 1) * 8
+        ));
+        let header = self.temp("zipm_header");
+        lines.push(format!(
+            "%{header} = getelementptr inbounds i64, ptr %{outer}, i64 0"
+        ));
+        lines.push(format!("store i64 {total}, ptr %{header}"));
+        for index in 0..total {
+            let inner = self.temp("zipm_inner");
+            lines.push(format!("%{inner} = call ptr @malloc(i64 24)"));
+            let inner_header = self.temp("zipm_inner_header");
+            lines.push(format!(
+                "%{inner_header} = getelementptr inbounds i64, ptr %{inner}, i64 0"
+            ));
+            lines.push(format!("store i64 2, ptr %{inner_header}"));
+            for (position, (base, _)) in sides.iter().enumerate() {
+                let source = self.temp("zipm_source");
+                lines.push(format!(
+                    "%{source} = getelementptr inbounds i64, ptr %{base}, i64 {}",
+                    index + 1
+                ));
+                let loaded = self.temp("zipm_loaded");
+                lines.push(format!("%{loaded} = load i64, ptr %{source}"));
+                let target = self.temp("zipm_target");
+                lines.push(format!(
+                    "%{target} = getelementptr inbounds i64, ptr %{inner}, i64 {}",
+                    position + 1
+                ));
+                lines.push(format!("store i64 %{loaded}, ptr %{target}"));
+            }
+            let integer = self.temp("zipm_int");
+            lines.push(format!("%{integer} = ptrtoint ptr %{inner} to i64"));
+            let slot = self.temp("zipm_slot");
+            lines.push(format!(
+                "%{slot} = getelementptr inbounds i64, ptr %{outer}, i64 {}",
+                index + 1
+            ));
+            lines.push(format!("store i64 %{integer}, ptr %{slot}"));
+        }
+        self.list_inner_open
+            .insert(outer.clone(), vec![('(', false); total]);
+        CgValue::IntList {
+            ptr: outer,
+            len: total,
+            element: Some("zipped".to_string()),
+            bools: false,
+        }
     }
 
     /// Lowers `list.count(value)`: how many elements equal `value`.
@@ -8846,6 +9040,29 @@ mod tests {
     #[test]
     fn test_try_emit_ir_declines_dict_membership_of_a_non_integer() {
         let source = "print('a' in {1: 2})\n";
+        let items = parser::parse(source).unwrap();
+        assert_eq!(try_emit_ir(&items), None);
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_list_of_zip() {
+        let source = "print(list(zip([1, 2], [3, 4])))\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("list(zip) should be native-compilable");
+        assert!(ir.contains("zipm_inner"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_print_of_nested_tuples() {
+        let source = "print([(1, 2), (3, 4)])\nprint([[1, 2], [3]])\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("nested tuples should print natively");
+        assert!(ir.contains("pn_inner"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_list_of_a_bool_zip() {
+        let source = "print(list(zip([True], [1])))\n";
         let items = parser::parse(source).unwrap();
         assert_eq!(try_emit_ir(&items), None);
     }
