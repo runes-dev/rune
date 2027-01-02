@@ -511,6 +511,16 @@ impl Checker<'_> {
         {
             return false;
         }
+        // `list.append(value)` grows a tracked list in place. The codegen
+        // declines it inside a loop, on a list whose buffer was stored
+        // elsewhere, and on a value whose kind does not match the list.
+        if name == "append"
+            && args.len() == 1
+            && args[0].name.is_none()
+            && matches!(object, Expr::Name(base) if self.is_list(base))
+        {
+            return false;
+        }
         // `list.count(value)` counts the elements equal to `value`. It has no
         // error path, unlike `index`, which raises when the value is absent.
         if name == "count"

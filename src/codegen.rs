@@ -228,6 +228,16 @@ struct Generator {
     /// pointer. A comprehension over a bool list keeps the bool-ness of its
     /// elements, so the printer can render `True` and `False`.
     list_bools: HashMap<String, bool>,
+    /// List buffers carrying a capacity word just below the count slot, keyed
+    /// by the pointer temp. Only buffers allocated by `list` get one; every
+    /// other producer (sorted, concatenation, slices, comprehensions) does
+    /// not, and `append` declines for those.
+    capped_ptrs: std::collections::HashSet<String>,
+    /// List buffers whose pointer was stored somewhere else (inside another
+    /// list, a subscript slot or an instance field). Growing such a buffer
+    /// with realloc would leave the stored copy pointing at freed memory, so
+    /// `append` declines for them.
+    escaped_ptrs: std::collections::HashSet<String>,
     signatures: HashMap<String, Vec<String>>,
     pointer_signatures: HashMap<String, Vec<String>>,
     pointer_returns: HashMap<String, PointerReturn>,
@@ -969,6 +979,18 @@ impl Generator {
                     value,
                 } => {
                     let value = self.expression(lines, value, env);
+                    // A list stored in a field escapes: growing it later must
+                    // not move it under the field's stored pointer.
+                    match &value {
+                        CgValue::IntList { ptr, .. } => {
+                            self.escaped_ptrs.insert(ptr.clone());
+                        }
+                        CgValue::ListPtr(pointer) => {
+                            self.escaped_ptrs
+                                .insert(pointer.trim_start_matches('%').to_string());
+                        }
+                        _ => {}
+                    }
                     self.set_attribute(lines, object, name, value, env);
                 }
                 Stmt::Pass => {}
@@ -2912,6 +2934,86 @@ impl Generator {
             }
             panic!("reverse needs a plain int list");
         }
+        // `list.append(value)`: write the value past the last element, growing
+        // the buffer with realloc when it is full. Growth moves the buffer, so
+        // this only lowers outside a loop (an SSA pointer defined before the
+        // loop would go stale on later iterations) and on a buffer nothing
+        // else stored a copy of. The variable becomes a run-time list view
+        // afterwards, because its length stops being a compile-time constant.
+        if name == "append" && args.len() == 1 && args[0].name.is_none() {
+            let (old_ptr, bools, empty) = match &object {
+                CgValue::IntList {
+                    ptr,
+                    len,
+                    element: None,
+                    bools,
+                } => (ptr.clone(), *bools, *len == 0),
+                CgValue::ListPtr(pointer) => {
+                    let key = pointer.trim_start_matches('%').to_string();
+                    let bools = self.list_bools.get(&key).copied();
+                    match bools {
+                        Some(bools) => (key, bools, false),
+                        None => panic!("append needs a list of known bool-ness"),
+                    }
+                }
+                _ => panic!("append needs a plain int list"),
+            };
+            if !self.capped_ptrs.contains(&old_ptr)
+                || self.escaped_ptrs.contains(&old_ptr)
+                || !self.loop_stack.is_empty()
+            {
+                panic!("append form is not supported in codegen");
+            }
+            let value = self.expression(lines, &args[0].value, env);
+            let effective_bools = if empty {
+                matches!(value, CgValue::Bool(_))
+            } else if bools {
+                if !matches!(value, CgValue::Bool(_)) {
+                    panic!("appending an int to a bool list declines");
+                }
+                true
+            } else {
+                if !matches!(value, CgValue::Int(_) | CgValue::Bool(_)) {
+                    panic!("append needs an integer value");
+                }
+                // A bool appended to an int list makes it mixed, which prints
+                // a shape this path cannot reproduce.
+                if matches!(value, CgValue::Bool(_)) {
+                    panic!("appending a bool to an int list declines");
+                }
+                false
+            };
+            let value_i = self.as_i64(lines, value);
+            let current = self.list_append(lines, &old_ptr, &value_i);
+            let current_key = current.trim_start_matches('%').to_string();
+            self.capped_ptrs.remove(&old_ptr);
+            self.capped_ptrs.insert(current_key.clone());
+            self.list_bools.insert(current_key.clone(), effective_bools);
+            self.list_consts.remove(&old_ptr);
+            if let Some(open) = self.list_open.remove(&old_ptr) {
+                self.list_open.insert(current_key.clone(), open);
+            }
+            // Every name sharing this buffer must follow it, including aliases
+            // the checker does not track as lists.
+            for entry in env.values_mut() {
+                let replacement = match entry {
+                    CgValue::IntList { ptr, .. } if *ptr == old_ptr => {
+                        Some((std::mem::take(ptr), CgValue::ListPtr(format!("%{current}"))))
+                    }
+                    CgValue::ListPtr(pointer) if pointer.trim_start_matches('%') == old_ptr => {
+                        Some((
+                            std::mem::take(pointer),
+                            CgValue::ListPtr(format!("%{current}")),
+                        ))
+                    }
+                    _ => None,
+                };
+                if let Some((_, value)) = replacement {
+                    *entry = value;
+                }
+            }
+            return CgValue::None;
+        }
         // `list.count(value)`: the same linear walk `in` uses, counting every
         // match instead of stopping at the first. A nested, mixed or set list,
         // or a non-integer value, declines.
@@ -3216,8 +3318,25 @@ impl Generator {
     ) -> CgValue {
         let len = items.len();
         let width = len + 1;
+        // One spare word below the count slot holds the capacity, so a later
+        // `append` can grow the buffer without changing the layout every
+        // reader already uses: the count stays at index 0 and element `i`
+        // stays at index `i + 1`.
+        let raw = self.temp("list_raw");
+        lines.push(format!(
+            "%{raw} = call ptr @malloc(i64 {})",
+            (width + 1) * 8
+        ));
         let ptr = self.temp("list");
-        lines.push(format!("%{ptr} = call ptr @malloc(i64 {})", width * 8));
+        lines.push(format!(
+            "%{ptr} = getelementptr inbounds i64, ptr %{raw}, i64 1"
+        ));
+        let capacity_slot = self.temp("list_capacity");
+        lines.push(format!(
+            "%{capacity_slot} = getelementptr inbounds i64, ptr %{ptr}, i64 -1"
+        ));
+        lines.push(format!("store i64 {len}, ptr %{capacity_slot}"));
+        self.capped_ptrs.insert(ptr.clone());
         let header = self.temp("header");
         lines.push(format!(
             "%{header} = getelementptr inbounds [{width} x i64], ptr %{ptr}, i64 0, i64 0"
@@ -3233,7 +3352,16 @@ impl Generator {
             // Nested lists store their inner pointer in the slot; only a
             // uniform nested list can be read back safely, so mixed lists
             // decline (#238, plan 0bis).
+            if let CgValue::ListPtr(inner) = &value {
+                self.escaped_ptrs
+                    .insert(inner.trim_start_matches('%').to_string());
+            }
             if matches!(value, CgValue::IntList { .. }) {
+                // The inner buffer's pointer is stored in this list's slot, so
+                // it escapes: a later append must not move it under us.
+                if let CgValue::IntList { ptr: inner, .. } = &value {
+                    self.escaped_ptrs.insert(inner.clone());
+                }
                 if element.is_some() {
                     panic!("mixed list elements are not compiled");
                 }
@@ -4319,6 +4447,17 @@ impl Generator {
             if tag == "list" {
                 panic!("cannot assign into a nested list slot");
             }
+        }
+        // Storing a list pointer in a slot lets it escape, like a field does.
+        match &value {
+            CgValue::IntList { ptr, .. } => {
+                self.escaped_ptrs.insert(ptr.clone());
+            }
+            CgValue::ListPtr(pointer) => {
+                self.escaped_ptrs
+                    .insert(pointer.trim_start_matches('%').to_string());
+            }
+            _ => {}
         }
         let (slot, _) = self.list_slot(lines, &target, index, env);
         let value = value.as_int();
@@ -6800,6 +6939,103 @@ impl Generator {
         CgValue::None
     }
 
+    /// Lowers the store behind `list.append(value)` and returns the register
+    /// holding the (possibly grown) buffer.
+    ///
+    /// The count sits at index 0 and the capacity in the word just below it,
+    /// so nothing else about the layout moves. A full buffer doubles through
+    /// `realloc`; the caller guarantees no other copy of the old pointer is
+    /// kept anywhere (no loop, no container, no field), because a moved
+    /// buffer would strand every copy. The current pointer travels through a
+    /// stack slot so the grow branch can replace it, the same way the other
+    /// loops carry their counters.
+    fn list_append(&mut self, lines: &mut Vec<String>, ptr: &str, value: &str) -> String {
+        let slot = self.temp("lapp_ptr");
+        lines.push(format!("%{slot} = alloca ptr"));
+        lines.push(format!("store ptr %{ptr}, ptr %{slot}"));
+        let current = self.temp("lapp_current");
+        lines.push(format!("%{current} = load ptr, ptr %{slot}"));
+        let count = self.temp("lapp_count");
+        lines.push(format!("%{count} = load i64, ptr %{current}"));
+        let cap_gep = self.temp("lapp_cap_gep");
+        lines.push(format!(
+            "%{cap_gep} = getelementptr inbounds i64, ptr %{current}, i64 -1"
+        ));
+        let capacity = self.temp("lapp_capacity");
+        lines.push(format!("%{capacity} = load i64, ptr %{cap_gep}"));
+        let full = self.temp("lapp_full");
+        lines.push(format!("%{full} = icmp sge i64 %{count}, %{capacity}"));
+        let grow = self.block("lapp_grow");
+        let merge = self.block("lapp_merge");
+        lines.push(format!("br i1 %{full}, label %{grow}, label %{merge}"));
+        lines.push(format!("{grow}:"));
+        let doubled = self.temp("lapp_doubled");
+        lines.push(format!("%{doubled} = mul i64 %{capacity}, 2"));
+        let no_room = self.temp("lapp_no_room");
+        lines.push(format!("%{no_room} = icmp eq i64 %{capacity}, 0"));
+        let new_capacity = self.temp("lapp_new_capacity");
+        lines.push(format!(
+            "%{new_capacity} = select i1 %{no_room}, i64 8, i64 %{doubled}"
+        ));
+        let base = self.temp("lapp_base");
+        lines.push(format!(
+            "%{base} = getelementptr inbounds i64, ptr %{current}, i64 -1"
+        ));
+        let words = self.temp("lapp_words");
+        lines.push(format!("%{words} = add i64 %{new_capacity}, 2"));
+        let bytes = self.temp("lapp_bytes");
+        lines.push(format!("%{bytes} = mul i64 %{words}, 8"));
+        let new_base = self.temp("lapp_new_base");
+        lines.push(format!(
+            "%{new_base} = call ptr @realloc(ptr %{base}, i64 %{bytes})"
+        ));
+        let exhausted = self.temp("lapp_exhausted");
+        lines.push(format!("%{exhausted} = icmp eq ptr %{new_base}, null"));
+        let failure = self.block("lapp_failure");
+        let grown = self.block("lapp_grown");
+        lines.push(format!(
+            "br i1 %{exhausted}, label %{failure}, label %{grown}"
+        ));
+        lines.push(format!("{failure}:"));
+        let message = self.string_global("MemoryError\n");
+        let call = self.temp("call");
+        lines.push(format!(
+            "%{call} = call i32 (ptr, ...) @printf(ptr @{message})"
+        ));
+        lines.push("call void @exit(i32 1)".to_string());
+        lines.push("unreachable".to_string());
+        lines.push(format!("{grown}:"));
+        let new_ptr = self.temp("lapp_new_ptr");
+        lines.push(format!(
+            "%{new_ptr} = getelementptr inbounds i64, ptr %{new_base}, i64 1"
+        ));
+        let new_cap_gep = self.temp("lapp_new_cap_gep");
+        lines.push(format!(
+            "%{new_cap_gep} = getelementptr inbounds i64, ptr %{new_ptr}, i64 -1"
+        ));
+        lines.push(format!("store i64 %{new_capacity}, ptr %{new_cap_gep}"));
+        lines.push(format!("store ptr %{new_ptr}, ptr %{slot}"));
+        lines.push(format!("br label %{merge}"));
+        lines.push(format!("{merge}:"));
+        let buffer = self.temp("lapp_buffer");
+        lines.push(format!("%{buffer} = load ptr, ptr %{slot}"));
+        let index = self.temp("lapp_index");
+        lines.push(format!("%{index} = add i64 %{count}, 1"));
+        let target = self.temp("lapp_target");
+        lines.push(format!(
+            "%{target} = getelementptr inbounds i64, ptr %{buffer}, i64 %{index}"
+        ));
+        lines.push(format!("store i64 {value}, ptr %{target}"));
+        let header = self.temp("lapp_header");
+        lines.push(format!(
+            "%{header} = getelementptr inbounds i64, ptr %{buffer}, i64 0"
+        ));
+        let grown_count = self.temp("lapp_grown_count");
+        lines.push(format!("%{grown_count} = add i64 %{count}, 1"));
+        lines.push(format!("store i64 %{grown_count}, ptr %{header}"));
+        format!("%{buffer}")
+    }
+
     /// Lowers `list.count(value)`: how many elements equal `value`.
     ///
     /// The counter starts at zero and every match adds one, so an absent value
@@ -8012,6 +8248,33 @@ mod tests {
     #[test]
     fn test_try_emit_ir_declines_dict_membership_of_a_non_integer() {
         let source = "print('a' in {1: 2})\n";
+        let items = parser::parse(source).unwrap();
+        assert_eq!(try_emit_ir(&items), None);
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_list_append() {
+        let source = "xs = [1, 2]\nxs.append(3)\nprint(xs)\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("list.append should be native-compilable");
+        assert!(ir.contains("lapp_merge"), "{ir}");
+        assert!(ir.contains("@realloc"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_append_in_a_loop() {
+        // Growth moves the buffer, and an SSA pointer defined before the loop
+        // would go stale on later iterations, so the loop form declines.
+        let source = "xs = [1]\nfor i in range(3):\n    xs.append(i)\nprint(xs)\n";
+        let items = parser::parse(source).unwrap();
+        assert_eq!(try_emit_ir(&items), None);
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_append_on_an_escaped_list() {
+        // The buffer's pointer is stored in the outer list, so growing it
+        // would leave that copy pointing at freed memory.
+        let source = "xs = [1]\nouter = [xs]\nxs.append(2)\nprint(xs)\n";
         let items = parser::parse(source).unwrap();
         assert_eq!(try_emit_ir(&items), None);
     }
