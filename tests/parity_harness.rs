@@ -1804,6 +1804,30 @@ fn native_compiles_dict_membership_with_not_in() {
 }
 
 #[test]
+fn native_compiles_list_append() {
+    // Growth doubles through realloc, and every name sharing the buffer
+    // follows it.
+    let source = write_local_workload(
+        "list-append",
+        "xs = [1, 2]\nxs.append(3)\nprint(xs)\nys = xs\nxs.append(4)\nprint(ys, len(ys))\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_list_append_edges() {
+    let source = write_local_workload(
+        "list-append-edge",
+        "xs = []\nxs.append(1)\nflags = [True]\nflags.append(False)\nprint(xs, flags)\nprint(xs.append(2), xs)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_list_reverse() {
     // A literal list prints its folded form, so the reversal must drop that
     // entry; the alias case pins the shared buffer.
