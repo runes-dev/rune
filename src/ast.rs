@@ -669,6 +669,16 @@ impl Checker<'_> {
                             && args.iter().all(|argument| argument.name.is_none())
                             && !args.iter().any(|argument| self.expression(&argument.value))
                     }
+                    // `for a, b in zip(xs, ys)`: two positional list arguments,
+                    // lowered to a counter loop by the codegen. A user-defined
+                    // `zip` keeps the generic path below.
+                    Expr::Call { name, args }
+                        if name == "zip" && !self.functions.contains_key("zip") =>
+                    {
+                        args.len() == 2
+                            && args.iter().all(|argument| argument.name.is_none())
+                            && !args.iter().any(|argument| self.expression(&argument.value))
+                    }
                     // `for target in d.items()` and `for target in d.values()`
                     // walk the dict's pairs directly; the codegen lowers them to
                     // a counter loop over the flat array.

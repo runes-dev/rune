@@ -1538,6 +1538,14 @@ impl Generator {
                 panic!("dict views need a dict");
             }
         }
+        // `for a, b in zip(xs, ys)` walks both lists together; the zip call is
+        // never materialized as a value here.
+        if let Expr::Call { name, args } = iterable {
+            if name == "zip" && !self.signatures.contains_key("zip") {
+                self.for_zip(lines, target, args, body, env, exit);
+                return;
+            }
+        }
         let iterable_val = self.expression(lines, iterable, env);
         // String iteration: each character becomes a freshly allocated
         // one-byte string bound to the target (#220).
@@ -1739,6 +1747,191 @@ impl Generator {
         lines.push(format!("%{current2} = load i64, ptr %{index_reg}"));
         lines.push(format!("%{next_idx} = add i64 %{current2}, 1"));
         lines.push(format!("store i64 %{next_idx}, ptr %{index_reg}"));
+        lines.push(format!("br label %{check_label}"));
+        lines.push(format!("{done_label}:"));
+        for name in &names {
+            env.remove(name);
+        }
+    }
+
+    /// Lowers `for a, b in zip(xs, ys)` and `for p in zip(xs, ys)`.
+    ///
+    /// The loop stops at the shorter list, which is what CPython does without
+    /// `strict=`. A two-target loop binds one element from each list; a single
+    /// target binds a fresh two-element tuple buffer per iteration, which the
+    /// subscript and the printer already know how to read. Bool elements keep
+    /// their bool-ness per target; a tuple of bools would print as ints, so
+    /// the single-target form declines for bool lists.
+    fn for_zip(
+        &mut self,
+        lines: &mut Vec<String>,
+        target: &str,
+        args: &[crate::ast::Argument],
+        body: &[Stmt],
+        env: &mut Env,
+        exit: &str,
+    ) {
+        if args.len() != 2 || args.iter().any(|argument| argument.name.is_some()) {
+            panic!("zip() loop form is not supported in codegen");
+        }
+        let names: Vec<String> = target
+            .split(',')
+            .map(|part| part.trim().to_string())
+            .filter(|part| !part.is_empty())
+            .collect();
+        if names.len() != 1 && names.len() != 2 {
+            panic!("zip() loop takes one or two targets");
+        }
+        // Each side gives its buffer operand and its length operand: a literal
+        // for a compile-time length, a register loaded from the header for a
+        // run-time one.
+        let mut sides: Vec<(String, String, bool)> = Vec::new();
+        for argument in args {
+            let value = self.expression(lines, &argument.value, env);
+            let side = match &value {
+                CgValue::ListSlot { slot, bools, .. } => {
+                    let buffer = self.slot_buffer(lines, slot);
+                    let length = self.temp("zip_len");
+                    lines.push(format!("%{length} = load i64, ptr %{buffer}"));
+                    (format!("%{buffer}"), format!("%{length}"), *bools)
+                }
+                CgValue::IntList {
+                    ptr,
+                    len,
+                    element: None,
+                    bools,
+                } => (format!("%{ptr}"), len.to_string(), *bools),
+                CgValue::ListPtr(pointer) => {
+                    let key = pointer.trim_start_matches('%').to_string();
+                    let bools = self.list_bools.get(&key).copied();
+                    match bools {
+                        Some(bools) => {
+                            let length = self.temp("zip_len");
+                            lines.push(format!("%{length} = load i64, ptr {pointer}"));
+                            (pointer.clone(), format!("%{length}"), bools)
+                        }
+                        None => panic!("zip() over a list of unknown bool-ness"),
+                    }
+                }
+                _ => panic!("zip() loop needs plain int lists"),
+            };
+            sides.push(side);
+        }
+        let single = names.len() == 1;
+        if single && (sides[0].2 || sides[1].2) {
+            panic!("zip() of bool lists into one tuple declines");
+        }
+        let limit = match sides[0].1.parse::<i64>() {
+            Ok(first) => match sides[1].1.parse::<i64>() {
+                Ok(second) => first.min(second).to_string(),
+                Err(_) => {
+                    let other = sides[1].1.clone();
+                    let shorter = self.temp("zip_shorter");
+                    lines.push(format!("%{shorter} = icmp slt i64 {first}, {other}"));
+                    let chosen = self.temp("zip_limit");
+                    lines.push(format!(
+                        "%{chosen} = select i1 %{shorter}, i64 {first}, i64 {other}"
+                    ));
+                    format!("%{chosen}")
+                }
+            },
+            Err(_) => {
+                let first = sides[0].1.clone();
+                let second = sides[1].1.clone();
+                let shorter = self.temp("zip_shorter");
+                lines.push(format!("%{shorter} = icmp slt i64 {first}, {second}"));
+                let chosen = self.temp("zip_limit");
+                lines.push(format!(
+                    "%{chosen} = select i1 %{shorter}, i64 {first}, i64 {second}"
+                ));
+                format!("%{chosen}")
+            }
+        };
+        let index_reg = self.temp("zip_index");
+        lines.push(format!("%{index_reg} = alloca i64"));
+        lines.push(format!("store i64 0, ptr %{index_reg}"));
+        let check_label = self.block("zip_check");
+        let body_label = self.block("zip_body");
+        let cont_label = self.block("zip_cont");
+        let done_label = self.block("zip_done");
+        lines.push(format!("br label %{check_label}"));
+        lines.push(format!("{check_label}:"));
+        let counter = self.temp("zip_counter");
+        lines.push(format!("%{counter} = load i64, ptr %{index_reg}"));
+        let cond = self.temp("zip_cond");
+        lines.push(format!("%{cond} = icmp slt i64 %{counter}, {limit}"));
+        lines.push(format!(
+            "br i1 %{cond}, label %{body_label}, label %{done_label}"
+        ));
+        lines.push(format!("{body_label}:"));
+        let offset = self.temp("zip_offset");
+        lines.push(format!("%{offset} = add i64 %{counter}, 1"));
+        let mut elements: Vec<String> = Vec::new();
+        for (position, (base, _, _)) in sides.iter().enumerate() {
+            let gep = self.temp(&format!("zip_gep{position}"));
+            lines.push(format!(
+                "%{gep} = getelementptr inbounds i64, ptr {base}, i64 %{offset}"
+            ));
+            let loaded = self.temp(&format!("zip_elem{position}"));
+            lines.push(format!("%{loaded} = load i64, ptr %{gep}"));
+            elements.push(loaded);
+        }
+        if single {
+            let tuple = self.temp("zip_tuple");
+            lines.push(format!("%{tuple} = call ptr @malloc(i64 24)"));
+            let header = self.temp("zip_header");
+            lines.push(format!(
+                "%{header} = getelementptr inbounds i64, ptr %{tuple}, i64 0"
+            ));
+            lines.push(format!("store i64 2, ptr %{header}"));
+            for (position, element) in elements.iter().enumerate() {
+                let slot = self.temp(&format!("zip_slot{position}"));
+                lines.push(format!(
+                    "%{slot} = getelementptr inbounds i64, ptr %{tuple}, i64 {}",
+                    position + 1
+                ));
+                lines.push(format!("store i64 %{element}, ptr %{slot}"));
+            }
+            self.list_open.insert(tuple.clone(), '(');
+            env.insert(
+                names[0].clone(),
+                CgValue::IntList {
+                    ptr: tuple,
+                    len: 2,
+                    element: None,
+                    bools: false,
+                },
+            );
+        } else {
+            // Bind through the environment, not a stack slot: the same target
+            // name may be an int in one zip loop and a bool in the next, and a
+            // slot refuses that change of kind.
+            let first = if sides[0].2 {
+                CgValue::Bool(format!("%{}", elements[0]))
+            } else {
+                CgValue::Int(format!("%{}", elements[0]))
+            };
+            let second = if sides[1].2 {
+                CgValue::Bool(format!("%{}", elements[1]))
+            } else {
+                CgValue::Int(format!("%{}", elements[1]))
+            };
+            env.insert(names[0].clone(), first);
+            env.insert(names[1].clone(), second);
+        }
+        self.loop_stack
+            .push((cont_label.clone(), done_label.clone()));
+        let terminated = self.statements(lines, body, env, exit);
+        self.loop_stack.pop();
+        if !terminated {
+            lines.push(format!("br label %{cont_label}"));
+        }
+        lines.push(format!("{cont_label}:"));
+        let next = self.temp("zip_next");
+        let current = self.temp("zip_current");
+        lines.push(format!("%{current} = load i64, ptr %{index_reg}"));
+        lines.push(format!("%{next} = add i64 %{current}, 1"));
+        lines.push(format!("store i64 %{next}, ptr %{index_reg}"));
         lines.push(format!("br label %{check_label}"));
         lines.push(format!("{done_label}:"));
         for name in &names {
@@ -8653,6 +8846,22 @@ mod tests {
     #[test]
     fn test_try_emit_ir_declines_dict_membership_of_a_non_integer() {
         let source = "print('a' in {1: 2})\n";
+        let items = parser::parse(source).unwrap();
+        assert_eq!(try_emit_ir(&items), None);
+    }
+
+    #[test]
+    fn test_try_emit_ir_compiles_zip_loop() {
+        let source = "for a, b in zip([1, 2], [3, 4]):\n    print(a, b)\n";
+        let items = parser::parse(source).unwrap();
+        let ir = try_emit_ir(&items).expect("a zip loop should be native-compilable");
+        assert!(ir.contains("zip_check"), "{ir}");
+    }
+
+    #[test]
+    fn test_try_emit_ir_declines_zip_loop_of_bool_tuples() {
+        // One tuple target over bool elements would print as ints.
+        let source = "for p in zip([True], [1]):\n    print(p)\n";
         let items = parser::parse(source).unwrap();
         assert_eq!(try_emit_ir(&items), None);
     }
