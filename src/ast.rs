@@ -521,6 +521,17 @@ impl Checker<'_> {
         {
             return false;
         }
+        // `list.index(value)` returns the first position of `value`. The
+        // compiled path reports an absent value with the IndexError message it
+        // already prints for a bad subscript, so it declines below and lets
+        // the fallback raise the real traceback.
+        if name == "index"
+            && args.len() == 1
+            && args[0].name.is_none()
+            && matches!(object, Expr::Name(base) if self.is_list(base))
+        {
+            return false;
+        }
         // `list.count(value)` counts the elements equal to `value`. It has no
         // error path, unlike `index`, which raises when the value is absent.
         if name == "count"
