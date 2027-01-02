@@ -1059,6 +1059,30 @@ impl Checker<'_> {
         if name == "super" {
             return true;
         }
+        // `list(zip(xs, ys))` materializes the pairs. `zip` on its own
+        // declines, because its repr carries a run-time address.
+        if name == "list"
+            && !self.functions.contains_key("list")
+            && args.len() == 1
+            && args[0].name.is_none()
+        {
+            if let Expr::Call {
+                name: inner,
+                args: zip_args,
+            } = &args[0].value
+            {
+                if inner == "zip"
+                    && !self.functions.contains_key("zip")
+                    && zip_args.len() == 2
+                    && zip_args.iter().all(|argument| argument.name.is_none())
+                    && !zip_args
+                        .iter()
+                        .any(|argument| self.expression(&argument.value))
+                {
+                    return false;
+                }
+            }
+        }
         // `int(text)` on a string literal folds at compile time when the text
         // is a plain decimal integer. Anything else needs the runtime parse,
         // and a runtime string can hold a float, whitespace or a sequence CPython

@@ -1804,6 +1804,30 @@ fn native_compiles_dict_membership_with_not_in() {
 }
 
 #[test]
+fn native_compiles_list_of_zip() {
+    // Each pair is a fresh tuple buffer whose pointer the outer list stores;
+    // the inner shapes were recorded at build time for the printer.
+    let source = write_local_workload(
+        "zip-materialize",
+        "print(list(zip([1, 2], [3, 4])))\nzs = list(zip([1, 2, 3], [4, 5]))\nprint(zs, len(zs))\nprint(list(zip([], [1])))\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_print_of_nested_tuples() {
+    let source = write_local_workload(
+        "nested-tuples",
+        "print([(1, 2), (3, 4)])\nprint([[1, 2], [3]])\nprint(((1, 2), (3, 4)))\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_zip_loop() {
     // The loop stops at the shorter list, and a single target binds a fresh
     // two-element tuple per iteration.
