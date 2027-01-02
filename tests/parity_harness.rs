@@ -1804,6 +1804,19 @@ fn native_compiles_dict_membership_with_not_in() {
 }
 
 #[test]
+fn native_compiles_round_of_literals() {
+    // Half rounds to even, which is what CPython does, and the fold happens
+    // before the argument is evaluated so a negated literal folds too.
+    let source = write_local_workload(
+        "round-literal",
+        "print(round(3.7))\nprint(round(2.5), round(3.5), round(-2.5))\nprint(round(3), round(0.5))\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_list_of_zip() {
     // Each pair is a fresh tuple buffer whose pointer the outer list stores;
     // the inner shapes were recorded at build time for the printer.

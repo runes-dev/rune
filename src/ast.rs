@@ -1083,6 +1083,17 @@ impl Checker<'_> {
                 }
             }
         }
+        // `round(number)` on a numeric literal folds at compile time: an int
+        // is itself, and a float rounds half to even into an int that fits.
+        // The two-argument form returns a float the printer declines, and a
+        // runtime float can overflow i64, so both decline below.
+        if name == "round"
+            && args.len() == 1
+            && args[0].name.is_none()
+            && matches!(&args[0].value, Expr::Int(_) | Expr::Float(_) | Expr::Neg(_))
+        {
+            return false;
+        }
         // `int(text)` on a string literal folds at compile time when the text
         // is a plain decimal integer. Anything else needs the runtime parse,
         // and a runtime string can hold a float, whitespace or a sequence CPython
