@@ -1804,6 +1804,30 @@ fn native_compiles_dict_membership_with_not_in() {
 }
 
 #[test]
+fn native_compiles_list_reverse() {
+    // A literal list prints its folded form, so the reversal must drop that
+    // entry; the alias case pins the shared buffer.
+    let source = write_local_workload(
+        "list-reverse",
+        "xs = [1, 2, 3]\nxs.reverse()\nprint(xs)\nprint(xs.reverse())\nprint(xs)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
+fn native_compiles_list_reverse_of_an_alias() {
+    let source = write_local_workload(
+        "list-reverse-alias",
+        "xs = [1, 2, 3]\nys = xs\nxs.reverse()\nprint(ys)\nflags = [True, False]\nflags.reverse()\nprint(flags)\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_list_count() {
     // The counter starts at zero and every match adds one, so an absent value
     // needs no special case.
