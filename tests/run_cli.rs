@@ -1007,7 +1007,10 @@ fn test_run_executes_native_program_from_memory() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn test_run_caches_only_ir_and_executes_from_memory() {
+fn test_run_caches_ir_and_binary_and_executes_from_memory() {
+    // The binary is cached next to the IR so a second run skips clang, but it
+    // is still executed from a memfd copy, never from the cache path itself:
+    // a compiled program must not sit executable on disk between runs.
     let _guard = execution_lock().lock().unwrap();
     let directory = project("ir-cache");
     let cache = directory.join("cache");
@@ -1037,11 +1040,26 @@ fn test_run_caches_only_ir_and_executes_from_memory() {
         "expected cached IR, found: {files:?}"
     );
     assert!(
-        !files
-            .iter()
-            .any(|path| path.file_name().unwrap() == "program"),
-        "expected no executable in the cache, found: {files:?}"
+        files.iter().any(|path| path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("program")),
+        "expected the cached binary beside the IR, found: {files:?}"
     );
+    // A second run reuses the cached binary and still prints the result.
+    let output = Command::new(env!("CARGO_BIN_EXE_rune"))
+        .arg("main.py")
+        .current_dir(&directory)
+        .env("XDG_CACHE_HOME", &cache)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "42");
 }
 
 #[test]
