@@ -1804,6 +1804,20 @@ fn native_compiles_dict_membership_with_not_in() {
 }
 
 #[test]
+fn native_compiles_an_inline_suite() {
+    // CPython accepts a statement on the same line as the colon; the lexer
+    // only emits indentation tokens across lines, so the parser now tells the
+    // two apart after the colon instead of demanding an indented block.
+    let source = write_local_workload(
+        "inline-suite",
+        "if 1: print(1)\nfor i in [1, 2]: print(i)\ndef f(): return 7\nprint(f())\n",
+    );
+    assert_native_compiles(&source);
+    assert_parity(&source);
+    remove_workload(&source);
+}
+
+#[test]
 fn native_compiles_str_split() {
     // The fields are counted with the same walk that copies them, so an empty
     // subject yields one empty field and consecutive separators keep theirs.
